@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
+#include <system_error>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -103,12 +104,13 @@ void transform_mesh_to_frame(vkkk::Mesh& mesh, const Frame& from, const Frame& t
 } // namespace
 
 LoadModelOp::LoadModelOp(vkkk::Scene& scene, vkkk::Context& context, vkkk::WindowBackend* window,
-    Frame world_frame, Frame file_frame)
+    Frame world_frame, Frame file_frame, MeshSourceMap& mesh_sources)
     : scene(scene)
     , context(context)
     , window(window)
     , world_frame(world_frame)
     , file_frame(file_frame)
+    , mesh_sources(mesh_sources)
 {
 }
 
@@ -126,9 +128,25 @@ void LoadModelOp::on_eval(const InputEvent&) {
     if (path.empty()) {
         return;
     }
+    std::string error;
+    if (!load_file(path, nullptr, &error)) {
+        std::cerr << "LoadModelOp: " << error << '\n';
+    }
+}
+
+bool LoadModelOp::load_file(const std::filesystem::path& path,
+    std::vector<std::string>* added_meshes,
+    std::string* error,
+    bool create_scene_objects)
+{
+    if (added_meshes != nullptr) {
+        added_meshes->clear();
+    }
     if (scene.drawable_mgr == nullptr) {
-        std::cerr << "LoadModelOp: scene has no DrawableMgr\n";
-        return;
+        if (error != nullptr) {
+            *error = "scene has no DrawableMgr";
+        }
+        return false;
     }
 
     std::unordered_set<std::string> before;
@@ -140,9 +158,11 @@ void LoadModelOp::on_eval(const InputEvent&) {
     try {
         scene.drawable_mgr->load_file(path, base_name, {vkkk::VERTEX, vkkk::NORMAL});
     }
-    catch (const std::exception& error) {
-        std::cerr << "LoadModelOp: " << error.what() << '\n';
-        return;
+    catch (const std::exception& exception) {
+        if (error != nullptr) {
+            *error = exception.what();
+        }
+        return false;
     }
 
     std::vector<std::string> added;
@@ -152,27 +172,46 @@ void LoadModelOp::on_eval(const InputEvent&) {
         }
     }
     if (added.empty()) {
-        std::cerr << "LoadModelOp: no mesh loaded from '" << path.string() << "'\n";
-        return;
+        if (error != nullptr) {
+            *error = "no mesh loaded from '" + path.string() + "'";
+        }
+        return false;
     }
 
+    std::error_code path_error;
+    auto source_path = std::filesystem::absolute(path, path_error);
+    if (path_error) {
+        source_path = path;
+    } else {
+        source_path = source_path.lexically_normal();
+    }
     for (const auto& mesh_name : added) {
         if (auto* mesh = scene.drawable_mgr->find_mesh(mesh_name)) {
             transform_mesh_to_frame(*mesh, file_frame, world_frame);
+        }
+        mesh_sources[mesh_name] = source_path;
+        if (added_meshes != nullptr) {
+            added_meshes->push_back(mesh_name);
         }
     }
 
     context.wait_idle();
     scene.drawable_mgr->sync_to_gpu(&context);
 
-    for (const auto& mesh_name : added) {
-        const std::string object_name = unique_object_name(mesh_name);
-        if (!scene.add_object(object_name, mesh_name)) {
-            std::cerr << "LoadModelOp: failed to add scene object '" << object_name << "'\n";
-            continue;
+    if (create_scene_objects) {
+        for (const auto& mesh_name : added) {
+            const std::string object_name = unique_object_name(mesh_name);
+            if (!scene.add_object(object_name, mesh_name)) {
+                if (error != nullptr) {
+                    *error = "failed to add scene object '" + object_name + "'";
+                }
+                return false;
+            }
+            std::cout << "Loaded model '" << object_name << "' from "
+                      << path.string() << '\n';
         }
-        std::cout << "Loaded model '" << object_name << "' from " << path.string() << '\n';
     }
+    return true;
 }
 
 std::string LoadModelOp::unique_object_name(std::string base) const {

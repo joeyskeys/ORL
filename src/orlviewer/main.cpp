@@ -4,6 +4,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -15,6 +16,7 @@
 
 #include "ORL/frame.h"
 
+#include "asset_mgr/drawable_mgr.h"
 #include "asset_mgr/scene.h"
 #include "camera_navigator.hpp"
 #include "component_manager.hpp"
@@ -264,6 +266,7 @@ int main(int argc, char** argv) {
 
     vkkk::Scene scene;
     scene.camera = &camera;
+    ORL::MeshSourceMap mesh_sources;
     ORL::ComponentManager components;
     const auto weight_id = components.create_weight("weights");
     const auto deformer_id = components.create_deformer("deformer");
@@ -384,7 +387,117 @@ int main(int argc, char** argv) {
     navigator.update_ubo();
     bool show_grid = true;
     const auto ortho_grid_handle = viewport.add_feature<ORL::OrthoGridFeature>(navigator);
-    ORL::LoadModelOp load_model(scene, context, &window_backend, world_frame);
+    ORL::LoadModelOp load_model(
+        scene, context, &window_backend, world_frame, ORL::frame_gl,
+        mesh_sources);
+#if ORL_USE_QT6
+    if (node_graph_editor != nullptr) {
+        node_graph_editor->set_project_scene_provider(
+            [&scene, &mesh_sources] {
+                ORL::ProjectSceneData data;
+                std::vector<std::pair<std::string, std::filesystem::path>>
+                    sources;
+                sources.reserve(mesh_sources.size());
+                for (const auto& [mesh_name, source_path] : mesh_sources) {
+                    sources.emplace_back(mesh_name, source_path);
+                }
+                std::sort(sources.begin(), sources.end(),
+                    [](const auto& first, const auto& second) {
+                        return first.first < second.first;
+                    });
+                for (const auto& [mesh_name, source_path] : sources) {
+                    data.meshes.push_back(
+                        {mesh_name, source_path});
+                }
+                scene.for_each_object(
+                    [&data](const std::string& object_name,
+                        const vkkk::SceneObject& object) {
+                        data.objects.push_back({
+                            object_name, object.mesh_name, object.model});
+                    });
+                std::sort(data.objects.begin(), data.objects.end(),
+                    [](const auto& first, const auto& second) {
+                        return first.name < second.name;
+                    });
+                return data;
+            });
+        node_graph_editor->set_project_scene_loader(
+            [&scene, &context, &load_model, &mesh_sources](
+                const ORL::ProjectSceneData& data,
+                std::vector<std::string>& errors,
+                std::vector<std::string>&) {
+                scene.clear_objects();
+                if (scene.drawable_mgr != nullptr) {
+                    context.wait_idle();
+                    for (const auto& mesh_name :
+                        scene.drawable_mgr->mesh_names())
+                    {
+                        context.remove_mesh(mesh_name);
+                    }
+                    scene.drawable_mgr->clear_meshes();
+                }
+                mesh_sources.clear();
+
+                std::map<std::filesystem::path, std::vector<std::string>>
+                    source_paths;
+                for (const auto& mesh : data.meshes) {
+                    source_paths[mesh.path.lexically_normal()].push_back(
+                        mesh.name);
+                }
+                for (const auto& [source_path, expected_meshes] :
+                    source_paths)
+                {
+                    std::vector<std::string> added;
+                    std::string error;
+                    if (!load_model.load_file(
+                            source_path, &added, &error, false))
+                    {
+                        errors.push_back(
+                            "Unable to load project mesh '" +
+                            source_path.string() + "': " + error);
+                        continue;
+                    }
+                    for (const auto& expected_name : expected_meshes) {
+                        if (scene.drawable_mgr == nullptr
+                            || scene.drawable_mgr->find_mesh(expected_name)
+                                == nullptr)
+                        {
+                            errors.push_back(
+                                "Project mesh '" + expected_name
+                                + "' was not produced by '"
+                                + source_path.string() + "'");
+                        }
+                    }
+                }
+
+                if (scene.drawable_mgr == nullptr) {
+                    return errors.empty();
+                }
+                if (data.objects.empty()) {
+                    for (const auto& mesh : data.meshes) {
+                        if (!scene.add_object(mesh.name, mesh.name)) {
+                            errors.push_back(
+                                "Unable to create scene object for mesh '"
+                                + mesh.name + "'");
+                        }
+                    }
+                } else {
+                    for (const auto& object : data.objects) {
+                        if (scene.drawable_mgr->find_mesh(object.mesh_name)
+                                == nullptr
+                            || !scene.add_object(
+                                object.name, object.mesh_name, object.model))
+                        {
+                            errors.push_back(
+                                "Unable to restore scene object '"
+                                + object.name + "'");
+                        }
+                    }
+                }
+                return errors.empty();
+            });
+    }
+#endif
     ORL::ClearSceneOp clear_scene(scene, context, components, selection, weight_id, deformer_id);
     ORL::CreateJointOp create_joint(components, camera, navigator.target, &window_backend, selection);
     ORL::ExtendJointChainOp extend_joint_chain(create_joint);
@@ -436,7 +549,8 @@ int main(int argc, char** argv) {
     clear_scene.set_scale(scale_op);
 #if ORL_USE_QT6
     clear_scene.set_new_project_reset(
-        [node_graph_editor, &scene_graph] {
+        [node_graph_editor, &scene_graph, &mesh_sources] {
+            mesh_sources.clear();
             if (node_graph_editor != nullptr) {
                 node_graph_editor->new_project();
             } else {
@@ -445,7 +559,8 @@ int main(int argc, char** argv) {
         });
 #else
     clear_scene.set_new_project_reset(
-        [&scene_graph] {
+        [&scene_graph, &mesh_sources] {
+            mesh_sources.clear();
             scene_graph.reset_project_graphs();
         });
 #endif

@@ -3,6 +3,7 @@
 #if ORL_USE_QT6
 
 #include <cstddef>
+#include <functional>
 #include <optional>
 
 #include <QColor>
@@ -72,6 +73,9 @@ public:
     void set_scene_graph_context(SceneGraphContext* context);
     void set_project_context(ComponentManager* components,
         ComponentId weight_id, ComponentId deformer_id);
+    void set_project_scene_provider(
+        std::function<ProjectSceneData()> provider);
+    void set_project_scene_loader(ProjectSceneLoader loader);
     void set_evaluation_ui_state(GraphEvaluationUiState state);
     bool resolve_order_conflicts();
     bool graph_editing_enabled() const {
@@ -274,6 +278,8 @@ private:
     Selection* project_selection = nullptr;
     ComponentId project_weight_id;
     ComponentId project_deformer_id;
+    std::function<ProjectSceneData()> project_scene_provider;
+    ProjectSceneLoader project_scene_loader;
     orlgraph::GraphStage stage_ = orlgraph::GraphStage::Solver;
     std::size_t attached_graph_revision_ = 0;
     NodeColorTheme node_color_theme_ = NodeColorTheme::default_theme();

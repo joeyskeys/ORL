@@ -2,10 +2,12 @@
 
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "ORL/frame.h"
 #include "asset_mgr/scene.h"
 #include "gui/window_backend.hpp"
+#include "../mesh_source_registry.hpp"
 #include "vk_ins/context.hpp"
 #include "vp_operation.hpp"
 
@@ -15,9 +17,13 @@ namespace ORL
 class LoadModelOp : public VpOperation<LoadModelOp> {
 public:
     LoadModelOp(vkkk::Scene& scene, vkkk::Context& context, vkkk::WindowBackend* window,
-        Frame world_frame, Frame file_frame = frame_gl);
+        Frame world_frame, Frame file_frame, MeshSourceMap& mesh_sources);
 
     void on_eval(const InputEvent& event);
+    bool load_file(const std::filesystem::path& path,
+        std::vector<std::string>* added_meshes = nullptr,
+        std::string* error = nullptr,
+        bool create_scene_objects = true);
 
 private:
     std::filesystem::path open_obj_dialog() const;
@@ -28,6 +34,7 @@ private:
     vkkk::WindowBackend* window = nullptr;
     Frame world_frame = frame_gl;
     Frame file_frame = frame_gl;
+    MeshSourceMap& mesh_sources;
     bool busy = false;
 };
 

@@ -868,13 +868,14 @@ evaluation
 graph
 components
 editor (optional)
+scene (optional)
 ```
 
 Constants:
 
 ```text
 project magic: ORL_PROJECT
-project version: 1
+project version: 2 (version 1 remains readable)
 embedded graph magic: ORL_GRAPH_STAGES
 graph format version: 1
 language: orl-0
@@ -887,11 +888,39 @@ Project files do not store:
 
 - graph node definitions;
 - the application registry;
-- vkkk meshes or scene objects;
-- Vulkan resources.
+- mesh geometry or Vulkan resources;
 
-On load, startup code must register the same definition IDs and externally
-load/associate mesh assets.
+Imported meshes are represented by source-file paths under the optional
+`scene` section. On load, the viewer re-imports those files and restores the
+saved scene objects and model matrices. Source paths may be relative to the
+project file. A source file is imported once even when it supplies multiple
+saved meshes.
+
+The scene section has this shape:
+
+```json
+"scene": {
+  "meshes": [
+    { "name": "character", "path": "C:\\assets\\character.obj" }
+  ],
+  "objects": [
+    {
+      "name": "character",
+      "mesh_name": "character",
+      "model": [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0
+      ]
+    }
+  ]
+}
+```
+
+The viewer keeps the mesh-name/source-path association in memory for the
+current session. Saving a project writes that association; it does not copy
+the imported file.
 
 ### Integer namespaces
 

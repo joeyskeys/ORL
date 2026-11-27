@@ -195,6 +195,17 @@ void NodeGraphEditor::set_project_context(ComponentManager* components,
     project_deformer_id = deformer_id;
 }
 
+void NodeGraphEditor::set_project_scene_provider(
+    std::function<ProjectSceneData()> provider)
+{
+    project_scene_provider = std::move(provider);
+}
+
+void NodeGraphEditor::set_project_scene_loader(ProjectSceneLoader loader)
+{
+    project_scene_loader = std::move(loader);
+}
+
 void NodeGraphEditor::new_project()
 {
     if (scene_graph_context_ != nullptr) {
@@ -449,7 +460,7 @@ bool NodeGraphEditor::load_project_file()
     }
     const ProjectIoResult loaded = load_project_json(
         path.toStdString(), *scene_graph_context_, *project_components,
-        project_weight_id, project_deformer_id);
+        project_weight_id, project_deformer_id, project_scene_loader);
     if (!loaded.ok) {
         runtime_config.evaluate_orl = was_enabled;
         runtime_config.evaluation_phase = was_phase;
@@ -1345,9 +1356,13 @@ bool NodeGraphEditor::save_project_file(bool save_as)
     ProjectIoResult saved;
     if (scene_graph_context_ != nullptr && project_components != nullptr) {
         const NodeGraphLayout layout = export_node_graph_layout();
+        std::optional<ProjectSceneData> scene_data;
+        if (project_scene_provider) {
+            scene_data = project_scene_provider();
+        }
         saved = save_project_json(path.toStdString(), *scene_graph_context_,
             *project_components, project_weight_id, project_deformer_id,
-            &layout);
+            &layout, scene_data.has_value() ? &*scene_data : nullptr);
     } else {
         std::vector<orlgraph::Diagnostic> diagnostics;
         if (scene_graph_context_ != nullptr) {

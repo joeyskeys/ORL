@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -1478,6 +1479,104 @@ void read_editor_layout(const Json& document, NodeGraphLayout& layout)
     }
 }
 
+Json serialize_scene(const ProjectSceneData& scene,
+    Allocator& allocator)
+{
+    Json result(rapidjson::kObjectType);
+    Json meshes(rapidjson::kArrayType);
+    for (const auto& mesh : scene.meshes) {
+        Json entry(rapidjson::kObjectType);
+        add(entry, "name", string_value(mesh.name, allocator), allocator);
+        add(entry, "path",
+            string_value(mesh.path.string(), allocator), allocator);
+        meshes.PushBack(std::move(entry), allocator);
+    }
+    add(result, "meshes", std::move(meshes), allocator);
+
+    Json objects(rapidjson::kArrayType);
+    for (const auto& object : scene.objects) {
+        Json entry(rapidjson::kObjectType);
+        add(entry, "name", string_value(object.name, allocator), allocator);
+        add(entry, "mesh_name",
+            string_value(object.mesh_name, allocator), allocator);
+        add_matrix(entry, "model", object.model, allocator);
+        objects.PushBack(std::move(entry), allocator);
+    }
+    add(result, "objects", std::move(objects), allocator);
+    return result;
+}
+
+void read_scene(const Json& document, ProjectSceneData& scene,
+    std::vector<std::string>& errors)
+{
+    const auto* value = member<void>(document, "scene", errors, false);
+    if (value == nullptr) {
+        return;
+    }
+    if (!value->IsObject()) {
+        errors.emplace_back("Project field 'scene' must be an object");
+        return;
+    }
+
+    if (const auto* meshes = member<void>(
+            *value, "meshes", errors, false);
+        meshes != nullptr)
+    {
+        if (!meshes->IsArray()) {
+            errors.emplace_back("Project field 'scene.meshes' must be an array");
+        } else {
+            for (const auto& entry : meshes->GetArray()) {
+                if (!entry.IsObject()) {
+                    errors.emplace_back(
+                        "Project mesh entries must be objects");
+                    continue;
+                }
+                ProjectMeshReference mesh;
+                std::string path;
+                if (!read_string(entry, "name", mesh.name, errors)
+                    || !read_string(entry, "path", path, errors)
+                    || mesh.name.empty() || path.empty())
+                {
+                    errors.emplace_back(
+                        "Project mesh entries require non-empty name and path");
+                    continue;
+                }
+                mesh.path = std::move(path);
+                scene.meshes.push_back(std::move(mesh));
+            }
+        }
+    }
+
+    if (const auto* objects = member<void>(
+            *value, "objects", errors, false);
+        objects != nullptr)
+    {
+        if (!objects->IsArray()) {
+            errors.emplace_back("Project field 'scene.objects' must be an array");
+        } else {
+            for (const auto& entry : objects->GetArray()) {
+                if (!entry.IsObject()) {
+                    errors.emplace_back(
+                        "Project scene-object entries must be objects");
+                    continue;
+                }
+                ProjectSceneObject object;
+                if (!read_string(entry, "name", object.name, errors)
+                    || !read_string(entry, "mesh_name",
+                        object.mesh_name, errors)
+                    || !read_matrix(entry, "model", object.model, errors)
+                    || object.name.empty() || object.mesh_name.empty())
+                {
+                    errors.emplace_back(
+                        "Project scene-object entries are incomplete");
+                    continue;
+                }
+                scene.objects.push_back(std::move(object));
+            }
+        }
+    }
+}
+
 } // namespace
 
 ProjectIoResult save_project_json(
@@ -1486,7 +1585,8 @@ ProjectIoResult save_project_json(
     const ComponentManager& components,
     ComponentId weight_id,
     ComponentId deformer_id,
-    const NodeGraphLayout* node_graph_layout)
+    const NodeGraphLayout* node_graph_layout,
+    const ProjectSceneData* scene)
 {
     graph_context.ensure_stage_graphs();
     const auto serialized_graph = orlgraph::serialize_graph_stages_json(
@@ -1526,6 +1626,10 @@ ProjectIoResult save_project_json(
         add(document, "editor",
             serialize_editor(*node_graph_layout, allocator), allocator);
     }
+    if (scene != nullptr) {
+        add(document, "scene",
+            serialize_scene(*scene, allocator), allocator);
+    }
 
     std::ofstream output(path, std::ios::binary);
     if (!output.is_open()) {
@@ -1546,7 +1650,8 @@ ProjectIoResult load_project_json(
     SceneGraphContext& graph_context,
     ComponentManager& components,
     ComponentId weight_id,
-    ComponentId deformer_id)
+    ComponentId deformer_id,
+    ProjectSceneLoader scene_loader)
 {
     std::string text;
     ProjectIoResult result;
@@ -1582,6 +1687,18 @@ ProjectIoResult load_project_json(
     }
 
     read_editor_layout(document, result.node_graph_layout);
+    read_scene(document, result.scene, result.errors);
+    if (!result.errors.empty()) {
+        return result;
+    }
+    const auto project_directory =
+        std::filesystem::path(path).parent_path();
+    for (auto& mesh : result.scene.meshes) {
+        if (mesh.path.is_relative()) {
+            mesh.path = project_directory / mesh.path;
+        }
+        mesh.path = mesh.path.lexically_normal();
+    }
 
     const auto* graph = member<void>(document, "graph", result.errors);
     const auto* component_value =
@@ -1666,6 +1783,12 @@ ProjectIoResult load_project_json(
         }
     }
     if (!result.errors.empty()) {
+        return result;
+    }
+
+    if (scene_loader
+        && !scene_loader(result.scene, result.errors, result.warnings))
+    {
         return result;
     }
 

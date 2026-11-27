@@ -11,7 +11,7 @@ JSON also loads. Comments are not allowed.
 Current constants:
 
 - Project magic: `ORL_PROJECT`
-- Project `format_version`: `1`
+- Project `format_version`: `2` (`1` remains readable)
 - Nested graph-stages magic: `ORL_GRAPH_STAGES`
 - Graph-stages `format_version`: `1`
 - `language_version`: `orl-0`
@@ -21,8 +21,9 @@ Node definitions are **not** stored in the project. Graph nodes refer to
 registry IDs such as `orlrig.solver.ik_two_bone`. The viewer registers those
 at startup.
 
-Meshes and other `vkkk::Scene` objects are **not** stored. A skeleton-only
-project is valid.
+Mesh geometry is not embedded in the project. Imported meshes are persisted
+as source-file paths, together with the scene objects that reference them. A
+skeleton-only project is still valid.
 
 ---
 
@@ -88,21 +89,41 @@ to a missing id rather than to the joint with `"id": 1`.
 {
   "header": {
     "magic": "ORL_PROJECT",
-    "format_version": 1
+    "format_version": 2
   },
   "evaluation": {
     "evaluate_orl": true
   },
   "graph": { },
   "components": { },
-  "editor": { }
+  "editor": { },
+  "scene": {
+    "meshes": [
+      {
+        "name": "character",
+        "path": "C:\\assets\\character.obj"
+      }
+    ],
+    "objects": [
+      {
+        "name": "character",
+        "mesh_name": "character",
+        "model": [
+          1.0, 0.0, 0.0, 0.0,
+          0.0, 1.0, 0.0, 0.0,
+          0.0, 0.0, 1.0, 0.0,
+          0.0, 0.0, 0.0, 1.0
+        ]
+      }
+    ]
+  }
 }
 ```
 
 Required:
 
 - `header.magic`
-- `header.format_version` (unsigned integer `1`)
+- `header.format_version` (unsigned integer `1` or `2`)
 - `graph` (object; staged-graph document, see §4)
 - `components` (object; see §3)
 
@@ -113,6 +134,9 @@ Optional:
 - `editor` (object). Viewer-only UI state. Not part of GraphModule /
   orlgraph. Omitted files load with the default node-graph auto-layout.
   See §2.1.
+- `scene` (object). Optional viewer scene state. It stores source paths and
+  scene-object transforms; mesh geometry is re-imported from those paths when
+  the project is opened. See §2.2.
 
 `header.format_version` and component IDs must parse as JSON integers, not
 floats.
@@ -170,6 +194,39 @@ the file keep each stage's node positions, pan, and zoom.
   `x`/`y`/`width`/`height` are the expanded canvas rect. `collapsed`
   hides member nodes and exposes one pseudo input and one pseudo output
   on the frame. Member ids that do not exist after load are dropped.
+
+### 2.2 `scene` (optional)
+
+The viewer keeps an in-memory map from imported mesh name to its source file.
+When a project is saved, that map is written here; the mesh file itself is not
+copied into the project.
+
+```json
+"scene": {
+  "meshes": [
+    { "name": "character", "path": "C:\\assets\\character.obj" }
+  ],
+  "objects": [
+    {
+      "name": "character",
+      "mesh_name": "character",
+      "model": [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0
+      ]
+    }
+  ]
+}
+```
+
+- `scene.meshes[]` requires a non-empty `name` and `path`. Each source path
+  is resolved relative to the project file when it is relative.
+- `scene.objects[]` requires a non-empty `name` and `mesh_name`; `model` is
+  a 4×4 matrix serialized in GLM column-major order.
+- A source file is imported once even if it supplies multiple saved meshes.
+- Projects without a `scene` section load with an empty viewer scene.
 
 ---
 
