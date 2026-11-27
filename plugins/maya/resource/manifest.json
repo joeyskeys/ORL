@@ -1,0 +1,21 @@
+{
+  "id": "orl.plugin.maya",
+  "name": "Maya Advanced Skeleton converter",
+  "version": "0.1.0-draft",
+  "snapshot_format": "ORL_MAYA_SNAPSHOT",
+  "snapshot_version": 1,
+  "project_format": "ORL_PROJECT",
+  "entrypoints": {
+    "export": "maya_export:export_current_scene",
+    "convert": "converter:convert_file"
+  },
+  "host_dependencies": [
+    "maya.cmds",
+    "maya.api.OpenMaya"
+  ],
+  "notes": [
+    "The converter itself is host-independent.",
+    "Mesh, skin-weight, animation-layer, and custom DG conversion are not "
+    "implemented yet."
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "id": "maya.advanced_skeleton",
+  "display_name": "Maya Advanced Skeleton",
+  "metadata_attributes": {
+    "role": "orlRole",
+    "target": "orlTarget",
+    "shape": "orlShape"
+  },
+  "constraint_types": [
+    "parentConstraint",
+    "pointConstraint",
+    "orientConstraint",
+    "scaleConstraint",
+    "aimConstraint"
+  ],
+  "placeholder_node_types": [
+    "blendColors",
+    "condition",
+    "multiplyDivide",
+    "plusMinusAverage",
+    "remapValue",
+    "multMatrix",
+    "decomposeMatrix",
+    "composeMatrix",
+    "pairBlend",
+    "distanceBetween",
+    "vectorProduct",
+    "skinCluster"
+  ],
+  "notes": [
+    "Node names and hierarchy are discovered from the Maya scene.",
+    "orlRole and orlTarget are optional explicit export attributes.",
+    "Unsupported DG nodes are preserved as converter placeholders."
+  ]
+}

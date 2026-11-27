@@ -1,0 +1,83 @@
+{
+  "format": "ORL_MAYA_SNAPSHOT",
+  "format_version": 1,
+  "profile": "advanced_skeleton",
+  "scene": {
+    "name": "arm_demo.ma"
+  },
+  "joints": [
+    {
+      "name": "arm_root_JNT",
+      "parent": null,
+      "translation": [0.0, 1.0, 0.0],
+      "rotation": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "name": "arm_mid_JNT",
+      "parent": "arm_root_JNT",
+      "translation": [0.0, 1.0, 0.0],
+      "rotation": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "name": "arm_end_JNT",
+      "parent": "arm_mid_JNT",
+      "translation": [0.0, 1.0, 0.0],
+      "rotation": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    }
+  ],
+  "locators": [
+    {
+      "name": "arm_target_LOC",
+      "matrix": [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 2.5, 0.0, 1.0
+      ]
+    },
+    {
+      "name": "arm_pole_LOC",
+      "matrix": [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        1.0, 1.5, 0.0, 1.0
+      ]
+    }
+  ],
+  "controllers": [
+    {
+      "name": "arm_IK_CTL",
+      "matrix": [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 2.5, 0.0, 1.0
+      ],
+      "shape": 1,
+      "target": "arm_target_LOC",
+      "target_kind": "locator",
+      "input_drives_target": true
+    }
+  ],
+  "ik_systems": [
+    {
+      "name": "arm_IK",
+      "root": "arm_root_JNT",
+      "mid": "arm_mid_JNT",
+      "end": "arm_end_JNT",
+      "target": "arm_target_LOC",
+      "pole": "arm_pole_LOC"
+    }
+  ],
+  "constraints": [],
+  "unsupported_nodes": [
+    {
+      "name": "arm_space_blend",
+      "type": "blendColors"
+    }
+  ]
+}

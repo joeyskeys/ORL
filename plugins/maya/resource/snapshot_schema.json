@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orl.local/plugins/maya/orl-maya-snapshot-v1.json",
+  "title": "ORL Maya snapshot",
+  "type": "object",
+  "required": [
+    "format",
+    "format_version",
+    "joints",
+    "locators",
+    "controllers",
+    "ik_systems",
+    "constraints"
+  ],
+  "properties": {
+    "format": {
+      "const": "ORL_MAYA_SNAPSHOT"
+    },
+    "format_version": {
+      "const": 1
+    },
+    "profile": {
+      "type": "string"
+    },
+    "scene": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "joints": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/joint"
+      }
+    },
+    "locators": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/locator"
+      }
+    },
+    "controllers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/controller"
+      }
+    },
+    "ik_systems": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ikSystem"
+      }
+    },
+    "constraints": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/constraint"
+      }
+    },
+    "unsupported_nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "source_path": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "$defs": {
+    "matrix": {
+      "type": "array",
+      "minItems": 16,
+      "maxItems": 16,
+      "items": {
+        "type": "number"
+      }
+    },
+    "joint": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null",
+            "integer"
+          ]
+        },
+        "translation": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number"
+          }
+        },
+        "rotation": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "number"
+          }
+        },
+        "scale": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "locator": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "matrix": {
+          "$ref": "#/$defs/matrix"
+        },
+        "xform": {
+          "$ref": "#/$defs/matrix"
+        }
+      },
+      "additionalProperties": true
+    },
+    "controller": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "matrix": {
+          "$ref": "#/$defs/matrix"
+        },
+        "target": {
+          "type": "string"
+        },
+        "target_kind": {
+          "type": "string"
+        },
+        "shape": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "ikSystem": {
+      "type": "object",
+      "required": [
+        "name",
+        "root",
+        "mid",
+        "end",
+        "target",
+        "pole"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "mid": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "pole": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "constraint": {
+      "type": "object",
+      "required": [
+        "name",
+        "type"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "source_kind": {
+          "type": "string"
+        },
+        "destination_kind": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}
