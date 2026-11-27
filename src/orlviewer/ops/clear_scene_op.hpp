@@ -1,5 +1,8 @@
 #pragma once
 
+#include <functional>
+#include <utility>
+
 #include "component_manager.hpp"
 #include "vp_operation.hpp"
 
@@ -22,7 +25,7 @@ class MoveOp;
 class RotateOp;
 class ScaleOp;
 
-// Immediate reset: drop scene objects, meshes, joints, and bind state.
+// Immediate reset used by Ctrl+N: drop the current scene and project state.
 class ClearSceneOp : public VpOperation<ClearSceneOp> {
 public:
     ClearSceneOp(vkkk::Scene& scene, vkkk::Context& context, ComponentManager& components,
@@ -36,6 +39,11 @@ public:
     void set_move(MoveOp& op) { move = &op; }
     void set_rotate(RotateOp& op) { rotate = &op; }
     void set_scale(ScaleOp& op) { scale = &op; }
+    // Ctrl+N is a new-project action in the viewer. The callback resets
+    // graph/editor state after the viewport scene has been cleared.
+    void set_new_project_reset(std::function<void()> callback) {
+        new_project_reset = std::move(callback);
+    }
 
     void on_eval(const InputEvent& event);
 
@@ -54,6 +62,7 @@ private:
     MoveOp* move = nullptr;
     RotateOp* rotate = nullptr;
     ScaleOp* scale = nullptr;
+    std::function<void()> new_project_reset;
 };
 
 } // namespace ORL

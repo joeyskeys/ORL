@@ -79,6 +79,9 @@ void ClearSceneOp::on_eval(const InputEvent&) {
     if (csr != nullptr) {
         csr->clear();
     }
+    if (new_project_reset) {
+        new_project_reset();
+    }
     std::cout << "Cleared scene\n";
 }
 

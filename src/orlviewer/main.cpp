@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <glm/geometric.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -49,6 +50,7 @@
 #include "ops/select_op.hpp"
 #include "ops/toggle_controller_attachment_op.hpp"
 #include "runtime_config.hpp"
+#include "viewer_config.hpp"
 #include "vp/auto_weight_feature.hpp"
 #include "vp/controller_feature.hpp"
 #include "vp/deformer_feature.hpp"
@@ -192,6 +194,26 @@ void setup_qt_theme(QApplication& application) {
 
 int main(int argc, char** argv) {
     const auto startup = parse_startup_options(argc, argv);
+    ORL::ViewerConfig viewer_config;
+    if (const auto config_path = ORL::ViewerConfig::user_config_path();
+        config_path.has_value())
+    {
+        std::error_code config_error;
+        if (std::filesystem::exists(*config_path, config_error)
+            && !config_error)
+        {
+            std::vector<std::string> diagnostics;
+            viewer_config.load_file(*config_path, &diagnostics);
+            for (const auto& diagnostic : diagnostics) {
+                std::cerr << "Viewer config: " << *config_path
+                          << ": " << diagnostic << '\n';
+            }
+        } else if (config_error) {
+            std::cerr << "Viewer config: unable to inspect "
+                      << *config_path << ": "
+                      << config_error.message() << '\n';
+        }
+    }
     const auto working_directory = std::filesystem::current_path();
     const auto spirv_cache_directory =
         working_directory / ".orlviewer_spirv_cache";
@@ -412,6 +434,21 @@ int main(int argc, char** argv) {
     clear_scene.set_move(move_op);
     clear_scene.set_rotate(rotate_op);
     clear_scene.set_scale(scale_op);
+#if ORL_USE_QT6
+    clear_scene.set_new_project_reset(
+        [node_graph_editor, &scene_graph] {
+            if (node_graph_editor != nullptr) {
+                node_graph_editor->new_project();
+            } else {
+                scene_graph.reset_project_graphs();
+            }
+        });
+#else
+    clear_scene.set_new_project_reset(
+        [&scene_graph] {
+            scene_graph.reset_project_graphs();
+        });
+#endif
     ORL::CameraSwitchOp camera_switch(navigator);
     ORL::DisplayModeSwitch display_mode;
     display_mode.register_mode("phong", [&] {
@@ -731,10 +768,30 @@ int main(int argc, char** argv) {
     }
     controls.attach(window_backend);
 
+    const bool always_hot =
+        viewer_config.update_mode == ORL::ViewerUpdateMode::AlwaysHot;
+    bool frame_requested = true;
     int exit_code = 0;
     while (!adapter.should_close()) {
+        bool woke_for_event = false;
+        if (!always_hot && !frame_requested
+            && !controls.has_active_input())
+        {
+            adapter.wait_events();
+            woke_for_event = true;
+        }
+        if (adapter.should_close()) {
+            break;
+        }
         adapter.poll_events();
         controls.poll();
+        const bool active_input = controls.has_active_input();
+        if (!always_hot && !frame_requested
+            && !woke_for_event && !active_input)
+        {
+            continue;
+        }
+        frame_requested = false;
 
 #if ORL_USE_QT6
         scene_graph.refresh_scene_inputs();
@@ -789,11 +846,21 @@ int main(int argc, char** argv) {
         viewport.update(frame);
 #if ORL_USE_QT6
         sync_graph_editor_evaluation_state();
+        if (ORL::runtime_config.evaluation_phase
+            == ORL::OrlEvaluationPhase::AwaitingOrder)
+        {
+            // The next iteration must run the node-graph order resolver
+            // before the event-driven loop goes idle.
+            frame_requested = true;
+        }
 #endif
         if (const auto status = viewport.end_frame(frame); !status) {
             std::cerr << "Viewer frame could not be submitted: " << status.message << '\n';
             exit_code = 1;
             break;
+        }
+        if (always_hot || active_input) {
+            frame_requested = true;
         }
     }
 

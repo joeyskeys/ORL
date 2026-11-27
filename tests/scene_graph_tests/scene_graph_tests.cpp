@@ -66,6 +66,7 @@ public:
         return false;
     }
     void poll_events() override {}
+    void wait_events() override {}
     void set_resize_flag(bool*) override {}
     void* native_handle() const override {
         return nullptr;
@@ -1498,4 +1499,45 @@ TEST_CASE("clearing a locator parent preserves its current world transform",
     REQUIRE(components.locator(locator)->xform[3].x
         == Catch::Approx(7.0f));
     REQUIRE(components.transform_parent(locator) == nullptr);
+}
+
+TEST_CASE("new project reset clears both staged graph documents",
+    "[scene-graph][project]")
+{
+    vkkk::Scene scene;
+    ORL::ComponentManager components;
+    ORL::SceneGraphContext context(scene, components);
+
+    orlgraph::GraphModule solver;
+    solver.module_id = "old.solver";
+    REQUIRE(solver.add_node(orlgraph::NodeInstance{
+        orlgraph::StableId{"solver_node"},
+        orlgraph::StableId{"test.node"},
+        "solver_node", {}, {}, orlgraph::InlinePolicy::Default}));
+
+    orlgraph::GraphModule deformer;
+    deformer.module_id = "old.deformer";
+    REQUIRE(deformer.add_node(orlgraph::NodeInstance{
+        orlgraph::StableId{"deformer_node"},
+        orlgraph::StableId{"test.node"},
+        "deformer_node", {}, {}, orlgraph::InlinePolicy::Default}));
+
+    context.set_stage_graphs(
+        std::move(solver), std::move(deformer), orlgraph::NodeRegistry{});
+    context.request_operation("bind");
+    context.begin_pose_session();
+
+    context.reset_project_graphs();
+
+    REQUIRE(context.has_stage_graphs());
+    REQUIRE(context.stage_graph(orlgraph::GraphStage::Solver)
+        .nodes().empty());
+    REQUIRE(context.stage_graph(orlgraph::GraphStage::Deformer)
+        .nodes().empty());
+    REQUIRE(context.stage_graph(orlgraph::GraphStage::Solver).module_id
+        == "orl.project.solver");
+    REQUIRE(context.stage_graph(orlgraph::GraphStage::Deformer).module_id
+        == "orl.project.deformer");
+    REQUIRE_FALSE(context.take_operation("bind"));
+    REQUIRE_FALSE(context.pose_session_active());
 }

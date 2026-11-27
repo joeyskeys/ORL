@@ -128,6 +128,7 @@ concept StaticAdapter = requires(
     { const_adapter.capabilities() } -> std::same_as<Capabilities>;
     // Host window lifecycle. Offscreen adapters never request a close.
     { adapter.poll_events() } -> std::same_as<void>;
+    { adapter.wait_events() } -> std::same_as<void>;
     { const_adapter.should_close() } -> std::same_as<bool>;
     { adapter.set_camera(camera) } -> std::same_as<Status>;
     { adapter.begin_frame(frame) } -> std::same_as<Status>;

@@ -856,6 +856,28 @@ void ControlMap::poll() {
     poll_holds();
 }
 
+bool ControlMap::has_active_input() const
+{
+    if (backend_ == nullptr) {
+        return false;
+    }
+    if (buttons_down_ != 0) {
+        return true;
+    }
+    for (const auto& binding : bindings_) {
+        if (binding.input.type != InputSpec::Type::Key
+            || binding.input.action != InputSpec::kHold)
+        {
+            continue;
+        }
+        const auto key = static_cast<vkkk::Key>(binding.input.code);
+        if (backend_->key_down(key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void ControlMap::dispatch_event(const InputEvent& event) {
     dispatch(event);
 }

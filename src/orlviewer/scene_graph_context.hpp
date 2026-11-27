@@ -51,6 +51,9 @@ public:
         orlgraph::GraphModule deformer,
         orlgraph::NodeRegistry registry);
     void ensure_stage_graphs();
+    // Replace both editable stages with empty graphs while keeping the
+    // registered node definitions available for a new project.
+    void reset_project_graphs();
     bool has_stage_graphs() const { return staged_graphs_; }
     std::size_t graph_revision() const { return graph_revision_; }
     std::size_t graph_edit_revision() const { return graph_edit_revision_; }

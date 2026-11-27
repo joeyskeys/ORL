@@ -80,6 +80,8 @@ public:
     void set_selection(Selection* selection) { project_selection = selection; }
     bool load_project_file();
     bool save_project_file(bool save_as);
+    // Reset the attached graph document and editor state for Ctrl+N.
+    void new_project();
     void set_stage(orlgraph::GraphStage stage);
     orlgraph::GraphStage stage() const { return stage_; }
     std::optional<NodeSelectionInfo> selected_node_info() const;

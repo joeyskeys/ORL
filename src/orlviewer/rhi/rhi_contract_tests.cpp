@@ -34,6 +34,8 @@ public:
         ++polls;
     }
 
+    void wait_events() {}
+
     bool should_close() const {
         return polls >= 2;
     }

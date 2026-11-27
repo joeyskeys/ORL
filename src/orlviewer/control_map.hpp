@@ -186,6 +186,9 @@ public:
     // Dispatch hold-style key bindings and backend input events. Call once
     // per frame after WindowBackend::poll_events.
     void poll();
+    // True while an input gesture or configured hold binding needs polling
+    // between toolkit events.
+    bool has_active_input() const;
     void dispatch_event(const InputEvent& event);
 
     static int parse_key(std::string_view name);

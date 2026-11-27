@@ -1,6 +1,8 @@
 add_executable(orl_viewer
     main.cpp
     control_map.cpp
+    viewer_config.cpp
+    viewer_config.hpp
     component_manager.cpp
     comps/joint.hpp
     comps/joint.glsl

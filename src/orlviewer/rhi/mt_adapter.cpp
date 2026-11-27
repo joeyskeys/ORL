@@ -130,6 +130,8 @@ Capabilities MtAdapter::capabilities() const noexcept {
 
 void MtAdapter::poll_events() {}
 
+void MtAdapter::wait_events() {}
+
 bool MtAdapter::should_close() const {
     return false;
 }

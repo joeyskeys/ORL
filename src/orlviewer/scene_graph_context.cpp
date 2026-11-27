@@ -32,6 +32,7 @@ void SceneGraphContext::set_graph(orlgraph::GraphModule module,
     registry_ = std::move(registry);
     scene_inputs_.clear_computed_joints_device();
     scene_inputs_.clear_computed_locators_device();
+    scene_inputs_.clear_computed_solver_context_device();
     input_mappings_.clear();
     pending_operations_.clear();
     staged_graphs_ = false;
@@ -55,6 +56,7 @@ void SceneGraphContext::set_stage_graphs(
     registry_ = std::move(registry);
     scene_inputs_.clear_computed_joints_device();
     scene_inputs_.clear_computed_locators_device();
+    scene_inputs_.clear_computed_solver_context_device();
     input_mappings_.clear();
     pending_operations_.clear();
     staged_graphs_ = true;
@@ -66,6 +68,21 @@ void SceneGraphContext::set_stage_graphs(
     pose_snapshots_.clear();
     observed_topology_signature_ = hierarchy_signature();
     update_change_set();
+}
+
+void SceneGraphContext::reset_project_graphs()
+{
+    // Keep the runtime registry, but do not carry module metadata or any
+    // user-authored graph content into the new project.
+    orlgraph::GraphModule solver;
+    solver.module_id = "orl.project.solver";
+
+    orlgraph::GraphModule deformer;
+    deformer.module_id = "orl.project.deformer";
+
+    set_stage_graphs(
+        std::move(solver), std::move(deformer), registry_);
+    discard_pose_session();
 }
 
 void SceneGraphContext::ensure_stage_graphs()

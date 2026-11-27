@@ -93,6 +93,7 @@ viewer.
 | File | Responsibility |
 | --- | --- |
 | `main.cpp` | Startup, vkkk context, feature composition, event/render loop |
+| `viewer_config.hpp/.cpp` | Vim-style user rc file and viewer runtime options |
 | `runtime_config.hpp` | Process-wide CPU/GPU and ORL-evaluation switches |
 | `component_manager.hpp/.cpp` | Viewer adapter around `orlrig::ComponentStore` |
 | `scene_graph_context.hpp/.cpp` | Graph/scene mappings, revisions, plans, writeback |
@@ -144,7 +145,7 @@ The viewer consumes:
 
 ## Startup architecture
 
-### Startup flags and caches
+### Startup flags, user config, and caches
 
 `main.cpp` parses only:
 
@@ -154,6 +155,22 @@ The viewer consumes:
 ```
 
 Both force shader/pipeline cache recompilation.
+
+Before creating the window, the viewer also looks for an optional
+`$HOME/.orlviewerrc` file. On Windows, `$HOME` resolves from `USERPROFILE`
+(normally `C:\Users\<user>`). The file uses vim-style `set` commands:
+
+```text
+# Event-driven is the default.
+set update_mode event_driven
+
+# Restore the previous continuously rendering behavior.
+# set update_mode always_hot
+```
+
+Unknown or malformed options are reported and ignored so a bad personal
+configuration does not prevent the viewer from starting. The parser is
+intentionally extensible for future viewer settings.
 
 The working directory determines:
 
@@ -224,10 +241,17 @@ TransformGuideFeature
 
 ### Frame loop
 
-The active loop is:
+The default event-driven loop renders the initial frame, then blocks in the
+selected window backend until an input, resize, expose, or other toolkit event
+wakes it. Active mouse/hold input keeps polling while the gesture is in
+progress. `set update_mode always_hot` disables the wait and retains the
+previous continuously rendering behavior.
+
+The active path is:
 
 ```text
-window_backend.poll_events()
+window_backend.wait_events()  [event-driven and idle]
+  -> window_backend.poll_events()
   -> ControlMap::poll()
   -> optional Qt panel refresh
   -> viewport.begin_frame()
@@ -238,6 +262,10 @@ window_backend.poll_events()
        draw/picking passes
   -> viewport.end_frame()
 ```
+
+The wait primitive is implemented by vkkk's window backends
+(`glfwWaitEvents()` or Qt's `WaitForMoreEvents`), while the decision to render
+belongs to the ORL viewer loop.
 
 At shutdown it waits for the vkkk context to become idle, saves the pipeline
 cache, detaches the control map, and exits.

@@ -24,6 +24,7 @@ public:
     Status initialize(const AdapterConfig& config);
     Capabilities capabilities() const noexcept;
     void poll_events();
+    void wait_events();
     bool should_close() const;
     Status set_camera(const CameraState& camera);
     Status begin_frame(FrameState& frame);

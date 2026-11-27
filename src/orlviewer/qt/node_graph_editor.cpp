@@ -195,6 +195,51 @@ void NodeGraphEditor::set_project_context(ComponentManager* components,
     project_deformer_id = deformer_id;
 }
 
+void NodeGraphEditor::new_project()
+{
+    if (scene_graph_context_ != nullptr) {
+        scene_graph_context_->reset_project_graphs();
+        scene_graph_context_->refresh_scene_inputs();
+        graph_ = &scene_graph_context_->stage_graph(stage_);
+        registry_ = &scene_graph_context_->registry();
+        scene_input_catalog_ = &scene_graph_context_->scene_inputs();
+        attached_graph_revision_ = scene_graph_context_->graph_revision();
+    } else {
+        solver_graph_storage_ = {};
+        solver_graph_storage_.module_id = "orl.project.solver";
+        deformer_graph_storage_ = {};
+        deformer_graph_storage_.module_id = "orl.project.deformer";
+        graph_ = stage_ == orlgraph::GraphStage::Solver
+            ? &solver_graph_storage_ : &deformer_graph_storage_;
+        registry_ = &registry_storage_;
+        scene_input_catalog_ = nullptr;
+        attached_graph_revision_ = 0;
+    }
+
+    graph_file_path_.reset();
+    clear_stage_layouts();
+    nodes_.clear();
+    links_.clear();
+    selected_node_ = -1;
+    selectedNodes.clear();
+    selectedFrames.clear();
+    dragging_node_ = -1;
+    draggingFrame = -1;
+    panning_ = false;
+    boxSelecting = false;
+    pending_connection_ = {};
+    nodeClipboard.reset();
+    pasteSerial = 0;
+    order_resolver_active_ = false;
+
+    if (project_selection != nullptr) {
+        project_selection->clear();
+    }
+
+    rebuild_view();
+    update();
+}
+
 void NodeGraphEditor::set_evaluation_ui_state(
     GraphEvaluationUiState state)
 {

@@ -140,6 +140,12 @@ void VkkkAdapter::poll_events() {
     }
 }
 
+void VkkkAdapter::wait_events() {
+    if (impl_->window != nullptr) {
+        impl_->window->wait_events();
+    }
+}
+
 bool VkkkAdapter::should_close() const {
     return impl_->window == nullptr || impl_->window->should_close();
 }
