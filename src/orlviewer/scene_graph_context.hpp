@@ -15,6 +15,7 @@
 #include "orlgraph/graph_validation.hpp"
 #include "orlrig/evaluation.hpp"
 #include "orlrig/hierarchy.hpp"
+#include "orlrig/stage_transaction.hpp"
 #include "orlrig/transform_hierarchy.hpp"
 
 namespace ORL
@@ -127,33 +128,38 @@ public:
     const exec::OrlBuffer& hierarchy_data() const {
         return hierarchy_data_;
     }
+    orlrig::StageChannelRegistry& stage_channels() {
+        return stage_channels_;
+    }
+    const orlrig::StageChannelRegistry& stage_channels() const {
+        return stage_channels_;
+    }
+    const std::optional<orlrig::StageTransactionPlan>&
+    stage_transaction_plan() const {
+        return stage_transaction_plan_;
+    }
+    bool ensure_stage_transaction_plan(std::string* error = nullptr);
+    bool publish_solver_output(
+        const exec::GraphOutputValue& output,
+        std::string* error = nullptr);
+
     void set_computed_joints_device(
         std::optional<exec::DeviceBufferView> view,
         std::size_t element_count);
     void clear_computed_joints_device();
-    std::optional<exec::DeviceBufferView> computed_joints_device() const {
-        return scene_inputs_.computed_joints_device();
-    }
-    std::size_t computed_joints_device_count() const {
-        return scene_inputs_.computed_joints_device_count();
-    }
+    std::optional<exec::DeviceBufferView> computed_joints_device() const;
+    std::size_t computed_joints_device_count() const;
     void set_computed_locators_device(
         std::optional<exec::DeviceBufferView> view,
         std::size_t element_count);
     void clear_computed_locators_device();
-    std::optional<exec::DeviceBufferView> computed_locators_device() const {
-        return scene_inputs_.computed_locators_device();
-    }
-    std::size_t computed_locators_device_count() const {
-        return scene_inputs_.computed_locators_device_count();
-    }
+    std::optional<exec::DeviceBufferView> computed_locators_device() const;
+    std::size_t computed_locators_device_count() const;
     void set_computed_solver_context_device(
         std::optional<exec::DeviceBufferView> view);
     void clear_computed_solver_context_device();
     std::optional<exec::DeviceBufferView>
-    computed_solver_context_device() const {
-        return scene_inputs_.computed_solver_context_device();
-    }
+    computed_solver_context_device() const;
 
     // Map a graph interface input to a descriptor supplied by the current
     // scene. The mapping is intentionally explicit because graph bindings
@@ -236,6 +242,9 @@ private:
     vkkk::Scene& scene_;
     ComponentManager& components_;
     SceneInputCatalog scene_inputs_;
+    orlrig::StageChannelRegistry stage_channels_;
+    std::optional<orlrig::StageTransactionPlan> stage_transaction_plan_;
+    std::size_t stage_transaction_graph_revision_ = 0;
     exec::OrlBuffer hierarchy_data_;
     orlrig::HierarchyContext hierarchy_context_;
     orlgraph::GraphModule graph_;

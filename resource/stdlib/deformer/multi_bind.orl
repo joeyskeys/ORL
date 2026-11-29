@@ -1,0 +1,89 @@
+// Multi-mesh linear blend skinning.
+//
+//   use deformer/multi_bind;
+//
+// The mesh batch is packed into one position buffer. mesh_offsets contains
+// mesh_count + 1 entries, where the range for mesh m is:
+//
+//     [mesh_offsets[m], mesh_offsets[m + 1])
+//
+// weights are vertex-major and use the same fixed influence count for every
+// vertex:
+//
+//     weights[vertex * weight_cnt + slot]
+//
+// inverse_binds are mesh-major, then joint-major:
+//
+//     inverse_binds[mesh * joint_count + joint]
+//
+// This layout permits every bound mesh to keep its own bind-pose matrices
+// while sharing the current posed Joint buffer. The host can concatenate
+// several meshes without running one ORL node per mesh.
+
+use joint;
+use weight;
+
+export int deformer_multi_bind [[
+    string stage = "deformer",
+    string port_shape_bind_positions = "vertex_count",
+    string port_shape_output_positions = "vertex_count",
+    string port_shape_inverse_binds = "bind_matrix_count",
+    string port_shape_weights = "weight_count",
+    string port_shape_joints = "joint_count",
+    string port_shape_mesh_offsets = "mesh_offset_count",
+    string port_shape_mesh_envelopes = "mesh_count",
+    string port_output_output_positions = "posed_positions",
+    string port_semantic_posed_positions = "posed_positions"
+]]
+    (point bind_positions[],
+     point output_positions[],
+     matrix inverse_binds[],
+     Weight weights[],
+     Joint joints[],
+     int mesh_offsets[],
+     float mesh_envelopes[],
+     int vertex_count,
+     int mesh_count,
+     int joint_count,
+     int weight_cnt) {
+    parallel for (int vertex = 0;
+                   vertex < vertex_count;
+                   vertex = vertex + 1) {
+        point bind = bind_positions[vertex];
+        point skinned = bind;
+        int mesh = 0;
+
+        if (mesh_count > 0) {
+            while (mesh + 1 < mesh_count
+                   && vertex >= mesh_offsets[mesh + 1]) {
+                mesh = mesh + 1;
+            }
+
+            if (mesh < mesh_count
+                && vertex >= mesh_offsets[mesh]
+                && vertex < mesh_offsets[mesh + 1]
+                && joint_count > 0
+                && weight_cnt > 0) {
+                point transformed(0.0, 0.0, 0.0);
+                int slot = 0;
+                while (slot < weight_cnt) {
+                    Weight cell = weights[vertex * weight_cnt + slot];
+                    if (cell.joint >= 0 && cell.joint < joint_count) {
+                        matrix world = joint_world_matrix(
+                            joints, cell.joint);
+                        matrix inverse_bind = inverse_binds[
+                            mesh * joint_count + cell.joint];
+                        matrix skin = mat_mul(world, inverse_bind);
+                        transformed = transformed
+                            + cell.weight * (skin * bind);
+                    }
+                    slot = slot + 1;
+                }
+                float envelope = mesh_envelopes[mesh];
+                skinned = bind + envelope * (transformed - bind);
+            }
+        }
+        output_positions[vertex] = skinned;
+    }
+    return vertex_count;
+}

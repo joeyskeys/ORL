@@ -66,6 +66,47 @@ NodeDefinition make_buffer_sum_definition() {
     return definition;
 }
 
+NodeDefinition make_writable_buffer_definition() {
+    NodeDefinition definition;
+    definition.id = StableId{"test.write_positions"};
+    definition.qualified_name = "test.write_positions";
+    definition.implementation.kind = ImplementationKind::OrlFunction;
+    definition.implementation.function = "write_positions";
+
+    Port source;
+    source.id = StableId{"source"};
+    source.name = "source";
+    source.direction = PortDirection::Input;
+    source.cardinality = PortCardinality::Buffer;
+    source.type = LogicalType::buffer(LogicalType::point());
+    source.domain = Domain::vertex();
+    source.shape = Shape::one("vertex_count");
+    source.semantic = "positions";
+
+    Port destination = source;
+    destination.id = StableId{"destination"};
+    destination.name = "destination";
+    destination.access = AccessMode::Write;
+    definition.inputs = {source, destination};
+
+    Port status;
+    status.id = StableId{"status"};
+    status.name = "status";
+    status.direction = PortDirection::Output;
+    status.type = LogicalType::int64();
+    status.required = false;
+
+    Port positions = destination;
+    positions.id = StableId{"posed_positions"};
+    positions.name = "posed_positions";
+    positions.direction = PortDirection::Output;
+    positions.required = false;
+    positions.semantic = "destination";
+    positions.access = AccessMode::Write;
+    definition.outputs = {status, positions};
+    return definition;
+}
+
 GraphModule make_graph() {
     GraphModule module;
     module.module_id = "lowering.add";
@@ -125,6 +166,60 @@ GraphModule make_buffer_graph() {
         Endpoint::node_port(StableId{"sum_node"}, StableId{"result"}),
         Endpoint::graph_output(StableId{"result"})});
     return module;
+}
+
+TEST_CASE("graph lowering aliases writable buffer outputs",
+    "[orlgraph][lowering][buffer][output]")
+{
+    NodeRegistry registry;
+    REQUIRE(registry.register_definition(
+        make_writable_buffer_definition()));
+
+    GraphModule module;
+    module.module_id = "lowering.writable_buffer";
+    module.add_input(InterfacePort{
+        StableId{"source"}, "source", PortDirection::Input,
+        LogicalType::buffer(LogicalType::point()), Domain::vertex(),
+        Shape::one("vertex_count"), true, std::nullopt, false,
+        "source", "positions", {}});
+    module.add_input(InterfacePort{
+        StableId{"destination"}, "destination", PortDirection::Input,
+        LogicalType::buffer(LogicalType::point()), Domain::vertex(),
+        Shape::one("vertex_count"), true, std::nullopt, false,
+        "destination", "positions", {}});
+    module.add_output(InterfacePort{
+        StableId{"posed_positions"}, "posed_positions",
+        PortDirection::Output,
+        LogicalType::buffer(LogicalType::point()), Domain::vertex(),
+        Shape::one("vertex_count"), true, std::nullopt, false,
+        "posed_positions", "destination", {}});
+    module.add_node(NodeInstance{
+        StableId{"write"}, StableId{"test.write_positions"}, "write",
+        {}, {}, InlinePolicy::Default});
+    module.add_connection(Connection{
+        Endpoint::graph_input(StableId{"source"}),
+        Endpoint::node_port(
+            StableId{"write"}, StableId{"source"})});
+    module.add_connection(Connection{
+        Endpoint::graph_input(StableId{"destination"}),
+        Endpoint::node_port(
+            StableId{"write"}, StableId{"destination"})});
+    module.add_connection(Connection{
+        Endpoint::node_port(
+            StableId{"write"}, StableId{"posed_positions"}),
+        Endpoint::graph_output(StableId{"posed_positions"})});
+
+    const auto lowered = orlcomp::OrlGraphLowerer{}.lower(
+        module, registry, orlcomp::GraphLoweringOptions{
+            .entry_function = "writable_buffer_graph",
+            .emit_module_uses = false,
+        });
+    REQUIRE(lowered.ok);
+    REQUIRE(lowered.source.find(
+        "write_positions(source, destination);")
+        != std::string::npos);
+    REQUIRE(lowered.outputs.size() == 1);
+    REQUIRE(lowered.outputs.front().source_parameter == "destination");
 }
 
 TEST_CASE("graph lowering preserves exact handle lane inputs and outputs",

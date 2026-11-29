@@ -60,6 +60,8 @@ orlgraph::NodeDefinition make_capture_definition(
     definition.allowed_stages = orlgraph::GraphStageMask::Deformer;
     definition.implementation.kind = orlgraph::ImplementationKind::Runtime;
     definition.implementation.runtime_name = definition.qualified_name;
+    definition.operation = "deformer.capture";
+    definition.capabilities = {"deformer", "capture_bind", "cpu", "cuda"};
     definition.outputs.push_back(buffer_port(
         "inverse_binds", "inverse_binds", orlgraph::LogicalType::matrix(),
         orlgraph::PortDirection::Output, orlgraph::Domain::buffer(), false));
@@ -82,6 +84,8 @@ orlgraph::NodeDefinition make_deform_definition(
     definition.allowed_stages = orlgraph::GraphStageMask::Deformer;
     definition.implementation.kind = orlgraph::ImplementationKind::Runtime;
     definition.implementation.runtime_name = definition.qualified_name;
+    definition.operation = "deformer";
+    definition.capabilities = {"deformer", "position", "cpu", "cuda"};
     definition.inputs = {
         buffer_port("bind_positions", "bind_positions",
             orlgraph::LogicalType::point(), orlgraph::PortDirection::Input),
@@ -309,6 +313,48 @@ bool register_compiled_stdlib_nodes(orlgraph::NodeRegistry& registry,
     std::string* error)
 {
     const std::filesystem::path root{ORL_STDLIB_DIR};
+    const auto register_file =
+        [&registry, error](const std::filesystem::path& path,
+            std::string use_path, std::string exported_function) {
+        orlcomp::NodeImportOptions options;
+        options.use_path = std::move(use_path);
+        options.exported_functions.push_back(
+            std::move(exported_function));
+        const auto compiled =
+            orlcomp::compile_node_definitions_to_oro_file(
+                path.string(), options);
+        if (!compiled.ok()) {
+            const bool helper = !compiled.diagnostics.empty()
+                && std::all_of(compiled.diagnostics.begin(),
+                    compiled.diagnostics.end(),
+                    [](const orlcomp::AnalysisDiagnostic& diagnostic) {
+                        return diagnostic.code == "ORL_IMPORT_FUNCTION";
+                    });
+            if (helper) {
+                return true;
+            }
+            if (error != nullptr && error->empty()) {
+                *error = compiled.diagnostics.empty()
+                    ? "Failed to compile " + path.string()
+                    : compiled.diagnostics.front().code + ": "
+                        + compiled.diagnostics.front().message;
+            }
+            return false;
+        }
+        const auto registered =
+            orlcomp::register_orl_node_definitions_from_oro(
+                registry, compiled.text);
+        if (!registered.ok()) {
+            if (error != nullptr && error->empty()) {
+                *error = registered.diagnostics.empty()
+                    ? "Failed to register " + options.use_path
+                    : registered.diagnostics.front().code + ": "
+                        + registered.diagnostics.front().message;
+            }
+            return false;
+        }
+        return true;
+    };
     const std::string_view categories[] = {
         "solver", "constraint", "auto_weight",
     };
@@ -331,46 +377,19 @@ bool register_compiled_stdlib_nodes(orlgraph::NodeRegistry& registry,
                 continue;
             }
             const auto stem = entry.path().stem().string();
-            orlcomp::NodeImportOptions options;
-            options.use_path = std::string{category} + "/" + stem;
-            options.exported_functions.push_back(
-                std::string{category} + "_" + stem);
-            const auto compiled =
-                orlcomp::compile_node_definitions_to_oro_file(
-                    entry.path().string(), options);
-            if (!compiled.ok()) {
-                const bool helper = !compiled.diagnostics.empty()
-                    && std::all_of(compiled.diagnostics.begin(),
-                        compiled.diagnostics.end(),
-                        [](const orlcomp::AnalysisDiagnostic& diagnostic) {
-                            return diagnostic.code == "ORL_IMPORT_FUNCTION";
-                        });
-                if (helper) {
-                    continue;
-                }
-                if (error != nullptr && error->empty()) {
-                    *error = compiled.diagnostics.empty()
-                        ? "Failed to compile " + entry.path().string()
-                        : compiled.diagnostics.front().code + ": "
-                            + compiled.diagnostics.front().message;
-                }
-                return false;
-            }
-            const auto registered =
-                orlcomp::register_orl_node_definitions_from_oro(
-                    registry, compiled.text);
-            if (!registered.ok()) {
-                if (error != nullptr && error->empty()) {
-                    *error = registered.diagnostics.empty()
-                        ? "Failed to register " + options.use_path
-                        : registered.diagnostics.front().code + ": "
-                            + registered.diagnostics.front().message;
-                }
+            if (!register_file(
+                    entry.path(),
+                    std::string{category} + "/" + stem,
+                    std::string{category} + "_" + stem))
+            {
                 return false;
             }
         }
     }
-    return true;
+    return register_file(
+        root / "deformer" / "multi_bind.orl",
+        "deformer/multi_bind",
+        "deformer_multi_bind");
 }
 
 void add_interface_input(orlgraph::GraphModule& module,

@@ -749,6 +749,93 @@ TEST_CASE("llvm codegen lowers lbs deformer", "[orl][codegen][stdlib][deformer]"
     REQUIRE(ir.find("define i64 @deformer_lbs_capture_bind") != std::string::npos);
 }
 
+TEST_CASE("llvm codegen lowers multi-bind deformer",
+    "[orl][codegen][stdlib][deformer]") {
+    const std::string src =
+        "use deformer/multi_bind;\n"
+        "int skin(point bind[], point output[], matrix inverse_binds[],\n"
+        "         Weight weights[], Joint joints[], int mesh_offsets[],\n"
+        "         float mesh_envelopes[], int vcount, int mesh_count,\n"
+        "         int joint_count, int weight_count) {\n"
+        "    return deformer_multi_bind(\n"
+        "        bind, output, inverse_binds, weights, joints,\n"
+        "        mesh_offsets, mesh_envelopes, vcount, mesh_count,\n"
+        "        joint_count, weight_count);\n"
+        "}\n";
+
+    Parser parser(src);
+    REQUIRE(parser.Parse());
+    REQUIRE(parser.Errors().empty());
+
+    LlvmIrCodegen codegen("orl_multi_bind_deformer_module");
+    REQUIRE(codegen.Generate(*parser.Ast()));
+    REQUIRE(codegen.Errors().empty());
+
+    const std::string ir = codegen.DumpIR();
+    REQUIRE(ir.find("define i64 @deformer_multi_bind")
+        != std::string::npos);
+}
+
+TEST_CASE("llvm codegen lowers delta mush deformer", "[orl][codegen][stdlib][deformer]") {
+    const std::string src =
+        "use deformer/delta_mush;\n"
+        "int smooth(point input[], point output[], int offsets[],\n"
+        "            int neighbors[], float pins[], int vcount, float step) {\n"
+        "    return deformer_delta_mush_smooth(\n"
+        "        input, output, offsets, neighbors, pins, vcount, step);\n"
+        "}\n"
+        "int capture(point bind[], point smooth[], point deltas[], int vcount) {\n"
+        "    return deformer_delta_mush_capture(bind, smooth, deltas, vcount);\n"
+        "}\n"
+        "int mush(point input[], point smooth[], point deltas[],\n"
+        "          point output[], float masks[], int vcount,\n"
+        "          float envelope, float scale) {\n"
+        "    return deformer_delta_mush(\n"
+        "        input, smooth, deltas, output, masks,\n"
+        "        vcount, envelope, scale);\n"
+        "}\n";
+
+    Parser parser(src);
+    REQUIRE(parser.Parse());
+    REQUIRE(parser.Errors().empty());
+
+    LlvmIrCodegen codegen("orl_delta_mush_deformer_module");
+    REQUIRE(codegen.Generate(*parser.Ast()));
+    REQUIRE(codegen.Errors().empty());
+
+    const std::string ir = codegen.DumpIR();
+    REQUIRE(ir.find("define i64 @deformer_delta_mush_smooth")
+        != std::string::npos);
+    REQUIRE(ir.find("define i64 @deformer_delta_mush_capture")
+        != std::string::npos);
+    REQUIRE(ir.find("define i64 @deformer_delta_mush")
+        != std::string::npos);
+}
+
+TEST_CASE("llvm codegen lowers blend shape deformer", "[orl][codegen][stdlib][deformer]") {
+    const std::string src =
+        "use deformer/blend_shape;\n"
+        "int blend(point input[], point deltas[], float weights[],\n"
+        "           float masks[], point output[], int vcount,\n"
+        "           int target_count, float envelope) {\n"
+        "    return deformer_blend_shape(\n"
+        "        input, deltas, weights, masks, output,\n"
+        "        vcount, target_count, envelope);\n"
+        "}\n";
+
+    Parser parser(src);
+    REQUIRE(parser.Parse());
+    REQUIRE(parser.Errors().empty());
+
+    LlvmIrCodegen codegen("orl_blend_shape_deformer_module");
+    REQUIRE(codegen.Generate(*parser.Ast()));
+    REQUIRE(codegen.Errors().empty());
+
+    const std::string ir = codegen.DumpIR();
+    REQUIRE(ir.find("define i64 @deformer_blend_shape")
+        != std::string::npos);
+}
+
 TEST_CASE("llvm codegen rejects unknown custom struct fields", "[orl][codegen][struct][error]") {
     const std::string src =
         "struct Weight {\n"

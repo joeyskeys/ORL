@@ -1,0 +1,103 @@
+// Maya-style delta-mush smoothing.
+//
+//   use deformer/delta_mush;
+//
+// Delta mush preserves the bind-pose detail that a plain Laplacian smooth
+// would remove. The capture pass smooths the bind positions and stores the
+// bind-to-smoothed delta. The evaluation pass smooths the incoming deformed
+// positions, restores that delta, and blends the result by envelope/mask.
+//
+// The host supplies the mesh CSR adjacency in offsets/neighbors. The
+// pin_weights buffer is a per-vertex 0..1 pin mask; a Maya border-pin policy
+// can be converted to this buffer during mesh preprocessing. The two
+// temporary position buffers must be distinct from each other and from the
+// input/output buffers.
+
+export int deformer_delta_mush_smooth [[ string stage = "deformer" ]]
+    (point input_positions[],
+     point output_positions[],
+     int offsets[],
+     int neighbors[],
+     float pin_weights[],
+     int vertex_count,
+     float smoothing_step) {
+    parallel for (int vertex = 0;
+                   vertex < vertex_count;
+                   vertex = vertex + 1) {
+        float step = clamp(smoothing_step, 0.0, 1.0);
+        point source = input_positions[vertex];
+        int begin = offsets[vertex];
+        int end = offsets[vertex + 1];
+        int edge = begin;
+        float count = 0.0;
+        point sum(0.0, 0.0, 0.0);
+        while (edge < end) {
+            int neighbor = neighbors[edge];
+            if (neighbor >= 0 && neighbor < vertex_count) {
+                sum = sum + input_positions[neighbor];
+                count = count + 1.0;
+            }
+            edge = edge + 1;
+        }
+
+        point relaxed = source;
+        if (count > 0.0) {
+            point average = sum / count;
+            relaxed = source + step * (average - source);
+        }
+        float pin = clamp(pin_weights[vertex], 0.0, 1.0);
+        output_positions[vertex] =
+            source + (1.0 - pin) * (relaxed - source);
+    }
+    return vertex_count;
+}
+
+export int deformer_delta_mush_copy [[ string stage = "deformer" ]]
+    (point input_positions[],
+     point output_positions[],
+     int vertex_count) {
+    parallel for (int vertex = 0;
+                   vertex < vertex_count;
+                   vertex = vertex + 1) {
+        output_positions[vertex] = input_positions[vertex];
+    }
+    return vertex_count;
+}
+
+export int deformer_delta_mush_capture [[ string stage = "deformer" ]]
+    (point bind_positions[],
+     point smoothed_bind_positions[],
+     point deltas[],
+     int vertex_count) {
+    parallel for (int vertex = 0;
+                   vertex < vertex_count;
+                   vertex = vertex + 1) {
+        deltas[vertex] =
+            bind_positions[vertex] - smoothed_bind_positions[vertex];
+    }
+    return vertex_count;
+}
+
+export int deformer_delta_mush [[ string stage = "deformer" ]]
+    (point input_positions[],
+     point smoothed_positions[],
+     point deltas[],
+     point output_positions[],
+     float masks[],
+     int vertex_count,
+     float envelope,
+     float delta_scale) {
+    parallel for (int vertex = 0;
+                   vertex < vertex_count;
+                   vertex = vertex + 1) {
+        point target =
+            smoothed_positions[vertex]
+            + delta_scale * deltas[vertex];
+        float influence = clamp(
+            envelope * masks[vertex], 0.0, 1.0);
+        output_positions[vertex] =
+            input_positions[vertex]
+            + influence * (target - input_positions[vertex]);
+    }
+    return vertex_count;
+}

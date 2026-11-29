@@ -11,6 +11,7 @@
 
 #include "scene_graph_context.hpp"
 #include "selection.hpp"
+#include "../orlexec/orlrig/deformer_stack.hpp"
 #include "../orlexec/orl_graph_exec.hpp"
 #include "../orlexec/orlrig/runners.hpp"
 
@@ -110,6 +111,17 @@ private:
         vkkk::Context& context,
         const orlgraph::NodeInstance& instance,
         bool capture);
+    orlrig::LbsRunner& deformer_runner(
+        const orlgraph::StableId& node_id);
+    bool resolve_deformer_position_input(
+        const orlgraph::NodeInstance& instance,
+        exec::OrlBuffer& bind_positions,
+        exec::OrlBuffer** host_positions,
+        std::optional<exec::DeviceBufferView>* device_positions,
+        std::string* error);
+    bool is_final_deformer_output(
+        const orlgraph::NodeInstance& instance) const;
+    void clear_deformer_stack_state();
     bool resolve_scene_input_node(
         const orlgraph::NodeDefinition& definition,
         const orlgraph::NodeInstance& instance);
@@ -156,6 +168,10 @@ private:
     std::optional<orlgraph::GraphStage> stage_;
     std::string type_name{"lbs"};
     orlrig::LbsRunner runner_;
+    std::map<orlgraph::StableId, orlrig::LbsRunner> deformer_runners_;
+    std::map<orlgraph::StableId, exec::OrlBuffer*> deformer_host_outputs_;
+    std::map<orlgraph::StableId, exec::DeviceBufferView>
+        deformer_device_outputs_;
     std::map<std::string, RuntimeAdapter> runtime_adapters_;
     std::vector<OrlSegment> orl_segments_;
     std::vector<ExecutionStep> execution_plan_;
@@ -169,6 +185,7 @@ private:
     bool execution_plan_ready_ = false;
     bool graph_active_ = false;
     std::shared_ptr<const orlrig::EvaluationPlan> evaluation_plan_;
+    std::optional<orlrig::DeformerStackPlan> deformer_stack_plan_;
     ChangeSet active_change_set_;
     orlrig::DynamicDispatchPlan active_dispatch_;
     orlrig::SolverDispatchRuntimeData active_dispatch_data_;

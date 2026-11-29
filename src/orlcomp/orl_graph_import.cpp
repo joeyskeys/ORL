@@ -429,14 +429,19 @@ void stamp_stdlib_node(orlgraph::NodeDefinition* definition,
         }
     }
 
-    if (definition->outputs.size() == 1
-        && definition->outputs.front().type == orlgraph::LogicalType::int64())
-    {
-        auto& status = definition->outputs.front();
-        status.id = orlgraph::StableId{"status"};
-        status.name = "status";
-        status.required = false;
-        status.semantic = "status";
+    const auto status = std::find_if(
+        definition->outputs.begin(), definition->outputs.end(),
+        [](const orlgraph::Port& port) {
+            return port.name == "result"
+                && port.cardinality == orlgraph::PortCardinality::Scalar
+                && port.type == orlgraph::LogicalType::int64();
+        });
+    if (status != definition->outputs.end()) {
+        auto& status_port = *status;
+        status_port.id = orlgraph::StableId{"status"};
+        status_port.name = "status";
+        status_port.required = false;
+        status_port.semantic = "status";
     }
 }
 
@@ -624,6 +629,35 @@ NodeImportResult import_node_definitions(const AnalysisResult& analysis,
             output.domain = orlgraph::Domain::constant();
             output.shape = orlgraph::Shape::scalar();
             output.required = false;
+            definition.outputs.push_back(std::move(output));
+        }
+
+        // A writable buffer is still an input to the ORL call because the
+        // function receives its storage explicitly.  A stdlib function may
+        // additionally publish that same buffer as an output socket with
+        // port_output_<parameter> = "<socket name>".  This keeps the ORL
+        // ABI explicit while allowing graph nodes such as deformers to chain
+        // their written position buffer into the next node.
+        for (const auto& parameter : function.parameters) {
+            if (!parameter.is_buffer
+                || (static_cast<std::uint8_t>(parameter.access)
+                    & static_cast<std::uint8_t>(ParameterAccess::Write)) == 0)
+            {
+                continue;
+            }
+            const auto output_name = metadata_string(
+                function, "port_output_" + parameter.name);
+            if (!output_name.has_value()) {
+                continue;
+            }
+            orlgraph::Port output = make_input(function, parameter);
+            output.id = orlgraph::StableId{*output_name};
+            output.name = *output_name;
+            output.direction = orlgraph::PortDirection::Output;
+            output.required = false;
+            output.semantic = metadata_string(
+                function, "port_semantic_" + *output_name)
+                .value_or(parameter.name);
             definition.outputs.push_back(std::move(output));
         }
 

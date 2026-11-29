@@ -426,6 +426,9 @@ GraphSceneRuntime::GraphSceneRuntime(GraphSceneRuntime&& other) noexcept
     , stage_(std::move(other.stage_))
     , type_name(std::move(other.type_name))
     , runner_(std::move(other.runner_))
+    , deformer_runners_(std::move(other.deformer_runners_))
+    , deformer_host_outputs_(std::move(other.deformer_host_outputs_))
+    , deformer_device_outputs_(std::move(other.deformer_device_outputs_))
     , runtime_adapters_(std::move(other.runtime_adapters_))
     , orl_segments_(std::move(other.orl_segments_))
     , execution_plan_(std::move(other.execution_plan_))
@@ -440,6 +443,7 @@ GraphSceneRuntime::GraphSceneRuntime(GraphSceneRuntime&& other) noexcept
     , execution_plan_ready_(other.execution_plan_ready_)
     , graph_active_(other.graph_active_)
     , evaluation_plan_(std::move(other.evaluation_plan_))
+    , deformer_stack_plan_(std::move(other.deformer_stack_plan_))
     , active_change_set_(std::move(other.active_change_set_))
     , active_dispatch_(std::move(other.active_dispatch_))
     , active_dispatch_data_(std::move(other.active_dispatch_data_))
@@ -616,6 +620,114 @@ void GraphSceneRuntime::register_runtime_adapters() {
     }
 }
 
+orlrig::LbsRunner& GraphSceneRuntime::deformer_runner(
+    const orlgraph::StableId& node_id)
+{
+    return deformer_runners_.try_emplace(
+        node_id, runner_.backend()).first->second;
+}
+
+bool GraphSceneRuntime::resolve_deformer_position_input(
+    const orlgraph::NodeInstance& instance,
+    exec::OrlBuffer& bind_positions,
+    exec::OrlBuffer** host_positions,
+    std::optional<exec::DeviceBufferView>* device_positions,
+    std::string* error)
+{
+    if (host_positions == nullptr || device_positions == nullptr) {
+        if (error != nullptr) {
+            *error = "Deformer position output destination is null";
+        }
+        return false;
+    }
+    *host_positions = &bind_positions;
+    device_positions->reset();
+
+    const auto* stack_stage = deformer_stack_plan_.has_value()
+        ? deformer_stack_plan_->stage(instance.id) : nullptr;
+    if (stack_stage == nullptr || !stack_stage->position_input.has_value()) {
+        return true;
+    }
+
+    const auto& graph = active_graph();
+    const auto* definition =
+        graph_context_.registry().find(instance.definition);
+    const auto* input_port = definition == nullptr
+        ? nullptr : definition->input(stack_stage->position_input->value);
+    const auto matches_input = [&](const orlgraph::Connection& connection) {
+        return connection.destination.kind
+                == orlgraph::EndpointKind::NodePort
+            && connection.destination.owner == instance.id
+            && (connection.destination.port == *stack_stage->position_input
+                || (input_port != nullptr
+                    && input_port->name
+                        == connection.destination.port.value));
+    };
+
+    for (const auto& connection : graph.connections()) {
+        if (!matches_input(connection)) {
+            continue;
+        }
+        if (connection.source.kind
+            == orlgraph::EndpointKind::GraphInput)
+        {
+            return true;
+        }
+        if (connection.source.kind
+            != orlgraph::EndpointKind::NodePort)
+        {
+            continue;
+        }
+        const auto host = deformer_host_outputs_.find(
+            connection.source.owner);
+        const auto device = deformer_device_outputs_.find(
+            connection.source.owner);
+        if (host == deformer_host_outputs_.end()
+            && device == deformer_device_outputs_.end())
+        {
+            if (error != nullptr) {
+                *error = "Deformer position input depends on an output that "
+                         "has not been evaluated: '"
+                    + connection.source.owner.value + "'";
+            }
+            return false;
+        }
+        if (runner_.backend() == exec::Backend::Cuda
+            && device == deformer_device_outputs_.end())
+        {
+            if (error != nullptr) {
+                *error = "CUDA deformer position input from '"
+                    + connection.source.owner.value
+                    + "' has no published device buffer";
+            }
+            return false;
+        }
+        if (host != deformer_host_outputs_.end()) {
+            *host_positions = host->second;
+        }
+        if (device != deformer_device_outputs_.end()) {
+            *device_positions = device->second;
+        }
+        return true;
+    }
+    return true;
+}
+
+bool GraphSceneRuntime::is_final_deformer_output(
+    const orlgraph::NodeInstance& instance) const
+{
+    return deformer_stack_plan_.has_value()
+        && deformer_stack_plan_->final_position_stage.has_value()
+        && *deformer_stack_plan_->final_position_stage == instance.id;
+}
+
+void GraphSceneRuntime::clear_deformer_stack_state()
+{
+    deformer_host_outputs_.clear();
+    deformer_device_outputs_.clear();
+    deformer_runners_.clear();
+}
+
 bool GraphSceneRuntime::set_type(std::string_view name) {
     if (!known_type(name)) {
         std::cerr << "Deformer: unknown type '" << name << "'\n";
@@ -667,6 +779,8 @@ void GraphSceneRuntime::unbind() {
     graph_context_.clear_computed_joints_device();
     graph_context_.clear_computed_locators_device();
     orl_segments_.clear();
+    clear_deformer_stack_state();
+    deformer_stack_plan_.reset();
     graph_active_ = false;
     logged_rest = false;
     logged_move = false;
@@ -752,6 +866,8 @@ void GraphSceneRuntime::on_update(vkkk::Context& context) {
         }
         execution_plan_ready_ = false;
         execution_plan_.clear();
+        clear_deformer_stack_state();
+        deformer_stack_plan_.reset();
         if (solver_stage) {
             graph_context_.clear_computed_joints_device();
             graph_context_.clear_computed_locators_device();
@@ -1066,6 +1182,14 @@ bool GraphSceneRuntime::dispatch_graph(vkkk::Context& context, bool capture)
     const bool solver_stage = stage_.has_value()
         && *stage_ == orlgraph::GraphStage::Solver;
     if (solver_stage) {
+        std::string transaction_error;
+        if (!graph_context_.ensure_stage_transaction_plan(
+                &transaction_error))
+        {
+            report_compile_error(
+                "Solver: stage transaction: " + transaction_error);
+            return false;
+        }
         std::string evaluation_error;
         if (!graph_context_.ensure_evaluation_plan(
                 orlgraph::GraphStage::Solver, &evaluation_error))
@@ -1135,6 +1259,38 @@ bool GraphSceneRuntime::dispatch_graph(vkkk::Context& context, bool capture)
         }
         report_compile_error(message.str());
         return false;
+    }
+
+    if (!stage_.has_value()
+        || *stage_ != orlgraph::GraphStage::Solver)
+    {
+        const auto stack = orlrig::compile_deformer_stack(
+            active_graph(), graph_context_.registry());
+        if (!stack) {
+            std::ostringstream message;
+            message << label << ": deformer stack: ";
+            for (std::size_t index = 0;
+                 index < stack.errors.size(); ++index)
+            {
+                if (index != 0) {
+                    message << "; ";
+                }
+                message << stack.errors[index];
+            }
+            report_compile_error(message.str());
+            return false;
+        }
+        deformer_stack_plan_ = std::move(*stack.plan);
+        std::string transaction_error;
+        if (!graph_context_.ensure_stage_transaction_plan(
+                &transaction_error))
+        {
+            report_compile_error(std::string{label}
+                + ": stage transaction: " + transaction_error);
+            return false;
+        }
+    } else {
+        deformer_stack_plan_.reset();
     }
 
     std::string plan_error;
@@ -2061,6 +2217,13 @@ bool GraphSceneRuntime::ensure_execution_plan(
         graph_context_.clear_computed_locators_device();
     }
     execution_plan_.clear();
+    if (!stage_.has_value()
+        || *stage_ == orlgraph::GraphStage::Deformer)
+    {
+        deformer_host_outputs_.clear();
+        deformer_device_outputs_.clear();
+        deformer_runners_.clear();
+    }
     orl_segments_.clear();
     fusion_diagnostic_.clear();
     logged_fused_execution = false;
@@ -2816,6 +2979,53 @@ bool GraphSceneRuntime::execute_orl_segment(
         device_state_materialized_ = false;
     }
 
+    if (stage_.has_value()
+        && *stage_ == orlgraph::GraphStage::Solver)
+    {
+        if (result.has_value()) {
+            for (const auto& output : result->outputs) {
+                std::string output_error;
+                if (!graph_context_.publish_solver_output(
+                        output, &output_error))
+                {
+                    return report_failure(
+                        "solver output publication failed: "
+                        + output_error);
+                }
+            }
+        } else if (segment.program.has_value()) {
+            // Device-only evaluation does not construct a
+            // GraphEvaluationResult. Publish device-backed buffer outputs
+            // directly from their lowered source parameters.
+            for (const auto& descriptor : segment.program->outputs()) {
+                if (descriptor.source_parameter.empty()
+                    || (descriptor.kind != exec::ParameterKind::Buffer
+                        && descriptor.kind
+                            != exec::ParameterKind::HandleBuffer))
+                {
+                    continue;
+                }
+                exec::GraphOutputValue output;
+                output.descriptor = descriptor;
+                output.device_view = execution.device_buffer_view(
+                    descriptor.source_parameter);
+                if (!output.device_view.has_value()) {
+                    return report_failure(
+                        "solver output device view is unavailable: "
+                        + descriptor.name);
+                }
+                std::string output_error;
+                if (!graph_context_.publish_solver_output(
+                        output, &output_error))
+                {
+                    return report_failure(
+                        "solver output publication failed: "
+                        + output_error);
+                }
+            }
+        }
+    }
+
     // Typed solver views write the internal Joint arena directly. Keep that
     // device allocation available to the deformer without forcing a
     // graph-level joints socket or a host readback.
@@ -3011,7 +3221,7 @@ bool GraphSceneRuntime::execute_lbs_capture_adapter(
     const orlgraph::NodeInstance& instance,
     bool capture)
 {
-    (void)instance;
+    (void)context;
     if (!capture) {
         return true;
     }
@@ -3031,7 +3241,9 @@ bool GraphSceneRuntime::execute_lbs_capture_adapter(
     if (!extract_mesh(input, *mesh, selection_.selected_mesh_model())) {
         return false;
     }
-    const auto status = runner_.capture_bind(*deformer, input, packed);
+    auto& layer_runner = deformer_runner(instance.id);
+    const auto status = layer_runner.capture_bind(
+        *deformer, input, packed);
     if (!status) {
         print_runner_errors(status.errors);
         return false;
@@ -3046,7 +3258,6 @@ bool GraphSceneRuntime::execute_lbs_evaluate_adapter(
     const orlgraph::NodeInstance& instance,
     bool capture)
 {
-    (void)instance;
     (void)capture;
     auto* deformer = graph_context_.components().deformer(deformer_id);
     auto* weight = graph_context_.components().weight(weight_id);
@@ -3059,26 +3270,92 @@ bool GraphSceneRuntime::execute_lbs_evaluate_adapter(
     {
         return false;
     }
-    const bool device_only = runner_.backend() == exec::Backend::Cuda;
+    std::string transaction_error;
+    if (!graph_context_.ensure_stage_transaction_plan(&transaction_error)) {
+        std::cerr << "Deformer: stage transaction unavailable: "
+                  << transaction_error << '\n';
+        return false;
+    }
+    const auto& transaction = *graph_context_.stage_transaction_plan();
+    const orlgraph::StableId joints_channel{
+        std::string{orlrig::kComputedJointsBinding}};
+    if (!transaction.requires_channel(joints_channel)) {
+        std::cerr << "Deformer: LBS requires computed joints channel\n";
+        return false;
+    }
+    exec::OrlBuffer* host_input = nullptr;
+    std::optional<exec::DeviceBufferView> device_input;
+    std::string input_error;
+    if (!resolve_deformer_position_input(
+            instance, deformer->bind_positions, &host_input,
+            &device_input, &input_error))
+    {
+        std::cerr << "Deformer: failed to resolve position input: "
+                  << input_error << '\n';
+        return false;
+    }
+    if (host_input == nullptr) {
+        std::cerr << "Deformer: position input is unavailable\n";
+        return false;
+    }
+
+    auto& layer_runner = deformer_runner(instance.id);
+    const bool device_only = layer_runner.backend() == exec::Backend::Cuda;
+    auto* host_joints =
+        graph_context_.stage_channels().host_buffer(joints_channel);
+    if (host_joints == nullptr) {
+        host_joints = &graph_context_.scene_inputs().computed_joints_buffer();
+    }
+    auto device_joints =
+        graph_context_.stage_channels().device_view(joints_channel);
+    if (!device_joints.has_value()) {
+        device_joints = graph_context_.computed_joints_device();
+    }
+    auto device_joint_count =
+        graph_context_.stage_channels().element_count(joints_channel);
+    if (device_joint_count == 0) {
+        device_joint_count = graph_context_.computed_joints_device_count();
+    }
     orlrig::RunnerStatus status;
     if (device_only) {
-        const auto device_joints =
-            graph_context_.computed_joints_device();
-        if (device_joints.has_value()) {
-            status = runner_.evaluate_device(
-                *deformer, *weight, *device_joints,
-                graph_context_.computed_joints_device_count());
+        if (device_input.has_value()) {
+            if (device_joints.has_value()) {
+                status = layer_runner.evaluate_device_from_positions(
+                    *deformer, *weight, *device_input, *device_joints,
+                    device_joint_count);
+            } else {
+                status = layer_runner.evaluate_device_from_positions(
+                    *deformer, *weight, *device_input, *host_joints);
+            }
+        } else if (host_input == &deformer->bind_positions
+            && device_joints.has_value())
+        {
+            status = layer_runner.evaluate_device(
+                *deformer, *weight, *device_joints, device_joint_count);
         } else {
-            status = runner_.evaluate(
-                *deformer, *weight, packed, true);
+            status = layer_runner.evaluate_from_positions(
+                *deformer, *weight, *host_input, *host_joints, true);
         }
     } else {
-        status = runner_.evaluate(
-            *deformer, *weight, packed, false);
+        status = layer_runner.evaluate_from_positions(
+            *deformer, *weight, *host_input, *host_joints, false);
     }
     if (!status) {
         print_runner_errors(status.errors);
         return false;
+    }
+
+    deformer_host_outputs_[instance.id] =
+        &layer_runner.output_positions();
+    deformer_device_outputs_.erase(instance.id);
+    if (const auto output_device = layer_runner.output_device();
+        output_device.has_value())
+    {
+        deformer_device_outputs_.emplace(
+            instance.id, *output_device);
+    }
+    if (!is_final_deformer_output(instance)) {
+        return true;
     }
 
     auto& scene = graph_context_.scene();
@@ -3089,7 +3366,7 @@ bool GraphSceneRuntime::execute_lbs_evaluate_adapter(
         return false;
     }
     if (device_only) {
-        const auto output_device = runner_.output_device();
+        const auto output_device = layer_runner.output_device();
         if (!output_device.has_value()) {
             std::cerr << "Deformer: CUDA output buffer is unavailable\n";
             return false;
@@ -3118,7 +3395,7 @@ bool GraphSceneRuntime::execute_lbs_evaluate_adapter(
         return true;
     }
 
-    const auto& output = runner_.output_positions();
+    const auto& output = layer_runner.output_positions();
     if (!write_positions(*mesh, output, deformer->bind_model)) {
         std::cerr << "Deformer: failed to write mesh positions\n";
         return false;

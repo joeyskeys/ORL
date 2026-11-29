@@ -8,6 +8,8 @@
 #include <catch2/catch_all.hpp>
 
 #include "orlrig/graph_resources.hpp"
+#include "orlrig/deformer_stack.hpp"
+#include "orlrig/stage_transaction.hpp"
 
 using namespace orlrig;
 using namespace orlgraph;
@@ -30,6 +32,80 @@ TEST_CASE("standard LBS rig graph exposes resources and dependencies",
         == "bind_positions");
     REQUIRE(graph.module.input(graph.resources.joints) == nullptr);
     REQUIRE(graph.module.input(graph.resources.weights)->binding == "weights");
+}
+
+TEST_CASE("deformer stack compiles graph order and final position stage",
+    "[orlrig][graph][deformer]")
+{
+    const RigGraph graph = make_lbs_graph();
+    const auto compiled = compile_deformer_stack(
+        graph.module, graph.registry);
+
+    REQUIRE(compiled);
+    REQUIRE(compiled.plan->graph_order
+        == std::vector<StableId>{
+            StableId{"capture_bind"}, StableId{"deform"}});
+    REQUIRE(compiled.plan->stages.size() == 2);
+    REQUIRE(compiled.plan->stages[0].capture);
+    REQUIRE_FALSE(compiled.plan->stages[0].position_input.has_value());
+    REQUIRE(compiled.plan->stages[1].position_input
+        == std::optional<StableId>{StableId{"bind_positions"}});
+    REQUIRE(compiled.plan->stages[1].position_output
+        == std::optional<StableId>{StableId{"posed_positions"}});
+    REQUIRE(compiled.plan->final_position_stage
+        == std::optional<StableId>{StableId{"deform"}});
+}
+
+TEST_CASE("deformer stack follows chained position buffers",
+    "[orlrig][graph][deformer][stack]")
+{
+    auto rig = make_lbs_graph();
+    auto& connections = rig.module.mutable_connections();
+    connections.erase(
+        std::remove_if(
+            connections.begin(), connections.end(),
+            [&](const Connection& connection) {
+                return connection.source
+                        == Endpoint::node_port(
+                            StableId{"deform"},
+                            StableId{"posed_positions"})
+                    && connection.destination
+                        == Endpoint::graph_output(
+                            rig.resources.posed_positions);
+            }),
+        connections.end());
+
+    REQUIRE(rig.module.add_node(NodeInstance{
+        StableId{"deform_2"},
+        StableId{"orlrig.deformer.lbs.evaluate"},
+        "deform_2", {}, {}, InlinePolicy::Never}));
+    REQUIRE(rig.module.add_connection(Connection{
+        Endpoint::node_port(
+            StableId{"deform"}, StableId{"posed_positions"}),
+        Endpoint::node_port(
+            StableId{"deform_2"}, StableId{"bind_positions"})}));
+    REQUIRE(rig.module.add_connection(Connection{
+        Endpoint::graph_input(rig.resources.weights),
+        Endpoint::node_port(
+            StableId{"deform_2"}, StableId{"weights"})}));
+    REQUIRE(rig.module.add_connection(Connection{
+        Endpoint::node_port(
+            StableId{"capture_bind"}, StableId{"inverse_binds"}),
+        Endpoint::node_port(
+            StableId{"deform_2"}, StableId{"inverse_binds"})}));
+    REQUIRE(rig.module.add_connection(Connection{
+        Endpoint::node_port(
+            StableId{"deform_2"}, StableId{"posed_positions"}),
+        Endpoint::graph_output(rig.resources.posed_positions)}));
+
+    const auto compiled = compile_deformer_stack(
+        rig.module, rig.registry);
+    REQUIRE(compiled);
+    REQUIRE(compiled.plan->stages.size() == 3);
+    REQUIRE(compiled.plan->stages[1].node_id == StableId{"deform"});
+    REQUIRE(compiled.plan->stages[2].node_id == StableId{"deform_2"});
+    REQUIRE(compiled.plan->final_position_stage
+        == std::optional<StableId>{StableId{"deform_2"}});
 }
 
 TEST_CASE("scene input bindings use stable semantic names",
@@ -94,6 +170,7 @@ TEST_CASE("standard rig graph registers public stdlib nodes",
         "orlrig.input.vec3",
         "orlrig.input.vec4",
         "orlrig.stage.computed_joints",
+        "orlrig.deformer.multi_bind",
     };
 
     for (const auto& name : definitions) {
@@ -195,6 +272,12 @@ TEST_CASE("standard rig graph registers public stdlib nodes",
                     || name.rfind("orlrig.constraint.", 0) == 0
                     ? GraphStageMask::Solver
                     : GraphStageMask::Deformer));
+            if (name == "orlrig.deformer.multi_bind") {
+                REQUIRE(definition->outputs.size() == 2);
+                REQUIRE(definition->output("status") != nullptr);
+                REQUIRE(definition->output("posed_positions") != nullptr);
+                continue;
+            }
             REQUIRE(definition->outputs.size() == 1);
             REQUIRE(definition->outputs.front().name == "status");
             if (name.rfind("orlrig.solver.", 0) == 0) {
@@ -210,6 +293,47 @@ TEST_CASE("standard rig graph registers public stdlib nodes",
         == nullptr);
     REQUIRE(graph.registry.find("orlrig.input.legacy_find_locator")
         == nullptr);
+}
+
+TEST_CASE("multi-bind deformer exposes mesh batch sockets",
+    "[orlrig][graph][deformer][multi_bind]")
+{
+    const auto graph = make_lbs_graph();
+    const auto* definition =
+        graph.registry.find("orlrig.deformer.multi_bind");
+    REQUIRE(definition != nullptr);
+    REQUIRE(definition->implementation.kind
+        == ImplementationKind::OrlFunction);
+    REQUIRE(definition->implementation.module == "deformer/multi_bind");
+    REQUIRE(definition->implementation.function == "deformer_multi_bind");
+    REQUIRE(definition->allowed_stages == GraphStageMask::Deformer);
+    REQUIRE(definition->input("bind_positions") != nullptr);
+    REQUIRE(definition->input("output_positions") != nullptr);
+    REQUIRE(definition->input("inverse_binds") != nullptr);
+    REQUIRE(definition->input("weights") != nullptr);
+    REQUIRE(definition->input("joints") != nullptr);
+    REQUIRE(definition->input("mesh_offsets") != nullptr);
+    REQUIRE(definition->input("mesh_envelopes") != nullptr);
+    REQUIRE(definition->input("bind_positions")->shape
+        == Shape::one("vertex_count"));
+    REQUIRE(definition->input("output_positions")->shape
+        == Shape::one("vertex_count"));
+    REQUIRE(definition->input("mesh_offsets")->shape
+        == Shape::one("mesh_offset_count"));
+    REQUIRE(definition->input("mesh_envelopes")->shape
+        == Shape::one("mesh_count"));
+    REQUIRE(definition->output("status") != nullptr);
+    REQUIRE(definition->output("status")->type == LogicalType::int64());
+    REQUIRE(definition->output("posed_positions")->direction
+        == PortDirection::Output);
+    REQUIRE(definition->output("posed_positions")->cardinality
+        == PortCardinality::Buffer);
+    REQUIRE(definition->output("posed_positions")->type
+        == LogicalType::buffer(LogicalType::point()));
+    REQUIRE(definition->output("posed_positions")->shape
+        == Shape::one("vertex_count"));
+    REQUIRE(definition->output("posed_positions")->semantic
+        == "posed_positions");
 }
 
 TEST_CASE("two-bone solver exposes typed handles and inferred effects",
@@ -311,6 +435,157 @@ TEST_CASE("exact scene handles are not interchangeable",
         [](const auto& diagnostic) {
             return diagnostic.code == "ORLGRAPH_TYPE_MISMATCH";
         }));
+}
+
+TEST_CASE("stage transaction seeds builtins and publishes joints",
+    "[orlrig][graph][transaction]")
+{
+    StageChannelRegistry registry;
+    registry.seed_builtins();
+    REQUIRE(registry.contains(
+        StableId{std::string{kComputedJointsBinding}}));
+    REQUIRE(registry.find_by_semantic("joints") != nullptr);
+    REQUIRE(registry.find_descriptor(
+        StableId{"stage.rig.computed_locators"}) != nullptr);
+
+    ORL::exec::DeviceBufferView view{0x1000, kJointStride * 2};
+    REQUIRE(registry.publish_device(
+        StableId{std::string{kComputedJointsBinding}}, view, 2));
+    REQUIRE(registry.device_view(
+        StableId{std::string{kComputedJointsBinding}})->device_ptr
+        == 0x1000);
+    REQUIRE(registry.element_count(
+        StableId{std::string{kComputedJointsBinding}}) == 2);
+
+    registry.clear_transaction_channels();
+    REQUIRE_FALSE(registry.device_view(
+        StableId{std::string{kComputedJointsBinding}}).has_value());
+}
+
+TEST_CASE("stage transaction compiles joints-only plan for LBS",
+    "[orlrig][graph][transaction]")
+{
+    const RigGraph graph = make_lbs_graph();
+    StageChannelRegistry registry;
+    registry.seed_builtins();
+
+    const auto compiled = compile_stage_transaction(
+        graph.module, graph.registry, &registry);
+    REQUIRE(compiled);
+    REQUIRE(compiled.plan->requires_channel(
+        StableId{std::string{kComputedJointsBinding}}));
+    REQUIRE_FALSE(compiled.plan->assets.empty());
+    REQUIRE(std::any_of(
+        compiled.plan->assets.begin(), compiled.plan->assets.end(),
+        [](const StageTransactionAsset& asset) {
+            return asset.channel_id.value == "weights"
+                || asset.consumer_parameter == "weights";
+        }));
+}
+
+TEST_CASE("stage transaction includes custom float channel by demand",
+    "[orlrig][graph][transaction][custom]")
+{
+    auto rig = make_lbs_graph();
+    StageChannelRegistry registry;
+    registry.seed_builtins();
+    REQUIRE(registry.register_channel(make_float_transaction_channel(
+        "stage.face.blink_weight",
+        "Blink Weight",
+        "blink_weight")));
+
+    InterfacePort blink;
+    blink.id = StableId{"blink_weight"};
+    blink.name = "blink_weight";
+    blink.direction = PortDirection::Input;
+    blink.type = LogicalType::float64();
+    blink.domain = Domain::rig();
+    blink.shape = Shape::scalar();
+    blink.binding = "stage.face.blink_weight";
+    blink.semantic = "blink_weight";
+    REQUIRE(rig.module.add_input(std::move(blink)));
+
+    const auto compiled = compile_stage_transaction(
+        rig.module, rig.registry, &registry);
+    REQUIRE(compiled);
+    REQUIRE(compiled.plan->requires_channel(
+        StableId{std::string{kComputedJointsBinding}}));
+    REQUIRE(compiled.plan->requires_channel(
+        StableId{"stage.face.blink_weight"}));
+}
+
+TEST_CASE("stage transaction discovers solver output channels automatically",
+    "[orlrig][graph][transaction][custom]")
+{
+    GraphModule solver;
+    InterfacePort output;
+    output.id = StableId{"blink_output"};
+    output.name = "blink_output";
+    output.direction = PortDirection::Output;
+    output.type = LogicalType::float64();
+    output.domain = Domain::rig();
+    output.binding = "stage.face.blink_weight";
+    output.semantic = "blink_weight";
+    REQUIRE(solver.add_output(output));
+
+    auto deformer = make_lbs_graph();
+    InterfacePort input = output;
+    input.id = StableId{"blink_input"};
+    input.name = "blink_input";
+    input.direction = PortDirection::Input;
+    REQUIRE(deformer.module.add_input(input));
+
+    StageChannelRegistry registry;
+    registry.seed_builtins();
+    REQUIRE(registry.register_graph_outputs(solver));
+
+    const auto compiled = compile_stage_transaction(
+        deformer.module, deformer.registry, &registry);
+    REQUIRE(compiled);
+    REQUIRE(compiled.plan->requires_channel(
+        StableId{"stage.face.blink_weight"}));
+    REQUIRE(registry.find_descriptor(
+        StableId{"stage.face.blink_weight"}) != nullptr);
+}
+
+TEST_CASE("stage transaction fails closed without joints producer",
+    "[orlrig][graph][transaction][validation]")
+{
+    const RigGraph graph = make_lbs_graph();
+    StageChannelRegistry empty;
+    const auto compiled = compile_stage_transaction(
+        graph.module, graph.registry, &empty);
+    REQUIRE_FALSE(compiled);
+    REQUIRE(compiled.status
+        == StageTransactionStatus::MissingProducer);
+    REQUIRE_FALSE(compiled.errors.empty());
+    REQUIRE(compiled.errors.front().find("stage.rig.computed_joints")
+        != std::string::npos);
+}
+
+TEST_CASE("unregistered custom inputs are ignored by transaction compile",
+    "[orlrig][graph][transaction]")
+{
+    auto rig = make_lbs_graph();
+    StageChannelRegistry registry;
+    registry.seed_builtins();
+
+    InterfacePort custom;
+    custom.id = StableId{"authoring_only"};
+    custom.name = "authoring_only";
+    custom.direction = PortDirection::Input;
+    custom.type = LogicalType::float64();
+    custom.binding = "scene.custom.authoring_only";
+    custom.semantic = "authoring_only";
+    REQUIRE(rig.module.add_input(std::move(custom)));
+
+    const auto compiled = compile_stage_transaction(
+        rig.module, rig.registry, &registry);
+    REQUIRE(compiled);
+    REQUIRE(compiled.plan->requires_channel(
+        StableId{std::string{kComputedJointsBinding}}));
+    REQUIRE_FALSE(compiled.plan->requires_channel(
+        StableId{"scene.custom.authoring_only"}));
 }
 
 #endif

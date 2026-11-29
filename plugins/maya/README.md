@@ -16,8 +16,19 @@ export_current_scene(r"E:/tmp/adv_rig.orlmaya.json")
 ```
 
 The module is discovered by Maya through `orl_maya.mod`, which adds
-`scripts/` to both `PYTHONPATH` and `MAYA_SCRIPT_PATH`. You can also run
-`maya_export.py` from Maya's Script Editor:
+`scripts/` and `scripts/startup/` to the Maya Python/script paths. After Maya
+starts, the module adds an `ORL` menu to the main menu bar. Choose
+`ORL > Export ORL Project...`, select an output JSON path, and the current
+scene is converted directly into an ORL viewer project.
+
+The same operation is available from Maya's Script Editor:
+
+```text
+from orl_menu import export_current_project
+export_current_project()
+```
+
+For a snapshot-only export, run `maya_export.py` from Maya's Script Editor:
 
 ```text
 maya_export.py E:/tmp/adv_rig.orlmaya.json --project E:/tmp/adv_rig.orlproj

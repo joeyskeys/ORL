@@ -1,0 +1,42 @@
+// Stateless weighted blend-shape deformation.
+//
+//   use deformer/blend_shape;
+//
+// target_deltas is target-major:
+//
+//     target_deltas[target * vertex_count + vertex]
+//
+// Each target is a sculpted delta from the base mesh. The current target
+// weights are explicit inputs, so they may come from a viewer-side animation
+// system, a solver pose driver, or any other host/module without making time
+// part of this kernel.
+//
+// masks is a per-vertex 0..1 mask. target weights are intentionally not
+// clamped: negative and over-driven weights are useful for corrective shapes.
+
+export int deformer_blend_shape [[ string stage = "deformer" ]]
+    (point input_positions[],
+     point target_deltas[],
+     float weights[],
+     float masks[],
+     point output_positions[],
+     int vertex_count,
+     int target_count,
+     float envelope) {
+    parallel for (int vertex = 0;
+                   vertex < vertex_count;
+                   vertex = vertex + 1) {
+        point result = input_positions[vertex];
+        int target = 0;
+        float mask = masks[vertex];
+        float influence = envelope * mask;
+        while (target < target_count) {
+            point delta =
+                target_deltas[target * vertex_count + vertex];
+            result = result + influence * weights[target] * delta;
+            target = target + 1;
+        }
+        output_positions[vertex] = result;
+    }
+    return vertex_count;
+}

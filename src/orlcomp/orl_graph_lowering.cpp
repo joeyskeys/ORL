@@ -796,11 +796,15 @@ LoweredGraph OrlGraphLowerer::lower(const orlgraph::GraphModule& module,
 
             std::vector<std::string> arguments;
             std::vector<std::string> pending_writebacks;
+            std::map<std::string, std::string> input_expressions;
             for (const auto& port : definition->inputs) {
                 const auto* connection = connection_to(module, node_id, port.id);
                 if (connection == nullptr) {
                     if (port.default_value.has_value()) {
-                        arguments.push_back(literal(*port.default_value));
+                        const auto expression =
+                            literal(*port.default_value);
+                        arguments.push_back(expression);
+                        input_expressions[port.id.value] = expression;
                         continue;
                     }
                     error(result, "ORL_LOWERING_INPUT",
@@ -849,6 +853,7 @@ LoweredGraph OrlGraphLowerer::lower(const orlgraph::GraphModule& module,
                         }
                     }
                 }
+                input_expressions[port.id.value] = expression;
                 arguments.push_back(std::move(expression));
             }
 
@@ -917,6 +922,26 @@ LoweredGraph OrlGraphLowerer::lower(const orlgraph::GraphModule& module,
             }
             if (dispatch_guarded) {
                 source << "    }\n";
+            }
+
+            for (const auto& output : definition->outputs) {
+                if (output.output_adapter.has_value()
+                    || output.cardinality != orlgraph::PortCardinality::Buffer)
+                {
+                    continue;
+                }
+                const auto* source_input = definition->input(
+                    output.semantic.empty() ? output.name : output.semantic);
+                if (source_input == nullptr) {
+                    continue;
+                }
+                const auto expression = input_expressions.find(
+                    source_input->id.value);
+                if (expression == input_expressions.end()) {
+                    continue;
+                }
+                output_expressions[node_id.value + ":"
+                    + output.id.value] = expression->second;
             }
         }
 

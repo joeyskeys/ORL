@@ -223,6 +223,25 @@ RunnerStatus validate_joint_buffer(const exec::OrlBuffer& buffer,
     return success();
 }
 
+RunnerStatus validate_position_buffer(const exec::OrlBuffer& buffer,
+    const char* stage)
+{
+    if (buffer.orl_type() != kPointOrlType
+        || buffer.element_stride() != kPointStride)
+    {
+        return failure(
+            std::string{"ORL "} + stage
+            + " requires a point buffer with stride "
+            + std::to_string(kPointStride));
+    }
+    if (buffer.count() == 0) {
+        return failure(
+            std::string{"ORL "} + stage
+            + " requires at least one position");
+    }
+    return success();
+}
+
 } // namespace
 
 LbsRunner::LbsRunner(exec::Backend backend)
@@ -392,7 +411,9 @@ RunnerStatus LbsRunner::capture_bind(DeformerData& deformer,
 RunnerStatus LbsRunner::bind_deform(exec::OrlBuffer& packed,
     DeformerData& deformer,
     WeightData& weights,
-    std::int64_t vertex_count)
+    std::int64_t vertex_count,
+    exec::OrlBuffer* input_positions,
+    std::optional<exec::DeviceBufferView> input_device)
 {
     const std::int64_t weight_count = std::max<std::int64_t>(1, weights.weight_cnt);
     orlrig::SolverContext context;
@@ -415,8 +436,16 @@ RunnerStatus LbsRunner::bind_deform(exec::OrlBuffer& packed,
         }
         bool bound = true;
         if (parameter.name == "bind_positions") {
-            bound = deform_execution->bind_buffer("bind_positions",
-                deformer.bind_positions);
+            if (input_device.has_value()) {
+                bound = deform_execution->bind_device_buffer(
+                    "bind_positions", input_device->device_ptr,
+                    input_device->bytes);
+            } else {
+                auto& source = input_positions == nullptr
+                    ? deformer.bind_positions : *input_positions;
+                bound = deform_execution->bind_buffer(
+                    "bind_positions", source);
+            }
         }
         else if (parameter.name == "output_positions") {
             bound = deform_execution->bind_buffer("output_positions", output);
@@ -449,7 +478,8 @@ RunnerStatus LbsRunner::bind_deform_device(
     std::size_t joint_count,
     DeformerData& deformer,
     WeightData& weights,
-    std::int64_t vertex_count)
+    std::int64_t vertex_count,
+    std::optional<exec::DeviceBufferView> input_positions)
 {
     if (!deform_device_program.has_value()
         || !deform_device_execution.has_value())
@@ -468,8 +498,14 @@ RunnerStatus LbsRunner::bind_deform_device(
     for (const auto& parameter : deform_device_program->parameters()) {
         bool bound = true;
         if (parameter.name == "bind_positions") {
-            bound = execution.bind_buffer(
-                "bind_positions", deformer.bind_positions);
+            if (input_positions.has_value()) {
+                bound = execution.bind_device_buffer(
+                    "bind_positions", input_positions->device_ptr,
+                    input_positions->bytes);
+            } else {
+                bound = execution.bind_buffer(
+                    "bind_positions", deformer.bind_positions);
+            }
         } else if (parameter.name == "output_positions") {
             bound = execution.bind_buffer("output_positions", output);
         } else if (parameter.name == "inverse_binds") {
@@ -512,8 +548,28 @@ RunnerStatus LbsRunner::evaluate(DeformerData& deformer,
     exec::OrlBuffer& packed,
     bool device_only)
 {
+    return evaluate_from_positions(
+        deformer, weights, deformer.bind_positions, packed, device_only);
+}
+
+RunnerStatus LbsRunner::evaluate_from_positions(
+    DeformerData& deformer,
+    WeightData& weights,
+    exec::OrlBuffer& input_positions,
+    exec::OrlBuffer& packed,
+    bool device_only)
+{
     if (!deformer.bound || deformer.bind_positions.count() == 0) {
         return failure("LBS evaluation requires a captured bind pose");
+    }
+    if (const auto status = validate_position_buffer(
+            input_positions, "LBS input positions"); !status)
+    {
+        return status;
+    }
+    if (input_positions.count() != deformer.bind_positions.count()) {
+        return failure(
+            "LBS input positions must have the captured vertex count");
     }
     if (const auto status = validate_joint_buffer(packed, "LBS evaluation");
         !status)
@@ -523,13 +579,13 @@ RunnerStatus LbsRunner::evaluate(DeformerData& deformer,
     if (const auto status = ensure_programs(deformer.type); !status) {
         return status;
     }
-    if (!output.resize(deformer.bind_positions.count())) {
+    if (!output.resize(input_positions.count())) {
         return failure("Failed to resize LBS output buffer");
     }
-    last_vertex_count = static_cast<std::int64_t>(deformer.bind_positions.count());
+    last_vertex_count = static_cast<std::int64_t>(input_positions.count());
     last_evaluation_used_device_joints = false;
     if (const auto status = bind_deform(
-            packed, deformer, weights, last_vertex_count);
+            packed, deformer, weights, last_vertex_count, &input_positions);
         !status)
     {
         return status;
@@ -581,6 +637,108 @@ RunnerStatus LbsRunner::evaluate_device(
         return failure(deform_device_execution->errors());
     }
     last_evaluation_used_device_joints = true;
+    return success();
+}
+
+RunnerStatus LbsRunner::evaluate_device_from_positions(
+    DeformerData& deformer,
+    WeightData& weights,
+    exec::DeviceBufferView input_positions,
+    exec::DeviceBufferView device_joints,
+    std::size_t joint_count)
+{
+    if (compute_backend != exec::Backend::Cuda) {
+        return failure("Device-joint LBS evaluation requires CUDA");
+    }
+    if (!deformer.bound || deformer.bind_positions.count() == 0) {
+        return failure("LBS evaluation requires a captured bind pose");
+    }
+    if (input_positions.device_ptr == 0
+        || input_positions.bytes == 0
+        || input_positions.bytes % kPointStride != 0)
+    {
+        return failure("CUDA deformer position view is invalid");
+    }
+    if (input_positions.bytes / kPointStride
+        != deformer.bind_positions.count())
+    {
+        return failure(
+            "CUDA LBS input positions must have the captured vertex count");
+    }
+    if (const auto status = ensure_programs(deformer.type); !status) {
+        return status;
+    }
+    const auto vertex_count = input_positions.bytes / kPointStride;
+    if (!output.resize(vertex_count)) {
+        return failure("Failed to resize LBS output buffer");
+    }
+    last_vertex_count = static_cast<std::int64_t>(vertex_count);
+    if (const auto status = bind_deform_device(
+            device_joints, joint_count, deformer, weights,
+            last_vertex_count, input_positions);
+        !status)
+    {
+        return status;
+    }
+    if (!deform_device_execution->evaluate_device(
+            static_cast<std::uint32_t>(last_vertex_count)))
+    {
+        return failure(deform_device_execution->errors());
+    }
+    last_evaluation_used_device_joints = true;
+    return success();
+}
+
+RunnerStatus LbsRunner::evaluate_device_from_positions(
+    DeformerData& deformer,
+    WeightData& weights,
+    exec::DeviceBufferView input_positions,
+    exec::OrlBuffer& packed)
+{
+    if (compute_backend != exec::Backend::Cuda) {
+        return failure("Device deformer evaluation requires CUDA");
+    }
+    if (!deformer.bound || deformer.bind_positions.count() == 0) {
+        return failure("LBS evaluation requires a captured bind pose");
+    }
+    if (input_positions.device_ptr == 0
+        || input_positions.bytes == 0
+        || input_positions.bytes % kPointStride != 0)
+    {
+        return failure("CUDA deformer position view is invalid");
+    }
+    if (input_positions.bytes / kPointStride
+        != deformer.bind_positions.count())
+    {
+        return failure(
+            "CUDA LBS input positions must have the captured vertex count");
+    }
+    if (const auto status = validate_joint_buffer(
+            packed, "LBS evaluation"); !status)
+    {
+        return status;
+    }
+    if (const auto status = ensure_programs(deformer.type); !status) {
+        return status;
+    }
+    const auto vertex_count = input_positions.bytes / kPointStride;
+    if (!output.resize(vertex_count)) {
+        return failure("Failed to resize LBS output buffer");
+    }
+    last_vertex_count = static_cast<std::int64_t>(vertex_count);
+    last_evaluation_used_device_joints = false;
+    if (const auto status = bind_deform(
+            packed, deformer, weights, last_vertex_count, nullptr,
+            input_positions);
+        !status)
+    {
+        return status;
+    }
+    if (!deform_execution->evaluate_device(
+            static_cast<std::uint32_t>(last_vertex_count)))
+    {
+        return failure(deform_execution->errors());
+    }
     return success();
 }
 

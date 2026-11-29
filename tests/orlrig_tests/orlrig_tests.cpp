@@ -23,6 +23,7 @@
 #include "orlrig/ik.hpp"
 #include "orlrig/locator.hpp"
 #include "orlrig/runners.hpp"
+#include "orlrig/stage_transaction.hpp"
 #include "orlrig/transform_hierarchy.hpp"
 #include "orlrig/two_stage_runner.hpp"
 
@@ -612,6 +613,41 @@ TEST_CASE("orlrig LBS accepts a shared Joint stage buffer",
     REQUIRE(output[0] == Catch::Approx(2.0));
 }
 
+TEST_CASE("orlrig LBS evaluates from a chained position buffer",
+    "[orlrig][cpu][deformer][stack]")
+{
+    auto fixture = make_lbs_fixture();
+    ORL::exec::OrlBuffer joint_buffer(
+        orlrig::kJointOrlType, orlrig::kJointStride);
+    REQUIRE(joint_buffer.resize(fixture.joints.size()));
+    for (std::size_t index = 0; index < fixture.joints.size(); ++index) {
+        REQUIRE(joint_buffer.write(index, fixture.joints[index]));
+    }
+
+    ORL::exec::OrlBuffer input_positions(
+        orlrig::kPointOrlType, orlrig::kPointStride);
+    REQUIRE(input_positions.resize(1));
+    auto* input = static_cast<double*>(input_positions.data());
+    input[0] = 3.0;
+    input[1] = 0.0;
+    input[2] = 0.0;
+    input[3] = 1.0;
+
+    orlrig::LbsRunner runner(ORL::exec::Backend::Cpu);
+    REQUIRE(runner.capture_bind(
+        fixture.deformer, fixture.mesh, joint_buffer));
+    auto posed = fixture.joints[0];
+    posed.translation[0] = 1.0;
+    REQUIRE(joint_buffer.write(0, posed));
+    REQUIRE(runner.evaluate_from_positions(
+        fixture.deformer, fixture.weights, input_positions,
+        joint_buffer));
+
+    const auto* output = static_cast<const double*>(
+        runner.output_positions().data());
+    REQUIRE(output[0] == Catch::Approx(4.0));
+}
+
 TEST_CASE("orlrig forwards solver varyings into a deformer stage",
     "[orlrig][cpu][two_stage]")
 {
@@ -735,6 +771,51 @@ TEST_CASE("orlrig forwards device varyings between CUDA stages",
     const auto* output = static_cast<const double*>(
         static_cast<const ORL::exec::OrlBuffer&>(output_positions).data());
     REQUIRE(output[0] == Catch::Approx(3.5));
+}
+
+TEST_CASE("orlrig stage channel registry publishes host joints",
+    "[orlrig][cpu][transaction]")
+{
+    orlrig::StageChannelRegistry registry;
+    registry.seed_builtins();
+    ORL::exec::OrlBuffer joints(
+        orlrig::kJointOrlType, orlrig::kJointStride);
+    REQUIRE(joints.resize(1));
+    REQUIRE(joints.write(0, orlrig::make_identity_joint()));
+
+    orlrig::StageChannelPublish publish;
+    publish.host_buffer = &joints;
+    publish.element_count = 1;
+    REQUIRE(registry.publish(
+        orlgraph::StableId{std::string{orlrig::kComputedJointsBinding}},
+        publish));
+    REQUIRE(registry.host_buffer(
+        orlgraph::StableId{std::string{orlrig::kComputedJointsBinding}})
+        == &joints);
+    REQUIRE(registry.find_by_semantic("joints")->published);
+}
+
+TEST_CASE("orlrig stage channel registry publishes scalar values",
+    "[orlrig][cpu][transaction]")
+{
+    orlrig::StageChannelRegistry registry;
+    registry.seed_builtins();
+    REQUIRE(registry.register_channel(
+        orlrig::make_float_transaction_channel(
+            "stage.face.blink_weight",
+            "Blink Weight",
+            "blink_weight")));
+
+    orlrig::StageChannelPublish publish;
+    publish.float_value = 0.75;
+    REQUIRE(registry.publish(
+        orlgraph::StableId{"stage.face.blink_weight"},
+        publish));
+    REQUIRE(registry.float_value(
+        orlgraph::StableId{"stage.face.blink_weight"})
+        == Catch::Approx(0.75));
+    REQUIRE(registry.element_count(
+        orlgraph::StableId{"stage.face.blink_weight"}) == 1);
 }
 
 TEST_CASE("orlrig runs auto-weight and two-bone solver on CPU",

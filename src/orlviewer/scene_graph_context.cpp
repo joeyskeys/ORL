@@ -19,6 +19,7 @@ SceneGraphContext::SceneGraphContext(vkkk::Scene& scene,
         orlrig::kHierarchyDataOrlType,
         orlrig::kHierarchyDataStride)
 {
+    stage_channels_.seed_builtins();
     observed_topology_signature_ = hierarchy_signature();
     observed_scene_input_revision_ = scene_inputs_.revision();
     update_change_set();
@@ -33,6 +34,9 @@ void SceneGraphContext::set_graph(orlgraph::GraphModule module,
     scene_inputs_.clear_computed_joints_device();
     scene_inputs_.clear_computed_locators_device();
     scene_inputs_.clear_computed_solver_context_device();
+    stage_channels_.reset_to_builtins();
+    stage_transaction_plan_.reset();
+    stage_transaction_graph_revision_ = 0;
     input_mappings_.clear();
     pending_operations_.clear();
     staged_graphs_ = false;
@@ -57,6 +61,9 @@ void SceneGraphContext::set_stage_graphs(
     scene_inputs_.clear_computed_joints_device();
     scene_inputs_.clear_computed_locators_device();
     scene_inputs_.clear_computed_solver_context_device();
+    stage_channels_.reset_to_builtins();
+    stage_transaction_plan_.reset();
+    stage_transaction_graph_revision_ = 0;
     input_mappings_.clear();
     pending_operations_.clear();
     staged_graphs_ = true;
@@ -743,41 +750,178 @@ bool SceneGraphContext::apply_transform_hierarchy_preserving(
     return true;
 }
 
+bool SceneGraphContext::ensure_stage_transaction_plan(std::string* error)
+{
+    if (stage_transaction_plan_.has_value()
+        && stage_transaction_graph_revision_ == graph_revision_)
+    {
+        return true;
+    }
+    if (staged_graphs_
+        && !stage_channels_.register_graph_outputs(
+            solver_graph_, error))
+    {
+        return false;
+    }
+    const auto compiled = orlrig::compile_stage_transaction(
+        graph_, registry_, &stage_channels_);
+    if (!compiled) {
+        return set_error(error,
+            compiled.errors.empty()
+                ? "Unable to compile solver-deformer stage transaction"
+                : compiled.errors.front());
+    }
+    stage_transaction_plan_ = std::move(*compiled.plan);
+    stage_transaction_graph_revision_ = graph_revision_;
+    return true;
+}
+
+bool SceneGraphContext::publish_solver_output(
+    const exec::GraphOutputValue& output,
+    std::string* error)
+{
+    const auto key = !output.descriptor.binding.empty()
+        ? output.descriptor.binding
+        : (!output.descriptor.semantic.empty()
+            ? output.descriptor.semantic
+            : output.descriptor.id.value);
+    const auto* state =
+        stage_channels_.find_by_binding_or_semantic(key);
+    if (state == nullptr) {
+        return set_error(error,
+            "Solver output has no registered stage channel: " + key);
+    }
+
+    orlrig::StageChannelPublish publish;
+    publish.host_buffer = output.buffer;
+    publish.device_view = output.device_view;
+    publish.int_value = output.int_value;
+    publish.float_value = output.float_value;
+    publish.element_count = output.buffer == nullptr
+        ? ((output.int_value.has_value() || output.float_value.has_value())
+            ? 1 : 0)
+        : output.buffer->count();
+    return stage_channels_.publish(
+        state->descriptor.id, std::move(publish), error);
+}
+
 void SceneGraphContext::set_computed_joints_device(
     std::optional<exec::DeviceBufferView> view,
     std::size_t element_count)
 {
-    scene_inputs_.set_computed_joints_device(
-        std::move(view), element_count);
+    scene_inputs_.set_computed_joints_device(view, element_count);
+    orlrig::StageChannelPublish publish;
+    publish.device_view = std::move(view);
+    publish.host_buffer = &scene_inputs_.computed_joints_buffer();
+    publish.element_count = element_count == 0
+        ? scene_inputs_.computed_joints_buffer().count()
+        : element_count;
+    stage_channels_.publish(
+        orlgraph::StableId{std::string{orlrig::kComputedJointsBinding}},
+        std::move(publish));
 }
 
 void SceneGraphContext::clear_computed_joints_device()
 {
     scene_inputs_.clear_computed_joints_device();
+    stage_channels_.clear(
+        orlgraph::StableId{std::string{orlrig::kComputedJointsBinding}});
+}
+
+std::optional<exec::DeviceBufferView>
+SceneGraphContext::computed_joints_device() const
+{
+    if (const auto view = stage_channels_.device_view(
+            orlgraph::StableId{std::string{orlrig::kComputedJointsBinding}});
+        view.has_value())
+    {
+        return view;
+    }
+    return scene_inputs_.computed_joints_device();
+}
+
+std::size_t SceneGraphContext::computed_joints_device_count() const
+{
+    const auto count = stage_channels_.element_count(
+        orlgraph::StableId{std::string{orlrig::kComputedJointsBinding}});
+    if (count != 0) {
+        return count;
+    }
+    return scene_inputs_.computed_joints_device_count();
 }
 
 void SceneGraphContext::set_computed_locators_device(
     std::optional<exec::DeviceBufferView> view,
     std::size_t element_count)
 {
-    scene_inputs_.set_computed_locators_device(
-        std::move(view), element_count);
+    scene_inputs_.set_computed_locators_device(view, element_count);
+    orlrig::StageChannelPublish publish;
+    publish.device_view = std::move(view);
+    publish.element_count = element_count;
+    stage_channels_.publish(
+        orlgraph::StableId{"stage.rig.computed_locators"},
+        std::move(publish));
 }
 
 void SceneGraphContext::clear_computed_locators_device()
 {
     scene_inputs_.clear_computed_locators_device();
+    stage_channels_.clear(
+        orlgraph::StableId{"stage.rig.computed_locators"});
+}
+
+std::optional<exec::DeviceBufferView>
+SceneGraphContext::computed_locators_device() const
+{
+    if (const auto view = stage_channels_.device_view(
+            orlgraph::StableId{"stage.rig.computed_locators"});
+        view.has_value())
+    {
+        return view;
+    }
+    return scene_inputs_.computed_locators_device();
+}
+
+std::size_t SceneGraphContext::computed_locators_device_count() const
+{
+    const auto count = stage_channels_.element_count(
+        orlgraph::StableId{"stage.rig.computed_locators"});
+    if (count != 0) {
+        return count;
+    }
+    return scene_inputs_.computed_locators_device_count();
 }
 
 void SceneGraphContext::set_computed_solver_context_device(
     std::optional<exec::DeviceBufferView> view)
 {
-    scene_inputs_.set_computed_solver_context_device(std::move(view));
+    const auto element_count = view.has_value() ? std::size_t{1} : 0;
+    scene_inputs_.set_computed_solver_context_device(view);
+    orlrig::StageChannelPublish publish;
+    publish.device_view = std::move(view);
+    publish.element_count = element_count;
+    stage_channels_.publish(
+        orlgraph::StableId{"stage.rig.solver_context"},
+        std::move(publish));
 }
 
 void SceneGraphContext::clear_computed_solver_context_device()
 {
     scene_inputs_.clear_computed_solver_context_device();
+    stage_channels_.clear(
+        orlgraph::StableId{"stage.rig.solver_context"});
+}
+
+std::optional<exec::DeviceBufferView>
+SceneGraphContext::computed_solver_context_device() const
+{
+    if (const auto view = stage_channels_.device_view(
+            orlgraph::StableId{"stage.rig.solver_context"});
+        view.has_value())
+    {
+        return view;
+    }
+    return scene_inputs_.computed_solver_context_device();
 }
 
 bool SceneGraphContext::map_input(
@@ -883,6 +1027,18 @@ bool SceneGraphContext::commit_scene_writes(
 {
     if (!scene_inputs_.commit_joints(host_readback_complete, error)) {
         return false;
+    }
+    // CPU / host-readback solver results publish the shared joints buffer as
+    // the current stage transaction value when no device view is active.
+    if (!computed_joints_device().has_value()) {
+        orlrig::StageChannelPublish publish;
+        publish.host_buffer = &scene_inputs_.computed_joints_buffer();
+        publish.element_count =
+            scene_inputs_.computed_joints_buffer().count();
+        stage_channels_.publish(
+            orlgraph::StableId{
+                std::string{orlrig::kComputedJointsBinding}},
+            std::move(publish));
     }
     acknowledge_pose_changes();
     return true;

@@ -416,6 +416,56 @@ TEST_CASE("syntax includes stdlib lbs deformer", "[orl][syntax][stdlib][deformer
     RequireParses(src);
 }
 
+TEST_CASE("syntax includes stdlib multi-bind deformer",
+    "[orl][syntax][stdlib][deformer]") {
+    const std::string src =
+        "use deformer/multi_bind;\n"
+        "int skin(point bind[], point output[], matrix inverse_binds[],\n"
+        "         Weight weights[], Joint joints[], int mesh_offsets[],\n"
+        "         float mesh_envelopes[], int vcount, int mesh_count,\n"
+        "         int joint_count, int weight_count) {\n"
+        "    return deformer_multi_bind(\n"
+        "        bind, output, inverse_binds, weights, joints,\n"
+        "        mesh_offsets, mesh_envelopes, vcount, mesh_count,\n"
+        "        joint_count, weight_count);\n"
+        "}\n";
+
+    RequireParses(src);
+}
+
+TEST_CASE("syntax includes stdlib delta mush deformer", "[orl][syntax][stdlib][deformer]") {
+    const std::string src =
+        "use deformer/delta_mush;\n"
+        "int smooth(point input[], point output[], int offsets[],\n"
+        "            int neighbors[], float pins[], int vcount, float step) {\n"
+        "    return deformer_delta_mush_smooth(\n"
+        "        input, output, offsets, neighbors, pins, vcount, step);\n"
+        "}\n"
+        "int mush(point input[], point smoothed[], point deltas[],\n"
+        "          point output[], float masks[], int vcount,\n"
+        "          float envelope, float scale) {\n"
+        "    return deformer_delta_mush(\n"
+        "        input, smoothed, deltas, output, masks,\n"
+        "        vcount, envelope, scale);\n"
+        "}\n";
+
+    RequireParses(src);
+}
+
+TEST_CASE("syntax includes stdlib blend shape deformer", "[orl][syntax][stdlib][deformer]") {
+    const std::string src =
+        "use deformer/blend_shape;\n"
+        "int blend(point input[], point deltas[], float weights[],\n"
+        "           float masks[], point output[], int vcount,\n"
+        "           int target_count, float envelope) {\n"
+        "    return deformer_blend_shape(\n"
+        "        input, deltas, weights, masks, output,\n"
+        "        vcount, target_count, envelope);\n"
+        "}\n";
+
+    RequireParses(src);
+}
+
 TEST_CASE("syntax rejects unknown stdlib includes", "[orl][syntax][stdlib][error]") {
     RequireRejects("use missing_stdlib_module;\n");
 }
