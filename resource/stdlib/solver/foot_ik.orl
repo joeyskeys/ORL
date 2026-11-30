@@ -1,0 +1,162 @@
+// Semantic foot IK built on the single-chain solver.
+//
+//   use solver/foot_ik;
+//
+// The chain is ordered from the leg root to the terminal foot/toe joint.
+// target supplies the ankle/foot position.  foot_orientation supplies the
+// final foot orientation after the chain solve; a viewer or an authored
+// control module can construct that locator from heel, ball, and toe-roll
+// controls.  This keeps interaction policy outside the low-level solver while
+// giving the graph one meaningful foot operation.
+
+use rig/handles;
+use joint;
+use locator;
+
+point solver_foot_origin(joint_handle value) {
+    WorldTransform world_data = WorldTransform(value);
+    return world_data.xform * point(0.0, 0.0, 0.0);
+}
+
+vector solver_foot_perpendicular(vector axis) {
+    vector reference(0.0, 1.0, 0.0);
+    if (axis.y > 0.9 || axis.y < -0.9) {
+        reference = vector(1.0, 0.0, 0.0);
+    }
+    vector result = cross(axis, reference);
+    if (length(result) < 0.000001) {
+        result = cross(axis, vector(0.0, 0.0, 1.0));
+    }
+    return normalize(result);
+}
+
+quat solver_foot_quat_from_to(vector from, vector to) {
+    if (length(from) < 0.000001 || length(to) < 0.000001) {
+        return quat(0.0, 0.0, 0.0, 1.0);
+    }
+    vector source = normalize(from);
+    vector destination = normalize(to);
+    float product = dot(source, destination);
+    if (product > 0.999999) {
+        return quat(0.0, 0.0, 0.0, 1.0);
+    }
+    if (product < -0.999999) {
+        vector axis = solver_foot_perpendicular(source);
+        return quat_normalize(quat(axis.x, axis.y, axis.z, 0.0));
+    }
+    vector axis = cross(source, destination);
+    return quat_normalize(
+        quat(axis.x, axis.y, axis.z, 1.0 + product));
+}
+
+vector solver_foot_column(matrix value, int column) {
+    return vector(
+        value[column], value[column + 4], value[column + 8]);
+}
+
+matrix solver_foot_parent_world(joint_handle value) {
+    joint_handle parent = joint_parent(value);
+    if (!handle_valid(parent)) {
+        return mat_identity();
+    }
+    WorldTransform world_data = WorldTransform(value);
+    Joint joint_data = Joint(value);
+    Joint snapshot = joint_from_trs(
+        joint_data.parent,
+        vector(
+            joint_data.translation.x,
+            joint_data.translation.y,
+            joint_data.translation.z),
+        joint_data.rotation,
+        vector(
+            joint_data.scale.x,
+            joint_data.scale.y,
+            joint_data.scale.z));
+    return mat_mul(
+        world_data.xform,
+        mat_inverse(joint_local_matrix(snapshot)));
+}
+
+export int solver_foot_ik [[
+    string stage = "solver",
+    int partial_global = 1,
+    string partial_propagation = "descendants"
+]]
+    (joint_handle chain[],
+     int chain_count,
+     locator_handle target,
+     locator_handle foot_orientation,
+     int iterations) {
+    if (!handle_valid(target)
+        || !handle_valid(foot_orientation)
+        || chain_count < 2
+        || chain_count > solver_context.joint_count
+        || iterations < 1) {
+        return 0;
+    }
+
+    int index = 0;
+    while (index < chain_count) {
+        joint_handle candidate = chain[index];
+        if (!handle_valid(candidate)) {
+            return 0;
+        }
+        if (index > 0) {
+            joint_handle parent = joint_parent(candidate);
+            if (parent != chain[index - 1]) {
+                return 0;
+            }
+        }
+        index = index + 1;
+    }
+
+    Locator target_data = Locator(target);
+    point target_position =
+        target_data.xform * point(0.0, 0.0, 0.0);
+    int pass = 0;
+    while (pass < iterations) {
+        int pivot_index = chain_count - 2;
+        while (pivot_index >= 0) {
+            joint_handle pivot = chain[pivot_index];
+            joint_handle end = chain[chain_count - 1];
+            point end_position = solver_foot_origin(end);
+            point pivot_position = solver_foot_origin(pivot);
+            vector current_world = end_position - pivot_position;
+            vector desired_world = target_position - pivot_position;
+
+            if (length(current_world) > 0.000001
+                && length(desired_world) > 0.000001) {
+                vector current_direction = current_world;
+                vector desired_direction = desired_world;
+                quat delta = solver_foot_quat_from_to(
+                    current_direction, desired_direction);
+                Joint solved = Joint(pivot);
+                solved.rotation = quat_normalize(
+                    quat_mul(delta, solved.rotation));
+            }
+            pivot_index = pivot_index - 1;
+        }
+        pass = pass + 1;
+    }
+
+    joint_handle foot = chain[chain_count - 1];
+    Locator orientation_data = Locator(foot_orientation);
+    matrix parent_world = solver_foot_parent_world(foot);
+    matrix local = mat_mul(
+        mat_inverse(parent_world), orientation_data.xform);
+
+    vector local_x = solver_foot_column(local, 0);
+    vector local_y = solver_foot_column(local, 1);
+    vector local_z = solver_foot_column(local, 2);
+    if (length(local_x) < 0.000001
+        || length(local_y) < 0.000001
+        || length(local_z) < 0.000001)
+    {
+        return 0;
+    }
+
+    Joint foot_data = Joint(foot);
+    foot_data.rotation = joint_quat_from_axes(
+        normalize(local_x), normalize(local_y), normalize(local_z));
+    return 1;
+}

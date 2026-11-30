@@ -506,6 +506,10 @@ TEST_CASE("llvm codegen lowers advanced IK solvers", "[orl][codegen][stdlib][sol
         "use solver/hd_id;\n"
         "use solver/spline_ik;\n"
         "use solver/full_body_ik;\n"
+        "use solver/limb_ik;\n"
+        "use solver/single_chain_ik;\n"
+        "use solver/foot_ik;\n"
+        "use solver/spine_ik;\n"
         "int solve_hd(Joint history[], joint_handle root, joint_handle end, locator_handle target, int iterations) {\n"
         "    return solver_hd_id(history, root, end, target, iterations);\n"
         "}\n"
@@ -514,6 +518,18 @@ TEST_CASE("llvm codegen lowers advanced IK solvers", "[orl][codegen][stdlib][sol
         "}\n"
         "int solve_body(joint_handle effectors[], locator_handle targets[], int effector_count, int iterations) {\n"
         "    return solver_full_body_ik(effectors, targets, effector_count, iterations);\n"
+        "}\n"
+        "int solve_limb(joint_handle root, joint_handle mid, joint_handle end, locator_handle target, locator_handle pole, vector rest_upper, vector rest_lower, float stretch, float max_stretch, float volume) {\n"
+        "    return solver_limb_ik(root, mid, end, target, pole, rest_upper, rest_lower, stretch, max_stretch, volume);\n"
+        "}\n"
+        "int solve_chain(joint_handle chain[], int chain_count, locator_handle target, int iterations) {\n"
+        "    return solver_single_chain_ik(chain, chain_count, target, iterations);\n"
+        "}\n"
+        "int solve_foot(joint_handle chain[], int chain_count, locator_handle target, locator_handle orientation, int iterations) {\n"
+        "    return solver_foot_ik(chain, chain_count, target, orientation, iterations);\n"
+        "}\n"
+        "int solve_spine(joint_handle root, joint_handle end, point spline[], int point_count, locator_handle up, float stretch, float max_stretch) {\n"
+        "    return solver_spine_ik(root, end, spline, point_count, up, stretch, max_stretch);\n"
         "}\n";
 
     Parser parser(src);
@@ -525,6 +541,8 @@ TEST_CASE("llvm codegen lowers advanced IK solvers", "[orl][codegen][stdlib][sol
     REQUIRE(registry.register_view({
         "orlrig::joint_handle", "Joint", 1, 1, "joint_arena",
         {
+            {"parent", HandleViewFieldKind::Int64, 0,
+                "read_joint", "write_joint", "int"},
             {"translation", HandleViewFieldKind::Vec4, 0,
                 "read_joint", "write_joint", "vec4"},
             {"rotation", HandleViewFieldKind::Vec4, 1,
@@ -553,6 +571,11 @@ TEST_CASE("llvm codegen lowers advanced IK solvers", "[orl][codegen][stdlib][sol
     REQUIRE(ir.find("define i64 @solver_hd_id") != std::string::npos);
     REQUIRE(ir.find("define i64 @solver_spline_ik") != std::string::npos);
     REQUIRE(ir.find("define i64 @solver_full_body_ik") != std::string::npos);
+    REQUIRE(ir.find("define i64 @solver_limb_ik") != std::string::npos);
+    REQUIRE(ir.find("define i64 @solver_single_chain_ik")
+        != std::string::npos);
+    REQUIRE(ir.find("define i64 @solver_foot_ik") != std::string::npos);
+    REQUIRE(ir.find("define i64 @solver_spine_ik") != std::string::npos);
     registry.clear();
 }
 

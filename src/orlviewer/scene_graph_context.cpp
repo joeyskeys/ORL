@@ -999,6 +999,19 @@ bool SceneGraphContext::bind_graph_inputs(
     exec::OrlGraphExecution& execution,
     const orlgraph::GraphModule& module)
 {
+    return bind_graph_inputs(
+        execution, module,
+        [this](const orlgraph::InterfacePort& graph_input,
+            exec::GraphInputBinding& binding, std::string& error) {
+            return resolve_graph_input(graph_input, binding, &error);
+        });
+}
+
+bool SceneGraphContext::bind_graph_inputs(
+    exec::OrlGraphExecution& execution,
+    const orlgraph::GraphModule& module,
+    const exec::GraphInputResolver& resolver)
+{
     scene_inputs_.set_cuda_evaluation(
         execution.backend() == exec::Backend::Cuda);
     if (!scene_inputs_.ensure_cuda_inputs()) {
@@ -1007,12 +1020,7 @@ bool SceneGraphContext::bind_graph_inputs(
     if (!scene_inputs_.bind_persistent_packed_arena(execution)) {
         return false;
     }
-    if (!execution.bind_graph_inputs(module,
-        [this](const orlgraph::InterfacePort& graph_input,
-            exec::GraphInputBinding& binding, std::string& error) {
-            return resolve_graph_input(graph_input, binding, &error);
-        }))
-    {
+    if (!execution.bind_graph_inputs(module, resolver)) {
         return false;
     }
     if (!scene_inputs_.bind_solver_context(execution)) {

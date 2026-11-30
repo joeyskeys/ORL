@@ -8,7 +8,11 @@
 use joint;
 use weight;
 
-export int deformer_lbs_device [[ string stage = "deformer" ]]
+export int deformer_lbs_device [[
+    string stage = "deformer",
+    string port_output_output_positions = "posed_positions",
+    string port_semantic_posed_positions = "posed_positions"
+]]
     (point bind_positions[],
      point output_positions[],
      matrix inverse_binds[],

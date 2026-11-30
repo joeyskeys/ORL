@@ -315,11 +315,11 @@ bool register_compiled_stdlib_nodes(orlgraph::NodeRegistry& registry,
     const std::filesystem::path root{ORL_STDLIB_DIR};
     const auto register_file =
         [&registry, error](const std::filesystem::path& path,
-            std::string use_path, std::string exported_function) {
+            std::string use_path,
+            std::vector<std::string> exported_functions) {
         orlcomp::NodeImportOptions options;
         options.use_path = std::move(use_path);
-        options.exported_functions.push_back(
-            std::move(exported_function));
+        options.exported_functions = std::move(exported_functions);
         const auto compiled =
             orlcomp::compile_node_definitions_to_oro_file(
                 path.string(), options);
@@ -356,7 +356,7 @@ bool register_compiled_stdlib_nodes(orlgraph::NodeRegistry& registry,
         return true;
     };
     const std::string_view categories[] = {
-        "solver", "constraint", "auto_weight",
+        "solver", "constraint", "auto_weight", "deformer",
     };
     for (const auto category : categories) {
         const auto directory = root / std::string{category};
@@ -377,19 +377,26 @@ bool register_compiled_stdlib_nodes(orlgraph::NodeRegistry& registry,
                 continue;
             }
             const auto stem = entry.path().stem().string();
+            std::vector<std::string> exported_functions{
+                std::string{category} + "_" + stem};
+            if (category == "deformer" && stem == "delta_mush") {
+                exported_functions = {
+                    "deformer_delta_mush_smooth",
+                    "deformer_delta_mush_copy",
+                    "deformer_delta_mush_capture",
+                    "deformer_delta_mush",
+                };
+            }
             if (!register_file(
                     entry.path(),
                     std::string{category} + "/" + stem,
-                    std::string{category} + "_" + stem))
+                    std::move(exported_functions)))
             {
                 return false;
             }
         }
     }
-    return register_file(
-        root / "deformer" / "multi_bind.orl",
-        "deformer/multi_bind",
-        "deformer_multi_bind");
+    return true;
 }
 
 void add_interface_input(orlgraph::GraphModule& module,

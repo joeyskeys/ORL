@@ -208,6 +208,11 @@ Json port_value(const Port& port, Allocator& allocator) {
         }
         add(result, "output_adapter", std::move(adapter), allocator);
     }
+    if (port.output_source_port.has_value()) {
+        add(result, "output_source_port",
+            string_value(port.output_source_port->value, allocator),
+            allocator);
+    }
     return result;
 }
 
@@ -1219,6 +1224,14 @@ bool parse_port(const Json& value, Port* output,
                     StableId{std::move(writeback_source)};
             }
         }
+    }
+    std::string output_source_port;
+    if (read_string(value, "output_source_port", &output_source_port,
+            diagnostics, false)
+        && !output_source_port.empty())
+    {
+        output->output_source_port = StableId{
+            std::move(output_source_port)};
     }
     return true;
 }

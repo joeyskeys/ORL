@@ -8,7 +8,11 @@
 use joint;
 use weight;
 
-export int deformer_lbs_capture_bind [[ string stage = "deformer" ]]
+export int deformer_lbs_capture_bind [[
+    string stage = "deformer",
+    string port_output_inverse_binds = "inverse_binds",
+    string port_semantic_inverse_binds = "inverse_binds"
+]]
     (matrix inverse_binds[]) {
     int joint_count = solver_context.joint_count;
     int j = 0;
@@ -20,7 +24,11 @@ export int deformer_lbs_capture_bind [[ string stage = "deformer" ]]
     return joint_count;
 }
 
-export int deformer_lbs [[ string stage = "deformer" ]]
+export int deformer_lbs [[
+    string stage = "deformer",
+    string port_output_output_positions = "posed_positions",
+    string port_semantic_posed_positions = "posed_positions"
+]]
     (point bind_positions[],
                  point output_positions[],
                  matrix inverse_binds[],

@@ -101,8 +101,9 @@ NodeDefinition make_writable_buffer_definition() {
     positions.name = "posed_positions";
     positions.direction = PortDirection::Output;
     positions.required = false;
-    positions.semantic = "destination";
+    positions.semantic = "posed_positions";
     positions.access = AccessMode::Write;
+    positions.output_source_port = destination.id;
     definition.outputs = {status, positions};
     return definition;
 }
@@ -192,7 +193,7 @@ TEST_CASE("graph lowering aliases writable buffer outputs",
         PortDirection::Output,
         LogicalType::buffer(LogicalType::point()), Domain::vertex(),
         Shape::one("vertex_count"), true, std::nullopt, false,
-        "posed_positions", "destination", {}});
+        "posed_positions", "posed_positions", {}});
     module.add_node(NodeInstance{
         StableId{"write"}, StableId{"test.write_positions"}, "write",
         {}, {}, InlinePolicy::Default});

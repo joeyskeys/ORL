@@ -4,7 +4,7 @@
 #include "component_store.hpp"
 #include "controller.hpp"
 #include "deformer.hpp"
-#include "deformer_stack.hpp"
+#include "deformer_execution_plan.hpp"
 #include "evaluation.hpp"
 #include "graph_resources.hpp"
 #include "hierarchy.hpp"

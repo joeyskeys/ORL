@@ -1,6 +1,6 @@
 #include "stage_transaction.hpp"
 
-#include "deformer_stack.hpp"
+#include "deformer_execution_plan.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -821,7 +821,7 @@ StageTransactionCompileResult compile_stage_transaction(
                 "joints",
                 true});
         }
-        if (is_deformer_node(*definition)) {
+        if (is_deformer_definition(*definition)) {
             for (const auto& effect : definition->effects) {
                 if (effect.resource.value == "joints") {
                     needs_computed_joints = true;

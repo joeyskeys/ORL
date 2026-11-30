@@ -56,7 +56,7 @@ public:
         WeightData& weights,
         ORL::exec::DeviceBufferView joints,
         std::size_t joint_count);
-    // Device-only stack variants. The position view is borrowed from the
+    // Device-only chaining variants. The position view is borrowed from the
     // preceding deformer layer and remains valid while this runner lives.
     RunnerStatus evaluate_device_from_positions(
         DeformerData& deformer,

@@ -1,0 +1,146 @@
+// Semantic single-chain IK.
+//
+//   use solver/single_chain_ik;
+//
+// The chain buffer is ordered from root to end effector.  The solver uses a
+// bounded cyclic-coordinate-descent pass, which is a useful ORL equivalent
+// for Maya-style single-chain handles.  Constraints, limits, foot pivots,
+// and user-facing mode switches can be composed around this module.
+
+use rig/handles;
+use joint;
+use locator;
+
+point solver_single_chain_origin(joint_handle value) {
+    WorldTransform world_data = WorldTransform(value);
+    return world_data.xform * point(0.0, 0.0, 0.0);
+}
+
+matrix solver_single_chain_parent_world(joint_handle value) {
+    joint_handle parent = joint_parent(value);
+    if (!handle_valid(parent)) {
+        return mat_identity();
+    }
+    WorldTransform world_data = WorldTransform(value);
+    Joint joint_data = Joint(value);
+    Joint snapshot = joint_from_trs(
+        joint_data.parent,
+        vector(
+            joint_data.translation.x,
+            joint_data.translation.y,
+            joint_data.translation.z),
+        joint_data.rotation,
+        vector(
+            joint_data.scale.x,
+            joint_data.scale.y,
+            joint_data.scale.z));
+    return mat_mul(
+        world_data.xform,
+        mat_inverse(joint_local_matrix(snapshot)));
+}
+
+vector solver_single_chain_perpendicular(vector axis) {
+    vector reference(0.0, 1.0, 0.0);
+    if (axis.y > 0.9 || axis.y < -0.9) {
+        reference = vector(1.0, 0.0, 0.0);
+    }
+    vector result = cross(axis, reference);
+    if (length(result) < 0.000001) {
+        result = cross(axis, vector(0.0, 0.0, 1.0));
+    }
+    return normalize(result);
+}
+
+quat solver_single_chain_quat_from_to(vector from, vector to) {
+    if (length(from) < 0.000001 || length(to) < 0.000001) {
+        return quat(0.0, 0.0, 0.0, 1.0);
+    }
+    vector source = normalize(from);
+    vector destination = normalize(to);
+    float product = dot(source, destination);
+    if (product > 0.999999) {
+        return quat(0.0, 0.0, 0.0, 1.0);
+    }
+    if (product < -0.999999) {
+        vector axis = solver_single_chain_perpendicular(source);
+        return quat_normalize(quat(axis.x, axis.y, axis.z, 0.0));
+    }
+    vector axis = cross(source, destination);
+    return quat_normalize(
+        quat(axis.x, axis.y, axis.z, 1.0 + product));
+}
+
+export int solver_single_chain_ik [[
+    string stage = "solver",
+    int partial_global = 1,
+    string partial_propagation = "descendants"
+]]
+    (joint_handle chain[],
+     int chain_count,
+     locator_handle target,
+     int iterations) {
+    if (!handle_valid(target)
+        || chain_count < 2
+        || chain_count > solver_context.joint_count
+        || iterations < 1)
+    {
+        return 0;
+    }
+
+    int index = 0;
+    while (index < chain_count) {
+        if (!handle_valid(chain[index])) {
+            return 0;
+        }
+        if (index > 0
+            && joint_parent(chain[index]) != chain[index - 1])
+        {
+            return 0;
+        }
+        index = index + 1;
+    }
+
+    Locator target_data = Locator(target);
+    point target_position =
+        target_data.xform * point(0.0, 0.0, 0.0);
+    int pass = 0;
+    while (pass < iterations) {
+        int pivot_index = chain_count - 2;
+        while (pivot_index >= 0) {
+            joint_handle pivot = chain[pivot_index];
+            joint_handle end = chain[chain_count - 1];
+            point end_position = solver_single_chain_origin(end);
+            point pivot_position = solver_single_chain_origin(pivot);
+            vector current_world = end_position - pivot_position;
+            vector desired_world = target_position - pivot_position;
+
+            if (length(current_world) > 0.000001
+                && length(desired_world) > 0.000001)
+            {
+                point current_local = end_position;
+                point pivot_local = pivot_position;
+                point target_local = target_position;
+                joint_handle parent = joint_parent(pivot);
+                if (handle_valid(parent)) {
+                    matrix parent_inverse =
+                        mat_inverse(
+                            solver_single_chain_parent_world(pivot));
+                    current_local = parent_inverse * end_position;
+                    pivot_local = parent_inverse * pivot_position;
+                    target_local = parent_inverse * target_position;
+                }
+
+                vector current_direction = current_local - pivot_local;
+                vector desired_direction = target_local - pivot_local;
+                quat delta = solver_single_chain_quat_from_to(
+                    current_direction, desired_direction);
+                Joint solved = Joint(pivot);
+                solved.rotation = quat_normalize(
+                    quat_mul(delta, solved.rotation));
+            }
+            pivot_index = pivot_index - 1;
+        }
+        pass = pass + 1;
+    }
+    return 1;
+}

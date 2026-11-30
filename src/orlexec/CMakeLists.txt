@@ -49,7 +49,7 @@ endif()
 
 add_library(orlrig
     orlrig/component_store.cpp
-    orlrig/deformer_stack.cpp
+    orlrig/deformer_execution_plan.cpp
     orlrig/evaluation.cpp
     orlrig/evaluation.hpp
     orlrig/hierarchy.cpp
@@ -57,7 +57,7 @@ add_library(orlrig
     orlrig/abi.hpp
     orlrig/controller.hpp
     orlrig/deformer.hpp
-    orlrig/deformer_stack.hpp
+    orlrig/deformer_execution_plan.hpp
     orlrig/graph_resources.cpp
     orlrig/graph_resources.hpp
     orlrig/hierarchy.hpp

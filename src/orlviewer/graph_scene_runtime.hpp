@@ -11,7 +11,7 @@
 
 #include "scene_graph_context.hpp"
 #include "selection.hpp"
-#include "../orlexec/orlrig/deformer_stack.hpp"
+#include "../orlexec/orlrig/deformer_execution_plan.hpp"
 #include "../orlexec/orl_graph_exec.hpp"
 #include "../orlexec/orlrig/runners.hpp"
 
@@ -50,6 +50,14 @@ private:
         std::optional<exec::OrlGraphProgram> program;
         std::optional<exec::OrlGraphExecution> execution;
         std::optional<exec::OrlBuffer> dispatch_selection;
+        // A segment is a lowered view of the original graph.  These maps
+        // preserve the value identity at runtime when a graph edge crosses
+        // an ORL/runtime segment boundary.  The temporary graph input/output
+        // sockets are only transport endpoints; they are not user-visible
+        // graph ports.
+        std::map<orlgraph::StableId, orlgraph::Endpoint> input_sources;
+        std::map<orlgraph::StableId, orlgraph::Endpoint> output_sources;
+        std::vector<orlgraph::StableId> node_ids;
         std::vector<orlgraph::StableId> region_nodes;
         bool fused_solver = false;
         bool device_dispatch = false;
@@ -113,15 +121,23 @@ private:
         bool capture);
     orlrig::LbsRunner& deformer_runner(
         const orlgraph::StableId& node_id);
-    bool resolve_deformer_position_input(
+    bool resolve_deformer_input(
         const orlgraph::NodeInstance& instance,
+        const orlgraph::StableId& input_port,
         exec::OrlBuffer& bind_positions,
         exec::OrlBuffer** host_positions,
         std::optional<exec::DeviceBufferView>* device_positions,
         std::string* error);
-    bool is_final_deformer_output(
-        const orlgraph::NodeInstance& instance) const;
-    void clear_deformer_stack_state();
+    void publish_deformer_output(
+        const orlgraph::StableId& node,
+        const orlgraph::StableId& port,
+        exec::OrlBuffer* host,
+        std::optional<exec::DeviceBufferView> device,
+        std::size_t element_count);
+    bool is_graph_output_source(
+        const orlgraph::StableId& node,
+        const orlgraph::StableId& port) const;
+    void clear_deformer_value_state();
     bool resolve_scene_input_node(
         const orlgraph::NodeDefinition& definition,
         const orlgraph::NodeInstance& instance);
@@ -148,7 +164,7 @@ private:
         std::string* error);
     bool add_segment_connection(
         const orlgraph::GraphModule& source,
-        orlgraph::GraphModule& destination,
+        OrlSegment& destination,
         const orlgraph::Connection& connection,
         const std::set<orlgraph::StableId>& node_ids,
         std::string* error);
@@ -169,9 +185,15 @@ private:
     std::string type_name{"lbs"};
     orlrig::LbsRunner runner_;
     std::map<orlgraph::StableId, orlrig::LbsRunner> deformer_runners_;
-    std::map<orlgraph::StableId, exec::OrlBuffer*> deformer_host_outputs_;
-    std::map<orlgraph::StableId, exec::DeviceBufferView>
-        deformer_device_outputs_;
+    struct DeformerValueState {
+        exec::OrlBuffer* host = nullptr;
+        std::optional<exec::DeviceBufferView> device;
+        std::size_t element_count = 0;
+        std::optional<std::int64_t> int_value;
+        std::optional<double> float_value;
+        std::optional<exec::HandleValue> handle_value;
+    };
+    std::map<orlgraph::StableId, DeformerValueState> deformer_values_;
     std::map<std::string, RuntimeAdapter> runtime_adapters_;
     std::vector<OrlSegment> orl_segments_;
     std::vector<ExecutionStep> execution_plan_;
@@ -185,7 +207,7 @@ private:
     bool execution_plan_ready_ = false;
     bool graph_active_ = false;
     std::shared_ptr<const orlrig::EvaluationPlan> evaluation_plan_;
-    std::optional<orlrig::DeformerStackPlan> deformer_stack_plan_;
+    std::optional<orlrig::DeformerExecutionPlan> deformer_execution_plan_;
     ChangeSet active_change_set_;
     orlrig::DynamicDispatchPlan active_dispatch_;
     orlrig::SolverDispatchRuntimeData active_dispatch_data_;

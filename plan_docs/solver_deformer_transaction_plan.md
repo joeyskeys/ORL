@@ -7,7 +7,7 @@ Related:
 - current viewer stage boundary: `SceneGraphContext`, `SceneInputCatalog`,
   `GraphSceneRuntime`
 - low-level transport already present: `orlrig::TwoStageRunner`
-- deformer stack: `orlrig::DeformerStackPlan`
+- graph-based deformer planning: `orlrig::DeformerExecutionPlan`
 - evaluation footprints: `PartialEvaluationFootprint`, `ResourceEffect`
 - prior analysis of the current handoff gap in the solver/deformer contract
   discussion
@@ -19,8 +19,8 @@ Implementation status:
   LBS path.
 - Solver graph output schemas are registered automatically from graph output
   metadata; custom scalar channels can be published into the registry.
-- The remaining general deformer adapters and multi-mesh asset contract are
-  still planned work.
+- The deformer stage is now planned as a typed DAG; device leases and
+  additional runtime adapter types remain planned work.
 
 ## 1. Goal
 
@@ -86,7 +86,7 @@ This plan does not:
 - merge solver and deformer into one stage;
 - invent a Metal backend here;
 - make animation timelines part of core ORL;
-- replace `DeformerStackPlan` position chaining inside the deformer stage;
+- prescribe a linear position stack inside the deformer stage;
 - change the 128-byte `Joint` ABI or packed weight layout.
 
 ## 4. Current state and why it is insufficient
@@ -106,7 +106,7 @@ controllers / locators / joints
         +--> borrowed CUDA Joint / Locator / SolverContext views
         |
         v
-   deformer stage (LBS)
+   deformer stage (graph task DAG)
         |
         v
    posed mesh positions
@@ -119,7 +119,8 @@ Useful existing pieces:
   shape, semantic, and coordinate space.
 - `GraphSceneRuntime` already publishes `computed_joints_device` and
   `computed_locators_device`.
-- Deformer stack already chains position buffers between layers.
+- `DeformerExecutionPlan` derives typed values, dependencies, and execution
+  levels for the deformer graph.
 
 ### 4.2 What is missing
 
@@ -312,7 +313,8 @@ computed_joints_device()
 
 ### 8.2 `StageTransactionPlan`
 
-Compiled artifact, analogous to `EvaluationPlan` / `DeformerStackPlan`.
+Compiled artifact, analogous to `EvaluationPlan` /
+`DeformerExecutionPlan`.
 
 ```text
 StageTransactionPlan

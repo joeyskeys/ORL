@@ -41,6 +41,8 @@ GraphReflection reflect(const GraphModule& module,
                     port.type, port.domain, port.shape, port.semantic,
                     port.access};
                 reflected_port.output_adapter = port.output_adapter;
+                reflected_port.output_source_port =
+                    port.output_source_port;
                 reflected.ports.push_back(std::move(reflected_port));
             }
         }

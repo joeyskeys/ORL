@@ -210,6 +210,12 @@ struct Port {
     };
     std::optional<OutputAdapter> output_adapter;
     AccessMode access = AccessMode::Read;
+    // For a graph output that aliases writable storage supplied through an
+    // input port, identify that storage explicitly. This is intentionally
+    // separate from semantic matching: a public socket such as
+    // "posed_positions" may be backed by an ORL parameter named
+    // "output_positions".
+    std::optional<StableId> output_source_port;
 
     friend bool operator==(const Port&, const Port&) = default;
 

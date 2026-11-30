@@ -930,8 +930,13 @@ LoweredGraph OrlGraphLowerer::lower(const orlgraph::GraphModule& module,
                 {
                     continue;
                 }
-                const auto* source_input = definition->input(
-                    output.semantic.empty() ? output.name : output.semantic);
+                const auto source_port_name =
+                    output.output_source_port.has_value()
+                    ? output.output_source_port->value
+                    : (output.semantic.empty()
+                        ? output.name : output.semantic);
+                const auto* source_input =
+                    definition->input(source_port_name);
                 if (source_input == nullptr) {
                     continue;
                 }

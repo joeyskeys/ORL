@@ -1,0 +1,254 @@
+// Semantic spline-spine IK.
+//
+//   use solver/spine_ik;
+//
+// The module uses the existing Catmull-Rom spline sampler, adds approximate
+// arc-length parameterization, optional chain stretch, and a stable world-up
+// frame.  The world_up locator is an authored control/input: its orientation
+// supplies the desired roll frame, while FK/IK mode policy remains graph or
+// viewer behavior.
+
+use rig/handles;
+use joint;
+use locator;
+use solver/spline_ik;
+
+float solver_spine_polyline_length(point spline[], int point_count) {
+    float result = 0.0;
+    int index = 0;
+    while (index + 1 < point_count) {
+        result = result + length(
+            spline[index + 1] - spline[index]);
+        index = index + 1;
+    }
+    return result;
+}
+
+float solver_spine_arc_parameter(
+    point spline[], int point_count, float normalized_distance) {
+    if (point_count <= 1) {
+        return 0.0;
+    }
+    float total = solver_spine_polyline_length(spline, point_count);
+    if (total < 0.000001) {
+        return clamp(normalized_distance, 0.0, 1.0);
+    }
+
+    float wanted = clamp(normalized_distance, 0.0, 1.0) * total;
+    float travelled = 0.0;
+    int index = 0;
+    while (index + 1 < point_count) {
+        float segment = length(
+            spline[index + 1] - spline[index]);
+        if (travelled + segment >= wanted
+            || index + 2 >= point_count)
+        {
+            float local = 0.0;
+            if (segment > 0.000001) {
+                local = (wanted - travelled) / segment;
+            }
+            return (index + clamp(local, 0.0, 1.0))
+                / (point_count - 1);
+        }
+        travelled = travelled + segment;
+        index = index + 1;
+    }
+    return 1.0;
+}
+
+point solver_spine_origin(joint_handle value) {
+    WorldTransform world_data = WorldTransform(value);
+    return world_data.xform * point(0.0, 0.0, 0.0);
+}
+
+matrix solver_spine_parent_world(joint_handle value) {
+    joint_handle parent = joint_parent(value);
+    if (!handle_valid(parent)) {
+        return mat_identity();
+    }
+    WorldTransform world_data = WorldTransform(value);
+    Joint joint_data = Joint(value);
+    Joint snapshot = joint_from_trs(
+        joint_data.parent,
+        vector(
+            joint_data.translation.x,
+            joint_data.translation.y,
+            joint_data.translation.z),
+        joint_data.rotation,
+        vector(
+            joint_data.scale.x,
+            joint_data.scale.y,
+            joint_data.scale.z));
+    return mat_mul(
+        world_data.xform,
+        mat_inverse(joint_local_matrix(snapshot)));
+}
+
+vector solver_spine_column(matrix value, int column) {
+    return vector(
+        value[column], value[column + 4], value[column + 8]);
+}
+
+int solver_spine_orient_to_tangent(
+    joint_handle pivot, point start, point finish, vector world_up) {
+    vector tangent = finish - start;
+    if (length(tangent) < 0.000001) {
+        return 0;
+    }
+    vector x_axis = normalize(tangent);
+    vector z_axis = cross(x_axis, world_up);
+    if (length(z_axis) < 0.000001) {
+        return 0;
+    }
+    z_axis = normalize(z_axis);
+    vector y_axis = normalize(cross(z_axis, x_axis));
+
+    matrix desired_world = mat_identity();
+    desired_world[0] = x_axis.x;
+    desired_world[4] = x_axis.y;
+    desired_world[8] = x_axis.z;
+    desired_world[1] = y_axis.x;
+    desired_world[5] = y_axis.y;
+    desired_world[9] = y_axis.z;
+    desired_world[2] = z_axis.x;
+    desired_world[6] = z_axis.y;
+    desired_world[10] = z_axis.z;
+    point origin = solver_spine_origin(pivot);
+    desired_world[3] = origin.x;
+    desired_world[7] = origin.y;
+    desired_world[11] = origin.z;
+
+    matrix local = mat_mul(
+        mat_inverse(solver_spine_parent_world(pivot)),
+        desired_world);
+    vector local_x = solver_spine_column(local, 0);
+    vector local_y = solver_spine_column(local, 1);
+    vector local_z = solver_spine_column(local, 2);
+    if (length(local_x) < 0.000001
+        || length(local_y) < 0.000001
+        || length(local_z) < 0.000001)
+    {
+        return 0;
+    }
+
+    Joint result = Joint(pivot);
+    result.rotation = joint_quat_from_axes(
+        normalize(local_x), normalize(local_y), normalize(local_z));
+    return 1;
+}
+
+export int solver_spine_ik [[
+    string stage = "solver",
+    int partial_global = 1,
+    string partial_propagation = "descendants"
+]]
+    (joint_handle root,
+     joint_handle end,
+     point spline[],
+     int point_count,
+     locator_handle world_up,
+     float stretch,
+     float max_stretch) {
+    if (!handle_valid(root)
+        || !handle_valid(end)
+        || !handle_valid(world_up)
+        || point_count < 2
+        || joint_is_ancestor(root, end) == 0)
+    {
+        return 0;
+    }
+
+    int chain_count = 1;
+    joint_handle cursor = end;
+    while (cursor != root
+        && handle_valid(cursor)
+        && chain_count < solver_context.joint_count)
+    {
+        cursor = joint_parent(cursor);
+        chain_count = chain_count + 1;
+    }
+    if (cursor != root || chain_count < 2) {
+        return 0;
+    }
+
+    float chain_length = 0.0;
+    joint_handle child = end;
+    joint_handle pivot = joint_parent(child);
+    int segment = chain_count - 2;
+    while (segment >= 0 && handle_valid(pivot)) {
+        Joint child_data = Joint(child);
+        vector offset = vector(
+            child_data.translation.x,
+            child_data.translation.y,
+            child_data.translation.z);
+        chain_length = chain_length + length(offset);
+        child = pivot;
+        pivot = joint_parent(pivot);
+        segment = segment - 1;
+    }
+
+    float curve_length = solver_spine_polyline_length(
+        spline, point_count);
+    if (chain_length < 0.000001 || curve_length < 0.000001) {
+        return 0;
+    }
+
+    float ratio = curve_length / chain_length;
+    float limit = max(max_stretch, 1.0);
+    ratio = clamp(ratio, 1.0, limit);
+    float factor = lerp(
+        1.0, ratio, clamp(stretch, 0.0, 1.0));
+
+    // Rebuild each local child offset from the current setup pose.  The
+    // graph/viewer should restore the setup pose before a new frame when a
+    // persistent bind-length asset is required.
+    child = end;
+    pivot = joint_parent(child);
+    segment = chain_count - 2;
+    while (segment >= 0 && handle_valid(pivot)) {
+        Joint child_data = Joint(child);
+        child_data.translation = vec4(
+            child_data.translation.x * factor,
+            child_data.translation.y * factor,
+            child_data.translation.z * factor,
+            0.0);
+        child = pivot;
+        pivot = joint_parent(pivot);
+        segment = segment - 1;
+    }
+
+    Locator up_data = Locator(world_up);
+    vector up_axis = solver_spine_column(up_data.xform, 1);
+    if (length(up_axis) < 0.000001) {
+        up_axis = vector(0.0, 1.0, 0.0);
+    } else {
+        up_axis = normalize(up_axis);
+    }
+
+    child = end;
+    pivot = joint_parent(child);
+    segment = chain_count - 2;
+    while (segment >= 0 && handle_valid(pivot)) {
+        float t0 = segment * 1.0 / (chain_count - 1);
+        float t1 = (segment + 1) * 1.0 / (chain_count - 1);
+        float arc0 = solver_spine_arc_parameter(
+            spline, point_count, t0);
+        float arc1 = solver_spine_arc_parameter(
+            spline, point_count, t1);
+        point curve_start = solver_spline_ik_sample(
+            spline, point_count, arc0);
+        point curve_end = solver_spline_ik_sample(
+            spline, point_count, arc1);
+        solver_spine_orient_to_tangent(
+            pivot, curve_start, curve_end, up_axis);
+
+        child = pivot;
+        if (pivot == root) {
+            pivot = joint_handle_invalid();
+        } else {
+            pivot = joint_parent(pivot);
+        }
+        segment = segment - 1;
+    }
+    return 1;
+}

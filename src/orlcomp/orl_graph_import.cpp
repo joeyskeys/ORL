@@ -655,6 +655,11 @@ NodeImportResult import_node_definitions(const AnalysisResult& analysis,
             output.name = *output_name;
             output.direction = orlgraph::PortDirection::Output;
             output.required = false;
+            // The public socket is an alias of the writable ORL parameter.
+            // Keep this relationship explicit instead of making lowering
+            // infer it from the output semantic or display name.
+            output.output_source_port =
+                orlgraph::StableId{parameter.name};
             output.semantic = metadata_string(
                 function, "port_semantic_" + *output_name)
                 .value_or(parameter.name);

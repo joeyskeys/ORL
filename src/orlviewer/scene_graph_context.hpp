@@ -179,6 +179,9 @@ public:
     bool bind_graph_inputs(exec::OrlGraphExecution& execution);
     bool bind_graph_inputs(exec::OrlGraphExecution& execution,
         const orlgraph::GraphModule& module);
+    bool bind_graph_inputs(exec::OrlGraphExecution& execution,
+        const orlgraph::GraphModule& module,
+        const exec::GraphInputResolver& resolver);
     bool commit_scene_writes(bool host_readback_complete,
         std::string* error = nullptr);
     bool commit_scene_writes(const exec::GraphEvaluationResult& result,

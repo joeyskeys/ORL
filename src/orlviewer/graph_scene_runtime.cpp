@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iterator>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -403,6 +404,22 @@ std::string runtime_identifier(std::string_view value) {
     return result;
 }
 
+orlgraph::StableId segment_transport_input_id(
+    const orlgraph::Endpoint& source)
+{
+    return orlgraph::StableId{
+        "__orl_segment_input_" + runtime_identifier(source.owner.value)
+        + "_" + runtime_identifier(source.port.value)};
+}
+
+orlgraph::StableId segment_transport_output_id(
+    const orlgraph::Endpoint& source)
+{
+    return orlgraph::StableId{
+        "__orl_segment_output_" + runtime_identifier(source.owner.value)
+        + "_" + runtime_identifier(source.port.value)};
+}
+
 } // namespace
 
 GraphSceneRuntime::GraphSceneRuntime(SceneGraphContext& graph_context,
@@ -427,8 +444,7 @@ GraphSceneRuntime::GraphSceneRuntime(GraphSceneRuntime&& other) noexcept
     , type_name(std::move(other.type_name))
     , runner_(std::move(other.runner_))
     , deformer_runners_(std::move(other.deformer_runners_))
-    , deformer_host_outputs_(std::move(other.deformer_host_outputs_))
-    , deformer_device_outputs_(std::move(other.deformer_device_outputs_))
+    , deformer_values_(std::move(other.deformer_values_))
     , runtime_adapters_(std::move(other.runtime_adapters_))
     , orl_segments_(std::move(other.orl_segments_))
     , execution_plan_(std::move(other.execution_plan_))
@@ -443,7 +459,7 @@ GraphSceneRuntime::GraphSceneRuntime(GraphSceneRuntime&& other) noexcept
     , execution_plan_ready_(other.execution_plan_ready_)
     , graph_active_(other.graph_active_)
     , evaluation_plan_(std::move(other.evaluation_plan_))
-    , deformer_stack_plan_(std::move(other.deformer_stack_plan_))
+    , deformer_execution_plan_(std::move(other.deformer_execution_plan_))
     , active_change_set_(std::move(other.active_change_set_))
     , active_dispatch_(std::move(other.active_dispatch_))
     , active_dispatch_data_(std::move(other.active_dispatch_data_))
@@ -627,8 +643,9 @@ orlrig::LbsRunner& GraphSceneRuntime::deformer_runner(
         node_id, runner_.backend()).first->second;
 }
 
-bool GraphSceneRuntime::resolve_deformer_position_input(
+bool GraphSceneRuntime::resolve_deformer_input(
     const orlgraph::NodeInstance& instance,
+    const orlgraph::StableId& input_port,
     exec::OrlBuffer& bind_positions,
     exec::OrlBuffer** host_positions,
     std::optional<exec::DeviceBufferView>* device_positions,
@@ -643,24 +660,18 @@ bool GraphSceneRuntime::resolve_deformer_position_input(
     *host_positions = &bind_positions;
     device_positions->reset();
 
-    const auto* stack_stage = deformer_stack_plan_.has_value()
-        ? deformer_stack_plan_->stage(instance.id) : nullptr;
-    if (stack_stage == nullptr || !stack_stage->position_input.has_value()) {
-        return true;
-    }
-
     const auto& graph = active_graph();
     const auto* definition =
         graph_context_.registry().find(instance.definition);
-    const auto* input_port = definition == nullptr
-        ? nullptr : definition->input(stack_stage->position_input->value);
+    const auto* input = definition == nullptr
+        ? nullptr : definition->input(input_port.value);
     const auto matches_input = [&](const orlgraph::Connection& connection) {
         return connection.destination.kind
                 == orlgraph::EndpointKind::NodePort
             && connection.destination.owner == instance.id
-            && (connection.destination.port == *stack_stage->position_input
-                || (input_port != nullptr
-                    && input_port->name
+            && (connection.destination.port == input_port
+                || (input != nullptr
+                    && input->name
                         == connection.destination.port.value));
     };
 
@@ -678,53 +689,76 @@ bool GraphSceneRuntime::resolve_deformer_position_input(
         {
             continue;
         }
-        const auto host = deformer_host_outputs_.find(
-            connection.source.owner);
-        const auto device = deformer_device_outputs_.find(
-            connection.source.owner);
-        if (host == deformer_host_outputs_.end()
-            && device == deformer_device_outputs_.end())
+        const auto found = deformer_values_.find(
+            orlrig::deformer_value_id(connection.source));
+        if (found == deformer_values_.end())
         {
             if (error != nullptr) {
-                *error = "Deformer position input depends on an output that "
+                *error = "Deformer input depends on an output that "
                          "has not been evaluated: '"
                     + connection.source.owner.value + "'";
             }
             return false;
         }
         if (runner_.backend() == exec::Backend::Cuda
-            && device == deformer_device_outputs_.end())
+            && !found->second.device.has_value())
         {
             if (error != nullptr) {
-                *error = "CUDA deformer position input from '"
+                *error = "CUDA deformer input from '"
                     + connection.source.owner.value
                     + "' has no published device buffer";
             }
             return false;
         }
-        if (host != deformer_host_outputs_.end()) {
-            *host_positions = host->second;
+        if (found->second.host != nullptr) {
+            *host_positions = found->second.host;
         }
-        if (device != deformer_device_outputs_.end()) {
-            *device_positions = device->second;
+        if (found->second.device.has_value()) {
+            *device_positions = found->second.device;
         }
         return true;
     }
     return true;
 }
 
-bool GraphSceneRuntime::is_final_deformer_output(
-    const orlgraph::NodeInstance& instance) const
+void GraphSceneRuntime::publish_deformer_output(
+    const orlgraph::StableId& node,
+    const orlgraph::StableId& port,
+    exec::OrlBuffer* host,
+    std::optional<exec::DeviceBufferView> device,
+    std::size_t element_count)
 {
-    return deformer_stack_plan_.has_value()
-        && deformer_stack_plan_->final_position_stage.has_value()
-        && *deformer_stack_plan_->final_position_stage == instance.id;
+    deformer_values_[orlrig::deformer_value_id(
+        orlgraph::Endpoint::node_port(node, port))] =
+        DeformerValueState{
+            host, std::move(device), element_count,
+            std::nullopt, std::nullopt, std::nullopt};
 }
 
-void GraphSceneRuntime::clear_deformer_stack_state()
+bool GraphSceneRuntime::is_graph_output_source(
+    const orlgraph::StableId& node,
+    const orlgraph::StableId& port) const
 {
-    deformer_host_outputs_.clear();
-    deformer_device_outputs_.clear();
+    if (!deformer_execution_plan_.has_value()) {
+        return false;
+    }
+    const auto value = deformer_execution_plan_->node_output(node, port);
+    if (value == nullptr) {
+        return false;
+    }
+    for (const auto& [_, output_value] :
+         deformer_execution_plan_->graph_output_values)
+    {
+        if (output_value == value->id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void GraphSceneRuntime::clear_deformer_value_state()
+{
+    deformer_values_.clear();
     deformer_runners_.clear();
 }
 
@@ -779,8 +813,8 @@ void GraphSceneRuntime::unbind() {
     graph_context_.clear_computed_joints_device();
     graph_context_.clear_computed_locators_device();
     orl_segments_.clear();
-    clear_deformer_stack_state();
-    deformer_stack_plan_.reset();
+    clear_deformer_value_state();
+    deformer_execution_plan_.reset();
     graph_active_ = false;
     logged_rest = false;
     logged_move = false;
@@ -866,8 +900,8 @@ void GraphSceneRuntime::on_update(vkkk::Context& context) {
         }
         execution_plan_ready_ = false;
         execution_plan_.clear();
-        clear_deformer_stack_state();
-        deformer_stack_plan_.reset();
+        clear_deformer_value_state();
+        deformer_execution_plan_.reset();
         if (solver_stage) {
             graph_context_.clear_computed_joints_device();
             graph_context_.clear_computed_locators_device();
@@ -1264,23 +1298,26 @@ bool GraphSceneRuntime::dispatch_graph(vkkk::Context& context, bool capture)
     if (!stage_.has_value()
         || *stage_ != orlgraph::GraphStage::Solver)
     {
-        const auto stack = orlrig::compile_deformer_stack(
+        const auto deformer_plan =
+            orlrig::compile_deformer_execution_plan(
             active_graph(), graph_context_.registry());
-        if (!stack) {
+        if (!deformer_plan) {
             std::ostringstream message;
-            message << label << ": deformer stack: ";
+            message << label << ": deformer execution plan: ";
             for (std::size_t index = 0;
-                 index < stack.errors.size(); ++index)
+                 index < deformer_plan.errors.size(); ++index)
             {
                 if (index != 0) {
                     message << "; ";
                 }
-                message << stack.errors[index];
+                message << deformer_plan.errors[index];
             }
             report_compile_error(message.str());
             return false;
         }
-        deformer_stack_plan_ = std::move(*stack.plan);
+        deformer_execution_plan_ = std::move(*deformer_plan.plan);
+        deformer_execution_plan_->graph_revision =
+            graph_context_.graph_revision();
         std::string transaction_error;
         if (!graph_context_.ensure_stage_transaction_plan(
                 &transaction_error))
@@ -1290,7 +1327,7 @@ bool GraphSceneRuntime::dispatch_graph(vkkk::Context& context, bool capture)
             return false;
         }
     } else {
-        deformer_stack_plan_.reset();
+        deformer_execution_plan_.reset();
     }
 
     std::string plan_error;
@@ -1801,7 +1838,7 @@ bool GraphSceneRuntime::prepare_runtime_output_expressions(
 
 bool GraphSceneRuntime::add_segment_connection(
     const orlgraph::GraphModule& source,
-    orlgraph::GraphModule& destination,
+    OrlSegment& destination,
     const orlgraph::Connection& connection,
     const std::set<orlgraph::StableId>& node_ids,
     std::string* error)
@@ -1816,6 +1853,7 @@ bool GraphSceneRuntime::add_segment_connection(
         return true;
     }
 
+    orlgraph::Connection segment_connection = connection;
     if (connection.source.kind == orlgraph::EndpointKind::GraphInput) {
         const auto* input = source.input(connection.source.owner);
         if (input == nullptr) {
@@ -1824,24 +1862,63 @@ bool GraphSceneRuntime::add_segment_connection(
             }
             return false;
         }
-        if (destination.input(input->id) == nullptr
-            && !destination.add_input(*input, error))
+        if (destination.graph.input(input->id) == nullptr
+            && !destination.graph.add_input(*input, error))
         {
             return false;
         }
+        destination.input_sources[input->id] = connection.source;
     } else if (connection.source.kind
         == orlgraph::EndpointKind::NodePort)
     {
         if (node_ids.find(connection.source.owner) == node_ids.end()) {
-            if (error != nullptr) {
-                *error = "Graph segment has a data dependency across a "
-                         "runtime execution boundary from '"
-                    + connection.source.owner.value + ":"
-                    + connection.source.port.value + "' to '"
-                    + connection.destination.owner.value + ":"
-                    + connection.destination.port.value + "'";
+            const auto* source_node =
+                source.node(connection.source.owner);
+            const auto* source_definition = source_node == nullptr
+                ? nullptr
+                : graph_context_.registry().find(source_node->definition);
+            const orlgraph::Port* source_port = source_definition == nullptr
+                ? nullptr
+                : source_definition->output(connection.source.port.value);
+            if (source_port == nullptr && source_definition != nullptr) {
+                const auto found = std::find_if(
+                    source_definition->outputs.begin(),
+                    source_definition->outputs.end(),
+                    [&](const orlgraph::Port& port) {
+                        return port.name == connection.source.port.value;
+                    });
+                source_port = found == source_definition->outputs.end()
+                    ? nullptr : &*found;
             }
-            return false;
+            if (source_port == nullptr) {
+                if (error != nullptr) {
+                    *error = "Graph segment cannot describe the output "
+                             "crossing its runtime boundary: '"
+                        + connection.source.owner.value + ":"
+                        + connection.source.port.value + "'";
+                }
+                return false;
+            }
+            const auto input_id =
+                segment_transport_input_id(connection.source);
+            if (destination.graph.input(input_id) == nullptr) {
+                orlgraph::InterfacePort input;
+                input.id = input_id;
+                input.name = input_id.value;
+                input.direction = orlgraph::PortDirection::Input;
+                input.type = source_port->type;
+                input.domain = source_port->domain;
+                input.shape = source_port->shape;
+                input.required = true;
+                input.semantic = source_port->semantic;
+                input.coordinate_space = source_port->coordinate_space;
+                if (!destination.graph.add_input(std::move(input), error)) {
+                    return false;
+                }
+            }
+            destination.input_sources[input_id] = connection.source;
+            segment_connection.source =
+                orlgraph::Endpoint::graph_input(input_id);
         }
     } else {
         if (error != nullptr) {
@@ -1850,7 +1927,8 @@ bool GraphSceneRuntime::add_segment_connection(
         return false;
     }
 
-    return destination.add_connection(connection, error);
+    return destination.graph.add_connection(
+        std::move(segment_connection), error);
 }
 
 bool GraphSceneRuntime::build_orl_segment(
@@ -1928,8 +2006,15 @@ bool GraphSceneRuntime::build_orl_segment(
                 ? nullptr
                 : graph_context_.registry().find(
                     source_node->definition);
-            if (source_definition == nullptr
-                || !can_rebuild_in_each_segment(*source_definition))
+            if (source_definition != nullptr
+                && can_rebuild_in_each_segment(*source_definition))
+            {
+                node_set.insert(connection.source.owner);
+                expanded_node_ids.push_back(connection.source.owner);
+                continue;
+            }
+            if (!stage_.has_value()
+                || *stage_ != orlgraph::GraphStage::Deformer)
             {
                 return set_segment_error(
                     "Graph segment has a data dependency across a "
@@ -1939,11 +2024,13 @@ bool GraphSceneRuntime::build_orl_segment(
                     + connection.destination.owner.value + ":"
                     + connection.destination.port.value + "'");
             }
-            node_set.insert(connection.source.owner);
-            expanded_node_ids.push_back(connection.source.owner);
+            // Deformer segments use the generic value lease below.  A
+            // runtime node (or a preceding ORL segment) can therefore feed
+            // this segment without being cloned into it.
         }
     }
     OrlSegment segment;
+    segment.node_ids = expanded_node_ids;
     segment.graph.module_id = source_graph.module_id
         + ".runtime_segment." + std::to_string(segment_index);
 
@@ -1971,7 +2058,7 @@ bool GraphSceneRuntime::build_orl_segment(
             == orlgraph::EndpointKind::NodePort)
         {
             if (!add_segment_connection(
-                    source_graph, segment.graph,
+                    source_graph, segment,
                     connection, node_set, error))
             {
                 return set_segment_error(
@@ -2001,10 +2088,83 @@ bool GraphSceneRuntime::build_orl_segment(
             {
                 return false;
             }
+            segment.output_sources[output->id] = connection.source;
             if (!segment.graph.add_connection(connection, error)) {
                 return false;
             }
         }
+    }
+
+    // Materialize graph outputs for values consumed by a later runtime
+    // task/segment.  The ORL lowering contract requires a writable graph
+    // input to back a buffer output; the original graph already carries that
+    // storage through the node's writable parameter, so the temporary output
+    // is only a typed publication point.
+    for (const auto& connection : source_graph.connections()) {
+        if (connection.sequence
+            || connection.source.kind != orlgraph::EndpointKind::NodePort
+            || node_set.find(connection.source.owner) == node_set.end()
+            || connection.destination.kind
+                != orlgraph::EndpointKind::NodePort
+            || node_set.find(connection.destination.owner)
+                != node_set.end())
+        {
+            continue;
+        }
+        const auto* source_node =
+            source_graph.node(connection.source.owner);
+        const auto* source_definition = source_node == nullptr
+            ? nullptr
+            : graph_context_.registry().find(source_node->definition);
+        const orlgraph::Port* source_port = source_definition == nullptr
+            ? nullptr
+            : source_definition->output(connection.source.port.value);
+        if (source_port == nullptr && source_definition != nullptr) {
+            const auto found = std::find_if(
+                source_definition->outputs.begin(),
+                source_definition->outputs.end(),
+                [&](const orlgraph::Port& port) {
+                    return port.name == connection.source.port.value;
+                });
+            source_port = found == source_definition->outputs.end()
+                ? nullptr : &*found;
+        }
+        if (source_port == nullptr) {
+            return set_segment_error(
+                "Graph segment cannot publish an unknown output: '"
+                + connection.source.owner.value + ":"
+                + connection.source.port.value + "'");
+        }
+        const auto output_id =
+            segment_transport_output_id(connection.source);
+        if (segment.graph.output(output_id) == nullptr) {
+            orlgraph::InterfacePort output;
+            output.id = output_id;
+            output.name = output_id.value;
+            output.direction = orlgraph::PortDirection::Output;
+            output.type = source_port->type;
+            output.domain = source_port->domain;
+            output.shape = source_port->shape;
+            output.required = false;
+            output.semantic = source_port->semantic;
+            output.coordinate_space = source_port->coordinate_space;
+            if (!segment.graph.add_output(std::move(output), error)) {
+                return false;
+            }
+            orlgraph::Connection output_connection;
+            output_connection.source = connection.source;
+            output_connection.destination =
+                orlgraph::Endpoint::graph_output(output_id);
+            output_connection.conversion = connection.conversion;
+            output_connection.shape = connection.shape;
+            output_connection.provenance = connection.provenance;
+            if (!segment.graph.add_connection(
+                    std::move(output_connection), error))
+            {
+                return false;
+            }
+        }
+        segment.output_sources[output_id] = connection.source;
     }
 
     // The evaluation plan contains dependencies that are not represented by
@@ -2050,6 +2210,31 @@ bool GraphSceneRuntime::build_orl_segment(
     options.entry_function = "orl_graph_segment_"
         + std::to_string(segment_index);
     options.execution_order = segment_schedule.order;
+    if ((!stage_.has_value()
+            || *stage_ != orlgraph::GraphStage::Solver)
+        && deformer_execution_plan_.has_value())
+    {
+        // The ordinary graph schedule contains data edges only.  The
+        // deformer plan also carries resource/alias/state edges, so use its
+        // deterministic order when lowering a segment.  The generated ORL
+        // still contains the same DAG dataflow; this order only preserves
+        // effects that are not expressible as a port connection.
+        options.execution_order.clear();
+        for (const auto& node_id : deformer_execution_plan_->graph_order) {
+            if (segment.graph.node(node_id) != nullptr) {
+                options.execution_order.push_back(node_id);
+            }
+        }
+        for (const auto& node_id : segment_schedule.order) {
+            if (std::find(
+                    options.execution_order.begin(),
+                    options.execution_order.end(), node_id)
+                == options.execution_order.end())
+            {
+                options.execution_order.push_back(node_id);
+            }
+        }
+    }
     options.scene_revision = graph_context_.scene_input_revision();
     bool device_dispatch = false;
     if (stage_.has_value()
@@ -2220,8 +2405,7 @@ bool GraphSceneRuntime::ensure_execution_plan(
     if (!stage_.has_value()
         || *stage_ == orlgraph::GraphStage::Deformer)
     {
-        deformer_host_outputs_.clear();
-        deformer_device_outputs_.clear();
+        deformer_values_.clear();
         deformer_runners_.clear();
     }
     orl_segments_.clear();
@@ -2730,6 +2914,44 @@ bool GraphSceneRuntime::ensure_execution_plan(
             execution_plan_[positions[index]] = segments[index];
         }
     }
+    if ((!stage_.has_value()
+            || *stage_ != orlgraph::GraphStage::Solver)
+        && deformer_execution_plan_.has_value())
+    {
+        std::map<orlgraph::StableId, std::size_t> plan_positions;
+        for (std::size_t index = 0;
+             index < deformer_execution_plan_->graph_order.size();
+             ++index)
+        {
+            plan_positions.emplace(
+                deformer_execution_plan_->graph_order[index], index);
+        }
+        const auto step_position = [&](const ExecutionStep& step) {
+            std::size_t position = std::numeric_limits<std::size_t>::max();
+            if (step.kind == ExecutionStep::Kind::RuntimeNode) {
+                const auto found = plan_positions.find(step.node_id);
+                return found == plan_positions.end()
+                    ? position : found->second;
+            }
+            if (step.index >= orl_segments_.size()) {
+                return position;
+            }
+            for (const auto& node_id :
+                 orl_segments_[step.index].node_ids)
+            {
+                const auto found = plan_positions.find(node_id);
+                if (found != plan_positions.end()) {
+                    position = std::min(position, found->second);
+                }
+            }
+            return position;
+        };
+        std::stable_sort(
+            execution_plan_.begin(), execution_plan_.end(),
+            [&](const ExecutionStep& left, const ExecutionStep& right) {
+                return step_position(left) < step_position(right);
+            });
+    }
 
     planned_graph_revision_ = current_graph_revision;
     planned_scene_revision_ = current_scene_revision;
@@ -2771,7 +2993,6 @@ bool GraphSceneRuntime::segment_is_clean(std::size_t segment_index) const
 bool GraphSceneRuntime::execute_orl_segment(
     vkkk::Context& context, std::size_t segment_index)
 {
-    (void)context;
     const std::string stage_label =
         stage_.has_value() && *stage_ == orlgraph::GraphStage::Solver
         ? "Solver" : "Deformer";
@@ -2832,7 +3053,104 @@ bool GraphSceneRuntime::execute_orl_segment(
         graph_context_.refresh_scene_inputs_preserving(preserve_locators);
     }
     auto& execution = *segment.execution;
-    if (!graph_context_.bind_graph_inputs(execution, segment.graph))
+    const exec::GraphInputResolver deformer_input_resolver =
+        [this, &segment, &execution](
+            const orlgraph::InterfacePort& input,
+            exec::GraphInputBinding& binding,
+            std::string& error) {
+        const auto source = segment.input_sources.find(input.id);
+        if (source == segment.input_sources.end()
+            || source->second.kind == orlgraph::EndpointKind::GraphInput)
+        {
+            const auto* original = source == segment.input_sources.end()
+                ? &input
+                : active_graph().input(source->second.owner);
+            if (original == nullptr) {
+                error = "ORL segment input has no source graph input: "
+                    + input.id.value;
+                return false;
+            }
+            return graph_context_.resolve_graph_input(
+                *original, binding, &error);
+        }
+        if (source->second.kind != orlgraph::EndpointKind::NodePort) {
+            error = "ORL segment input has an unsupported source endpoint: "
+                + input.id.value;
+            return false;
+        }
+        const auto found = deformer_values_.find(
+            orlrig::deformer_value_id(source->second));
+        if (found == deformer_values_.end()) {
+            error = "ORL segment input depends on an output that has not "
+                    "been evaluated: "
+                + source->second.owner.value + ":"
+                + source->second.port.value;
+            return false;
+        }
+        const auto& state = found->second;
+        switch (input.type.kind) {
+        case orlgraph::LogicalTypeKind::Buffer:
+            binding.kind = input.type.element != nullptr
+                && input.type.element->is_handle()
+                ? exec::ParameterKind::HandleBuffer
+                : exec::ParameterKind::Buffer;
+            if (execution.backend() == exec::Backend::Cuda
+                && state.device.has_value())
+            {
+                binding.device_ptr = state.device->device_ptr;
+                binding.bytes = state.device->bytes;
+                binding.element_count = state.element_count;
+                return binding.device_ptr != 0 && binding.bytes != 0;
+            }
+            if (state.host != nullptr) {
+                binding.buffer = state.host;
+                binding.bytes = state.host->byte_size();
+                binding.element_count = state.element_count != 0
+                    ? state.element_count : state.host->count();
+                return true;
+            }
+            error = "ORL segment input has no host/device buffer: "
+                + source->second.owner.value + ":"
+                + source->second.port.value;
+            return false;
+        case orlgraph::LogicalTypeKind::Int64:
+            if (!state.int_value.has_value()) {
+                error = "ORL segment input has no integer value: "
+                    + source->second.owner.value + ":"
+                    + source->second.port.value;
+                return false;
+            }
+            binding.kind = exec::ParameterKind::Int64;
+            binding.int_value = *state.int_value;
+            return true;
+        case orlgraph::LogicalTypeKind::Float64:
+            if (!state.float_value.has_value()) {
+                error = "ORL segment input has no float value: "
+                    + source->second.owner.value + ":"
+                    + source->second.port.value;
+                return false;
+            }
+            binding.kind = exec::ParameterKind::Float64;
+            binding.float_value = *state.float_value;
+            return true;
+        case orlgraph::LogicalTypeKind::Handle:
+            if (!state.handle_value.has_value()) {
+                error = "ORL segment input has no handle value: "
+                    + source->second.owner.value + ":"
+                    + source->second.port.value;
+                return false;
+            }
+            binding.kind = exec::ParameterKind::Handle;
+            binding.handle_value = *state.handle_value;
+            return true;
+        default:
+            error = "ORL segment input type is not bindable: "
+                + input.id.value;
+            return false;
+        }
+    };
+    if (!graph_context_.bind_graph_inputs(
+            execution, segment.graph, deformer_input_resolver))
     {
         for (const auto& error : execution.errors()) {
             std::cerr << "Deformer: graph input binding: "
@@ -2921,6 +3239,10 @@ bool GraphSceneRuntime::execute_orl_segment(
         stage_.has_value()
         && *stage_ == orlgraph::GraphStage::Solver
         && execution.backend() == exec::Backend::Cuda;
+    const bool deformer_device_evaluation =
+        stage_.has_value()
+        && *stage_ == orlgraph::GraphStage::Deformer
+        && execution.backend() == exec::Backend::Cuda;
     // Only the explicitly fused solver artifact is allowed to keep its
     // handle arenas device-only. A CUDA segment produced by the conservative
     // fallback may still be a single segment, but it must retain the
@@ -2928,10 +3250,12 @@ bool GraphSceneRuntime::execute_orl_segment(
     const bool fused_device_evaluation =
         solver_device_evaluation && segment.fused_solver;
     std::optional<exec::GraphEvaluationResult> result;
-    if (fused_device_evaluation) {
+    if (fused_device_evaluation || deformer_device_evaluation) {
         if (!execution.evaluate_device()) {
             for (const auto& error : execution.errors()) {
-                std::cerr << "Solver: ORL graph evaluation: "
+                std::cerr << (deformer_device_evaluation
+                        ? "Deformer: ORL graph evaluation: "
+                        : "Solver: ORL graph evaluation: ")
                           << error << '\n';
             }
             return report_failure(
@@ -2945,9 +3269,11 @@ bool GraphSceneRuntime::execute_orl_segment(
             || telemetry.download_bytes != 0)
         {
             return report_failure(
-                "fused CUDA solver performed an unexpected host readback");
+                deformer_device_evaluation
+                    ? "CUDA deformer performed an unexpected host readback"
+                    : "fused CUDA solver performed an unexpected host readback");
         }
-        if (!logged_fused_execution) {
+        if (fused_device_evaluation && !logged_fused_execution) {
             std::cout << "Solver: fused CUDA execution launch "
                       << telemetry.evaluation_count
                       << " completed with zero host readback\n";
@@ -3022,6 +3348,163 @@ bool GraphSceneRuntime::execute_orl_segment(
                         "solver output publication failed: "
                         + output_error);
                 }
+            }
+        }
+    }
+    const auto output_source = [&](const orlgraph::StableId& output)
+        -> const orlgraph::Endpoint* {
+        const auto temporary = segment.output_sources.find(output);
+        if (temporary != segment.output_sources.end()) {
+            return &temporary->second;
+        }
+        if (deformer_execution_plan_.has_value()) {
+            const auto* value =
+                deformer_execution_plan_->graph_output(output);
+            if (value != nullptr) {
+                return &value->source;
+            }
+        }
+        return nullptr;
+    };
+    const auto publish_result_value =
+        [&](const exec::GraphOutputDescriptor& descriptor,
+            exec::OrlBuffer* host,
+            std::optional<exec::DeviceBufferView> device,
+            std::size_t element_count,
+            const std::optional<std::int64_t>& int_value,
+            const std::optional<double>& float_value,
+            const std::optional<exec::HandleValue>& handle_value) {
+        const auto* source = output_source(descriptor.id);
+        if (source == nullptr
+            || source->kind != orlgraph::EndpointKind::NodePort)
+        {
+            return;
+        }
+        if (element_count == 0
+            && (descriptor.kind == exec::ParameterKind::Buffer
+                || descriptor.kind == exec::ParameterKind::HandleBuffer)
+            && device.has_value()
+            && deformer_execution_plan_.has_value())
+        {
+            const auto* value =
+                deformer_execution_plan_->value_for_endpoint(*source);
+            if (value != nullptr && value->element_stride != 0) {
+                element_count = device->bytes / value->element_stride;
+            }
+        }
+        if (descriptor.kind == exec::ParameterKind::Buffer
+            || descriptor.kind == exec::ParameterKind::HandleBuffer)
+        {
+            publish_deformer_output(
+                source->owner, source->port, host, std::move(device),
+                element_count);
+            return;
+        }
+        deformer_values_[orlrig::deformer_value_id(*source)] =
+            DeformerValueState{
+                nullptr, std::move(device), element_count,
+                int_value, float_value, handle_value};
+    };
+    const auto publish_mesh_output =
+        [&](const exec::GraphOutputDescriptor& descriptor,
+            exec::OrlBuffer* host,
+            const std::optional<exec::DeviceBufferView>& device) {
+        const auto* graph_output = active_graph().output(descriptor.id);
+        if (graph_output == nullptr
+            || (descriptor.semantic != "posed_positions"
+                && descriptor.name != "posed_positions"))
+        {
+            return true;
+        }
+        auto* deformer =
+            graph_context_.components().deformer(deformer_id);
+        if (deformer == nullptr
+            || graph_context_.scene().drawable_mgr == nullptr)
+        {
+            return true;
+        }
+        std::string mesh_name = deformer->mesh_name;
+        if (mesh_name.empty()) {
+            mesh_name = selection_.selected_mesh_name();
+        }
+        if (mesh_name.empty()) {
+            return true;
+        }
+        auto* mesh = graph_context_.scene().drawable_mgr->find_mesh(
+            mesh_name);
+        if (mesh == nullptr) {
+            return true;
+        }
+        const int offset = vertex_float_offset(*mesh);
+        if (offset < 0) {
+            return true;
+        }
+        if (device.has_value()) {
+            double world_to_object[16] = {};
+            const glm::mat4 to_object =
+                glm::inverse(deformer->bind_model);
+            float matrix_float[16] = {};
+            std::memcpy(matrix_float, &to_object, sizeof(matrix_float));
+            for (int index = 0; index < 16; ++index) {
+                world_to_object[index] = matrix_float[index];
+            }
+            return context.write_mesh_positions_from_cuda(
+                mesh_name, device->device_ptr, device->bytes,
+                mesh->vcnt, mesh->comp_size,
+                static_cast<std::uint32_t>(offset), world_to_object);
+        }
+        if (host == nullptr
+            || !write_positions(*mesh, *host, deformer->bind_model))
+        {
+            return false;
+        }
+        return context.update_mesh(mesh_name, *mesh);
+    };
+    if (deformer_device_evaluation && segment.program.has_value()) {
+        for (const auto& descriptor : segment.program->outputs()) {
+            if (descriptor.source_parameter.empty()) {
+                continue;
+            }
+            if (descriptor.kind != exec::ParameterKind::Buffer
+                && descriptor.kind != exec::ParameterKind::HandleBuffer)
+            {
+                // Device-only scalar graph outputs are not currently
+                // observable without a host transfer.  They are still
+                // reported through the normal result path when the caller
+                // requests host evaluation.
+                continue;
+            }
+            const auto device = execution.device_buffer_view(
+                descriptor.source_parameter);
+            if (!device.has_value()) {
+                return report_failure(
+                    "deformer output device view is unavailable: "
+                    + descriptor.name);
+            }
+            publish_result_value(
+                descriptor, nullptr, device, 0,
+                std::nullopt, std::nullopt, std::nullopt);
+            if (!publish_mesh_output(descriptor, nullptr, device)) {
+                return report_failure(
+                    "deformer graph output could not update the mesh");
+            }
+        }
+    } else if (result.has_value()
+        && stage_.has_value()
+        && *stage_ == orlgraph::GraphStage::Deformer)
+    {
+        for (const auto& output : result->outputs) {
+            publish_result_value(
+                output.descriptor, output.buffer, output.device_view,
+                output.buffer == nullptr ? 0 : output.buffer->count(),
+                output.int_value, output.float_value,
+                output.handle_value);
+            if (!publish_mesh_output(
+                    output.descriptor, output.buffer,
+                    output.device_view))
+            {
+                return report_failure(
+                    "deformer graph output could not update the mesh");
             }
         }
     }
@@ -3101,9 +3584,11 @@ bool GraphSceneRuntime::execute_orl_segment(
         graph_context_.clear_computed_locators_device();
     }
 
-    if (fused_device_evaluation) {
+    if (fused_device_evaluation || deformer_device_evaluation) {
         // The solver result remains in CUDA/Vulkan-shared storage. Reading it
-        // back here is unnecessary for the single fused segment.
+        // back here is unnecessary for the single fused segment.  Deformer
+        // outputs are published as device leases above and are consumed by
+        // later tasks or an explicit scene sink.
         return true;
     }
 
@@ -3249,6 +3734,12 @@ bool GraphSceneRuntime::execute_lbs_capture_adapter(
         return false;
     }
     deformer->bound = true;
+    publish_deformer_output(
+        instance.id,
+        orlgraph::StableId{"inverse_binds"},
+        &deformer->inverse_binds,
+        std::nullopt,
+        deformer->inverse_binds.count());
     dump_bind_snapshot(packed, deformer->inverse_binds);
     return true;
 }
@@ -3286,8 +3777,9 @@ bool GraphSceneRuntime::execute_lbs_evaluate_adapter(
     exec::OrlBuffer* host_input = nullptr;
     std::optional<exec::DeviceBufferView> device_input;
     std::string input_error;
-    if (!resolve_deformer_position_input(
-            instance, deformer->bind_positions, &host_input,
+    if (!resolve_deformer_input(
+            instance, orlgraph::StableId{"bind_positions"},
+            deformer->bind_positions, &host_input,
             &device_input, &input_error))
     {
         std::cerr << "Deformer: failed to resolve position input: "
@@ -3345,16 +3837,21 @@ bool GraphSceneRuntime::execute_lbs_evaluate_adapter(
         return false;
     }
 
-    deformer_host_outputs_[instance.id] =
-        &layer_runner.output_positions();
-    deformer_device_outputs_.erase(instance.id);
-    if (const auto output_device = layer_runner.output_device();
-        output_device.has_value())
+    std::optional<exec::DeviceBufferView> output_device;
+    if (const auto found_output = layer_runner.output_device();
+        found_output.has_value())
     {
-        deformer_device_outputs_.emplace(
-            instance.id, *output_device);
+        output_device = *found_output;
     }
-    if (!is_final_deformer_output(instance)) {
+    publish_deformer_output(
+        instance.id,
+        orlgraph::StableId{"posed_positions"},
+        &layer_runner.output_positions(),
+        output_device,
+        layer_runner.output_positions().count());
+    if (!is_graph_output_source(
+            instance.id, orlgraph::StableId{"posed_positions"}))
+    {
         return true;
     }
 

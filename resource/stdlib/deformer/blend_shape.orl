@@ -14,7 +14,11 @@
 // masks is a per-vertex 0..1 mask. target weights are intentionally not
 // clamped: negative and over-driven weights are useful for corrective shapes.
 
-export int deformer_blend_shape [[ string stage = "deformer" ]]
+export int deformer_blend_shape [[
+    string stage = "deformer",
+    string port_output_output_positions = "posed_positions",
+    string port_semantic_posed_positions = "posed_positions"
+]]
     (point input_positions[],
      point target_deltas[],
      float weights[],

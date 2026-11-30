@@ -3,12 +3,13 @@
 #include <algorithm>
 #include <string>
 #include <variant>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_all.hpp>
 
 #include "orlrig/graph_resources.hpp"
-#include "orlrig/deformer_stack.hpp"
+#include "orlrig/deformer_execution_plan.hpp"
 #include "orlrig/stage_transaction.hpp"
 
 using namespace orlrig;
@@ -34,30 +35,40 @@ TEST_CASE("standard LBS rig graph exposes resources and dependencies",
     REQUIRE(graph.module.input(graph.resources.weights)->binding == "weights");
 }
 
-TEST_CASE("deformer stack compiles graph order and final position stage",
+TEST_CASE("deformer execution plan compiles graph values and levels",
     "[orlrig][graph][deformer]")
 {
     const RigGraph graph = make_lbs_graph();
-    const auto compiled = compile_deformer_stack(
+    const auto compiled = compile_deformer_execution_plan(
         graph.module, graph.registry);
 
     REQUIRE(compiled);
     REQUIRE(compiled.plan->graph_order
         == std::vector<StableId>{
             StableId{"capture_bind"}, StableId{"deform"}});
-    REQUIRE(compiled.plan->stages.size() == 2);
-    REQUIRE(compiled.plan->stages[0].capture);
-    REQUIRE_FALSE(compiled.plan->stages[0].position_input.has_value());
-    REQUIRE(compiled.plan->stages[1].position_input
-        == std::optional<StableId>{StableId{"bind_positions"}});
-    REQUIRE(compiled.plan->stages[1].position_output
-        == std::optional<StableId>{StableId{"posed_positions"}});
-    REQUIRE(compiled.plan->final_position_stage
-        == std::optional<StableId>{StableId{"deform"}});
+    REQUIRE(compiled.plan->levels.size() == 2);
+    REQUIRE(compiled.plan->levels[0]
+        == std::vector<StableId>{StableId{"capture_bind"}});
+    REQUIRE(compiled.plan->levels[1]
+        == std::vector<StableId>{StableId{"deform"}});
+    REQUIRE(compiled.plan->node_output(
+        StableId{"deform"}, StableId{"posed_positions"}) != nullptr);
+    REQUIRE(compiled.plan->graph_output(
+        StableId{"posed_positions"}) != nullptr);
+    REQUIRE(compiled.plan->task(StableId{"deform"})
+        ->predecessors == std::vector<StableId>{
+            StableId{"capture_bind"}});
+    REQUIRE(!compiled.plan->memory_plan.requirements.empty());
+    REQUIRE(std::any_of(
+        compiled.plan->memory_plan.requirements.begin(),
+        compiled.plan->memory_plan.requirements.end(),
+        [](const DeformerBufferRequirement& requirement) {
+            return requirement.escaped;
+        }));
 }
 
-TEST_CASE("deformer stack follows chained position buffers",
-    "[orlrig][graph][deformer][stack]")
+TEST_CASE("deformer execution plan follows chained output values",
+    "[orlrig][graph][deformer][dag]")
 {
     auto rig = make_lbs_graph();
     auto& connections = rig.module.mutable_connections();
@@ -98,14 +109,257 @@ TEST_CASE("deformer stack follows chained position buffers",
             StableId{"deform_2"}, StableId{"posed_positions"}),
         Endpoint::graph_output(rig.resources.posed_positions)}));
 
-    const auto compiled = compile_deformer_stack(
+    const auto compiled = compile_deformer_execution_plan(
         rig.module, rig.registry);
     REQUIRE(compiled);
-    REQUIRE(compiled.plan->stages.size() == 3);
-    REQUIRE(compiled.plan->stages[1].node_id == StableId{"deform"});
-    REQUIRE(compiled.plan->stages[2].node_id == StableId{"deform_2"});
-    REQUIRE(compiled.plan->final_position_stage
-        == std::optional<StableId>{StableId{"deform_2"}});
+    REQUIRE(compiled.plan->values.size() >= 4);
+    REQUIRE(compiled.plan->node_output(
+        StableId{"deform"}, StableId{"posed_positions"}) != nullptr);
+    REQUIRE(compiled.plan->node_output(
+        StableId{"deform_2"}, StableId{"posed_positions"}) != nullptr);
+    REQUIRE(compiled.plan->graph_output(
+        StableId{"posed_positions"})->id
+        == deformer_value_id(Endpoint::node_port(
+            StableId{"deform_2"}, StableId{"posed_positions"})));
+    const auto& predecessors =
+        compiled.plan->task(StableId{"deform_2"})->predecessors;
+    REQUIRE(std::find(
+        predecessors.begin(), predecessors.end(),
+        StableId{"deform"}) != predecessors.end());
+    REQUIRE(std::find(
+        predecessors.begin(), predecessors.end(),
+        StableId{"capture_bind"}) != predecessors.end());
+}
+
+TEST_CASE("deformer execution plan keeps independent branches parallel",
+    "[orlrig][graph][deformer][levels]")
+{
+    NodeRegistry registry;
+    const auto make_definition = [](std::string id,
+        std::vector<Port> inputs) {
+        NodeDefinition definition;
+        definition.id = StableId{id};
+        definition.qualified_name = definition.id.value;
+        definition.allowed_stages = GraphStageMask::Deformer;
+        definition.implementation.kind = ImplementationKind::Builtin;
+        definition.operation = "deformer";
+        definition.inputs = std::move(inputs);
+        Port output;
+        output.id = StableId{"value"};
+        output.name = "value";
+        output.direction = PortDirection::Output;
+        output.cardinality = PortCardinality::Scalar;
+        output.type = LogicalType::int64();
+        output.required = false;
+        definition.outputs.push_back(std::move(output));
+        return definition;
+    };
+    Port input_a;
+    input_a.id = StableId{"a"};
+    input_a.name = "a";
+    input_a.direction = PortDirection::Input;
+    input_a.cardinality = PortCardinality::Scalar;
+    input_a.type = LogicalType::int64();
+    Port input_b = input_a;
+    input_b.id = StableId{"b"};
+    input_b.name = "b";
+    REQUIRE(registry.register_definition(
+        make_definition("test.branch_a", {})));
+    REQUIRE(registry.register_definition(
+        make_definition("test.branch_b", {})));
+    REQUIRE(registry.register_definition(
+        make_definition("test.merge", {input_a, input_b})));
+
+    GraphModule module;
+    module.module_id = "test.deformer.branches";
+    InterfacePort output;
+    output.id = StableId{"result"};
+    output.name = "result";
+    output.direction = PortDirection::Output;
+    output.type = LogicalType::int64();
+    module.add_output(std::move(output));
+    module.add_node(NodeInstance{
+        StableId{"a"}, StableId{"test.branch_a"}, "a", {}, {},
+        InlinePolicy::Never});
+    module.add_node(NodeInstance{
+        StableId{"b"}, StableId{"test.branch_b"}, "b", {}, {},
+        InlinePolicy::Never});
+    module.add_node(NodeInstance{
+        StableId{"merge"}, StableId{"test.merge"}, "merge", {}, {},
+        InlinePolicy::Never});
+    module.add_connection(Connection{
+        Endpoint::node_port(StableId{"a"}, StableId{"value"}),
+        Endpoint::node_port(StableId{"merge"}, StableId{"a"})});
+    module.add_connection(Connection{
+        Endpoint::node_port(StableId{"b"}, StableId{"value"}),
+        Endpoint::node_port(StableId{"merge"}, StableId{"b"})});
+    module.add_connection(Connection{
+        Endpoint::node_port(StableId{"merge"}, StableId{"value"}),
+        Endpoint::graph_output(StableId{"result"})});
+
+    const auto compiled = compile_deformer_execution_plan(
+        module, registry);
+    REQUIRE(compiled);
+    REQUIRE(compiled.plan->levels.size() == 2);
+    REQUIRE(compiled.plan->levels[0]
+        == std::vector<StableId>{StableId{"a"}, StableId{"b"}});
+    REQUIRE(compiled.plan->levels[1]
+        == std::vector<StableId>{StableId{"merge"}});
+    REQUIRE(std::any_of(
+        compiled.plan->dependency_edges.begin(),
+        compiled.plan->dependency_edges.end(),
+        [](const DeformerDependencyEdge& edge) {
+            return edge.kind == DeformerDependencyKind::Data
+                && edge.predecessor == StableId{"a"}
+                && edge.successor == StableId{"merge"};
+        }));
+}
+
+TEST_CASE("deformer execution plan preserves writable output aliases",
+    "[orlrig][graph][deformer][memory]")
+{
+    NodeRegistry registry;
+    NodeDefinition definition;
+    definition.id = StableId{"test.alias_deformer"};
+    definition.qualified_name = "test.alias_deformer";
+    definition.allowed_stages = GraphStageMask::Deformer;
+    definition.implementation.kind = ImplementationKind::Builtin;
+    definition.operation = "deformer";
+
+    Port input;
+    input.id = StableId{"storage"};
+    input.name = "storage";
+    input.direction = PortDirection::Input;
+    input.cardinality = PortCardinality::Buffer;
+    input.type = LogicalType::buffer(LogicalType::point());
+    input.domain = Domain::vertex();
+    input.shape = Shape::one("vertex_count");
+    input.access = AccessMode::Write;
+    definition.inputs.push_back(input);
+
+    Port output = input;
+    output.id = StableId{"posed"};
+    output.name = "posed";
+    output.direction = PortDirection::Output;
+    output.required = false;
+    output.semantic = "posed_positions";
+    output.output_source_port = input.id;
+    definition.outputs.push_back(output);
+    REQUIRE(registry.register_definition(std::move(definition)));
+
+    GraphModule module;
+    module.module_id = "test.deformer.alias";
+    REQUIRE(module.add_input(InterfacePort{
+        StableId{"positions"}, "positions", PortDirection::Input,
+        LogicalType::buffer(LogicalType::point()), Domain::vertex(),
+        Shape::one("vertex_count"), true, std::nullopt, false,
+        "positions", "positions", {}}));
+    REQUIRE(module.add_output(InterfacePort{
+        StableId{"posed"}, "posed", PortDirection::Output,
+        LogicalType::buffer(LogicalType::point()), Domain::vertex(),
+        Shape::one("vertex_count"), true, std::nullopt, false,
+        "posed", "posed_positions", {}}));
+    REQUIRE(module.add_node(NodeInstance{
+        StableId{"alias"}, StableId{"test.alias_deformer"}, "alias",
+        {}, {}, InlinePolicy::Never}));
+    REQUIRE(module.add_connection(Connection{
+        Endpoint::graph_input(StableId{"positions"}),
+        Endpoint::node_port(StableId{"alias"}, StableId{"storage"})}));
+    REQUIRE(module.add_connection(Connection{
+        Endpoint::node_port(StableId{"alias"}, StableId{"posed"}),
+        Endpoint::graph_output(StableId{"posed"})}));
+
+    const auto compiled = compile_deformer_execution_plan(
+        module, registry);
+    REQUIRE(compiled);
+    const auto* plan_output = compiled.plan->node_output(
+        StableId{"alias"}, StableId{"posed"});
+    REQUIRE(plan_output != nullptr);
+    REQUIRE(plan_output->storage_value.has_value());
+    REQUIRE(*plan_output->storage_value
+        == deformer_value_id(Endpoint::graph_input(
+            StableId{"positions"})));
+
+    const auto requirement = std::find_if(
+        compiled.plan->memory_plan.requirements.begin(),
+        compiled.plan->memory_plan.requirements.end(),
+        [&](const DeformerBufferRequirement& value) {
+            return value.value == plan_output->id;
+        });
+    REQUIRE(requirement
+        != compiled.plan->memory_plan.requirements.end());
+    REQUIRE(requirement->alias_of == plan_output->storage_value);
+
+    const auto allocation = std::find_if(
+        compiled.plan->memory_plan.allocations.begin(),
+        compiled.plan->memory_plan.allocations.end(),
+        [&](const DeformerMemoryAllocation& value) {
+            return value.value == plan_output->id;
+        });
+    const auto storage_allocation = std::find_if(
+        compiled.plan->memory_plan.allocations.begin(),
+        compiled.plan->memory_plan.allocations.end(),
+        [&](const DeformerMemoryAllocation& value) {
+            return value.value == *plan_output->storage_value;
+        });
+    REQUIRE(allocation
+        != compiled.plan->memory_plan.allocations.end());
+    REQUIRE(storage_allocation
+        != compiled.plan->memory_plan.allocations.end());
+    REQUIRE(allocation->slot == storage_allocation->slot);
+    REQUIRE(allocation->persistent);
+}
+
+TEST_CASE("deformer output aliases require declared writable storage",
+    "[orlrig][graph][deformer][validation]")
+{
+    NodeRegistry registry;
+    NodeDefinition definition;
+    definition.id = StableId{"test.invalid_alias"};
+    definition.qualified_name = "test.invalid_alias";
+    definition.allowed_stages = GraphStageMask::Deformer;
+    definition.implementation.kind = ImplementationKind::Builtin;
+    definition.operation = "deformer";
+    Port output;
+    output.id = StableId{"posed"};
+    output.name = "posed";
+    output.direction = PortDirection::Output;
+    output.cardinality = PortCardinality::Buffer;
+    output.type = LogicalType::buffer(LogicalType::point());
+    output.domain = Domain::vertex();
+    output.shape = Shape::one("vertex_count");
+    output.required = false;
+    output.output_source_port = StableId{"missing_storage"};
+    definition.outputs.push_back(std::move(output));
+    REQUIRE(registry.register_definition(std::move(definition)));
+
+    GraphModule module;
+    module.add_output(InterfacePort{
+        StableId{"posed"}, "posed", PortDirection::Output,
+        LogicalType::buffer(LogicalType::point()), Domain::vertex(),
+        Shape::one("vertex_count"), true, std::nullopt, false,
+        "posed", "posed_positions", {}});
+    module.add_node(NodeInstance{
+        StableId{"invalid"}, StableId{"test.invalid_alias"}, "invalid",
+        {}, {}, InlinePolicy::Never});
+    module.add_connection(Connection{
+        Endpoint::node_port(StableId{"invalid"}, StableId{"posed"}),
+        Endpoint::graph_output(StableId{"posed"})});
+
+    const auto validation = validate(
+        module, registry, GraphStage::Deformer);
+    REQUIRE_FALSE(validation.ok());
+    REQUIRE(std::any_of(
+        validation.diagnostics.begin(),
+        validation.diagnostics.end(),
+        [](const Diagnostic& diagnostic) {
+            return diagnostic.code == "ORLGRAPH_INVALID_OUTPUT_SOURCE";
+        }));
+    const auto compiled = compile_deformer_execution_plan(
+        module, registry);
+    REQUIRE_FALSE(compiled);
+    REQUIRE(compiled.status
+        == DeformerExecutionPlanStatus::InvalidGraph);
 }
 
 TEST_CASE("scene input bindings use stable semantic names",
@@ -155,6 +409,10 @@ TEST_CASE("standard rig graph registers public stdlib nodes",
         "orlrig.solver.hd_id",
         "orlrig.solver.spline_ik",
         "orlrig.solver.full_body_ik",
+        "orlrig.solver.limb_ik",
+        "orlrig.solver.single_chain_ik",
+        "orlrig.solver.foot_ik",
+        "orlrig.solver.spine_ik",
         "orlrig.constraint.aim",
         "orlrig.constraint.aim_locator",
         "orlrig.constraint.copy_xform",
@@ -334,6 +592,37 @@ TEST_CASE("multi-bind deformer exposes mesh batch sockets",
         == Shape::one("vertex_count"));
     REQUIRE(definition->output("posed_positions")->semantic
         == "posed_positions");
+    REQUIRE(definition->output("posed_positions")->output_source_port
+        == std::optional<StableId>{StableId{"output_positions"}});
+}
+
+TEST_CASE("stdlib deformers expose writable graph outputs",
+    "[orlrig][graph][deformer][outputs]")
+{
+    const auto graph = make_lbs_graph();
+    const std::vector<std::pair<std::string, std::vector<std::string>>>
+        expected{
+            {"orlrig.deformer.lbs", {"posed_positions"}},
+            {"orlrig.deformer.lbs_device", {"posed_positions"}},
+            {"orlrig.deformer.blend_shape", {"posed_positions"}},
+            {"orlrig.deformer.delta_mush_smooth",
+                {"smoothed_positions"}},
+            {"orlrig.deformer.delta_mush_copy",
+                {"smoothed_positions"}},
+            {"orlrig.deformer.delta_mush_capture",
+                {"smoothed_bind_positions", "deltas"}},
+            {"orlrig.deformer.delta_mush", {"posed_positions"}},
+        };
+
+    for (const auto& [name, outputs] : expected) {
+        const auto* definition = graph.registry.find(name);
+        REQUIRE(definition != nullptr);
+        for (const auto& output_name : outputs) {
+            const auto* output = definition->output(output_name);
+            REQUIRE(output != nullptr);
+            REQUIRE(output->output_source_port.has_value());
+        }
+    }
 }
 
 TEST_CASE("two-bone solver exposes typed handles and inferred effects",
@@ -435,6 +724,62 @@ TEST_CASE("exact scene handles are not interchangeable",
         [](const auto& diagnostic) {
             return diagnostic.code == "ORLGRAPH_TYPE_MISMATCH";
         }));
+}
+
+TEST_CASE("semantic IK modules expose separate ORL solver contracts",
+    "[orlrig][graph][solver][ik]")
+{
+    const auto graph = make_lbs_graph();
+    const auto* limb = graph.registry.find("orlrig.solver.limb_ik");
+    const auto* chain =
+        graph.registry.find("orlrig.solver.single_chain_ik");
+    const auto* foot = graph.registry.find("orlrig.solver.foot_ik");
+    const auto* spine = graph.registry.find("orlrig.solver.spine_ik");
+
+    REQUIRE(limb != nullptr);
+    REQUIRE(chain != nullptr);
+    REQUIRE(foot != nullptr);
+    REQUIRE(spine != nullptr);
+
+    REQUIRE(limb->implementation.module == "solver/limb_ik");
+    REQUIRE(limb->implementation.function == "solver_limb_ik");
+    REQUIRE(limb->input("rest_upper")->type
+        == LogicalType::vector());
+    REQUIRE(limb->input("rest_lower")->type
+        == LogicalType::vector());
+    REQUIRE(limb->input("stretch")->type
+        == LogicalType::float64());
+    REQUIRE(limb->input("max_stretch")->type
+        == LogicalType::float64());
+    REQUIRE(limb->input("volume_compensation")->type
+        == LogicalType::float64());
+
+    REQUIRE(chain->input("chain")->cardinality
+        == PortCardinality::Buffer);
+    REQUIRE(chain->input("chain")->type
+        == LogicalType::buffer(
+            LogicalType::handle("orlrig::joint_handle")));
+    REQUIRE(chain->input("target")->type
+        == LogicalType::handle("orlrig::locator_handle"));
+
+    REQUIRE(foot->input("chain")->cardinality
+        == PortCardinality::Buffer);
+    REQUIRE(foot->input("foot_orientation")->type
+        == LogicalType::handle("orlrig::locator_handle"));
+
+    REQUIRE(spine->input("spline")->cardinality
+        == PortCardinality::Buffer);
+    REQUIRE(spine->input("spline")->type
+        == LogicalType::buffer(LogicalType::point()));
+    REQUIRE(spine->input("world_up")->type
+        == LogicalType::handle("orlrig::locator_handle"));
+    REQUIRE(spine->input("max_stretch")->type
+        == LogicalType::float64());
+
+    // IK/FK mode selection and matching stay in authored graph/viewer
+    // behavior rather than becoming a hidden input on the base solvers.
+    REQUIRE(limb->input("ik_fk") == nullptr);
+    REQUIRE(spine->input("ik_fk") == nullptr);
 }
 
 TEST_CASE("stage transaction seeds builtins and publishes joints",

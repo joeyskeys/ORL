@@ -21,6 +21,7 @@ struct ReflectedPort {
     std::string semantic;
     AccessMode access = AccessMode::Read;
     std::optional<Port::OutputAdapter> output_adapter;
+    std::optional<StableId> output_source_port;
 };
 
 struct ReflectedNode {

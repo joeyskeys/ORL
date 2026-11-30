@@ -321,6 +321,36 @@ ValidationResult validate(const GraphModule& module,
                 result.error("ORLGRAPH_DUPLICATE_PORT",
                     "Duplicate port: " + port.id.value, node_id, port.id);
             }
+            if (port.output_source_port.has_value()) {
+                const auto* source = definition->input(
+                    port.output_source_port->value);
+                if (source == nullptr) {
+                    result.error("ORLGRAPH_INVALID_OUTPUT_SOURCE",
+                        "Output socket source input does not exist: "
+                            + port.output_source_port->value,
+                        node_id, port.id);
+                } else {
+                    const auto writable =
+                        source->access == AccessMode::Write
+                        || source->access == AccessMode::ReadWrite;
+                    if (!writable) {
+                        result.error("ORLGRAPH_OUTPUT_SOURCE_ACCESS",
+                            "Output socket source input is not writable: "
+                                + source->name,
+                            node_id, port.id);
+                    }
+                    if (!is_assignable(source->type, port.type)
+                        || source->cardinality != port.cardinality
+                        || source->domain != port.domain
+                        || source->shape != port.shape)
+                    {
+                        result.error("ORLGRAPH_OUTPUT_SOURCE_CONTRACT",
+                            "Output socket source input has an incompatible "
+                            "type, domain, shape, or cardinality",
+                            node_id, port.id);
+                    }
+                }
+            }
             if (!port.output_adapter.has_value()) {
                 continue;
             }

@@ -13,7 +13,11 @@
 // temporary position buffers must be distinct from each other and from the
 // input/output buffers.
 
-export int deformer_delta_mush_smooth [[ string stage = "deformer" ]]
+export int deformer_delta_mush_smooth [[
+    string stage = "deformer",
+    string port_output_output_positions = "smoothed_positions",
+    string port_semantic_smoothed_positions = "smoothed_positions"
+]]
     (point input_positions[],
      point output_positions[],
      int offsets[],
@@ -52,7 +56,11 @@ export int deformer_delta_mush_smooth [[ string stage = "deformer" ]]
     return vertex_count;
 }
 
-export int deformer_delta_mush_copy [[ string stage = "deformer" ]]
+export int deformer_delta_mush_copy [[
+    string stage = "deformer",
+    string port_output_output_positions = "smoothed_positions",
+    string port_semantic_smoothed_positions = "smoothed_positions"
+]]
     (point input_positions[],
      point output_positions[],
      int vertex_count) {
@@ -64,9 +72,19 @@ export int deformer_delta_mush_copy [[ string stage = "deformer" ]]
     return vertex_count;
 }
 
-export int deformer_delta_mush_capture [[ string stage = "deformer" ]]
+export int deformer_delta_mush_capture [[
+    string stage = "deformer",
+    string port_output_deltas = "deltas",
+    string port_semantic_deltas = "delta",
+    string port_output_output_smoothed_bind_positions =
+        "smoothed_bind_positions",
+    string port_shape_output_smoothed_bind_positions = "vertex_count",
+    string port_semantic_smoothed_bind_positions =
+        "smoothed_bind_positions"
+]]
     (point bind_positions[],
      point smoothed_bind_positions[],
+     point output_smoothed_bind_positions[],
      point deltas[],
      int vertex_count) {
     parallel for (int vertex = 0;
@@ -74,11 +92,17 @@ export int deformer_delta_mush_capture [[ string stage = "deformer" ]]
                    vertex = vertex + 1) {
         deltas[vertex] =
             bind_positions[vertex] - smoothed_bind_positions[vertex];
+        output_smoothed_bind_positions[vertex] =
+            smoothed_bind_positions[vertex];
     }
     return vertex_count;
 }
 
-export int deformer_delta_mush [[ string stage = "deformer" ]]
+export int deformer_delta_mush [[
+    string stage = "deformer",
+    string port_output_output_positions = "posed_positions",
+    string port_semantic_posed_positions = "posed_positions"
+]]
     (point input_positions[],
      point smoothed_positions[],
      point deltas[],

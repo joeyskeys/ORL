@@ -1,0 +1,122 @@
+// Semantic two-bone limb IK.
+//
+//   use solver/limb_ik;
+//
+// This module is the solver-side behavior around the small analytic
+// solver/ik_two_bone kernel.  It provides stable rest offsets, bounded
+// stretch, and optional volume compensation.  FK/IK mode switching,
+// matching, and control visibility remain authoring/viewer graph behavior;
+// they are intentionally not hidden in this kernel.
+//
+// rest_upper and rest_lower are the local translation offsets captured at
+// bind/setup time.  Supplying them prevents repeated evaluation from
+// accumulating stretch into the next frame.
+
+use solver/ik_two_bone;
+use joint;
+use locator;
+
+float solver_limb_sqrt(float value) {
+    if (value <= 0.0) {
+        return 0.0;
+    }
+    float guess = value;
+    if (guess < 1.0) {
+        guess = 1.0;
+    }
+    int iteration = 0;
+    while (iteration < 8) {
+        guess = 0.5 * (guess + value / guess);
+        iteration = iteration + 1;
+    }
+    return guess;
+}
+
+export int solver_limb_ik [[
+    string stage = "solver",
+    int partial_global = 1,
+    string partial_propagation = "descendants"
+]]
+    (joint_handle root,
+     joint_handle mid,
+     joint_handle end,
+     locator_handle target,
+     locator_handle pole,
+     vector rest_upper,
+     vector rest_lower,
+     float stretch,
+     float max_stretch,
+     float volume_compensation) {
+    if (!handle_valid(root)
+        || !handle_valid(mid)
+        || !handle_valid(end)
+        || !handle_valid(target)
+        || !handle_valid(pole))
+    {
+        return 0;
+    }
+
+    Joint mid_setup = Joint(mid);
+    Joint end_setup = Joint(end);
+    vector upper = rest_upper;
+    vector lower = rest_lower;
+    if (length(upper) < 0.000001) {
+        upper = vector(
+            mid_setup.translation.x,
+            mid_setup.translation.y,
+            mid_setup.translation.z);
+    }
+    if (length(lower) < 0.000001) {
+        lower = vector(
+            end_setup.translation.x,
+            end_setup.translation.y,
+            end_setup.translation.z);
+    }
+    if (length(upper) < 0.000001 || length(lower) < 0.000001) {
+        return 0;
+    }
+
+    // Restore the setup offsets before solving so a repeated frame evaluation
+    // starts from the same chain lengths.
+    mid_setup.translation = vec4(upper.x, upper.y, upper.z, 0.0);
+    end_setup.translation = vec4(lower.x, lower.y, lower.z, 0.0);
+
+    int solved = solver_ik_two_bone(root, mid, end, target, pole);
+    if (solved == 0) {
+        return 0;
+    }
+
+    Locator target_data = Locator(target);
+    WorldTransform root_world = WorldTransform(root);
+    point root_position =
+        root_world.xform * point(0.0, 0.0, 0.0);
+    point target_position =
+        target_data.xform * point(0.0, 0.0, 0.0);
+    float setup_length = length(upper) + length(lower);
+    float distance = length(target_position - root_position);
+    float requested = 1.0;
+    if (setup_length > 0.000001) {
+        requested = distance / setup_length;
+    }
+
+    float stretch_limit = max(max_stretch, 1.0);
+    requested = clamp(requested, 1.0, stretch_limit);
+    float stretch_weight = clamp(stretch, 0.0, 1.0);
+    float factor = lerp(1.0, requested, stretch_weight);
+
+    Joint mid_result = Joint(mid);
+    Joint end_result = Joint(end);
+    mid_result.translation = vec4(
+        upper.x * factor, upper.y * factor, upper.z * factor, 0.0);
+    end_result.translation = vec4(
+        lower.x * factor, lower.y * factor, lower.z * factor, 0.0);
+
+    float volume_weight = clamp(volume_compensation, 0.0, 1.0);
+    float side_factor = lerp(
+        1.0, 1.0 / solver_limb_sqrt(factor), volume_weight);
+    mid_result.scale.y = mid_result.scale.y * side_factor;
+    mid_result.scale.z = mid_result.scale.z * side_factor;
+    end_result.scale.y = end_result.scale.y * side_factor;
+    end_result.scale.z = end_result.scale.z * side_factor;
+    return solved;
+}
