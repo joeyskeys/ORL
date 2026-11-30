@@ -36,13 +36,15 @@
 namespace ORL
 {
 LoadModelOp::LoadModelOp(vkkk::Scene& scene, vkkk::Context& context, vkkk::WindowBackend* window,
-    Frame world_frame, Frame file_frame, MeshSourceMap& mesh_sources)
+    Frame world_frame, Frame file_frame, MeshSourceMap& mesh_sources,
+    viewer_core::SceneModel* scene_model)
     : scene(scene)
     , context(context)
     , window(window)
     , world_frame(world_frame)
     , file_frame(file_frame)
     , mesh_sources(mesh_sources)
+    , scene_model(scene_model)
 {
 }
 
@@ -128,6 +130,47 @@ bool LoadModelOp::load_file(const std::filesystem::path& path,
                 }
                 return false;
             }
+            if (scene_model != nullptr) {
+                viewer_core::MeshAsset asset;
+                asset.name = mesh_name;
+                asset.source_path = source_path;
+                std::size_t vertex_offset = 0;
+                for (const auto component : mesh->comps) {
+                    if (component == vkkk::VERTEX) {
+                        break;
+                    }
+                    vertex_offset += vkkk::comp_sizes[component];
+                }
+                if (mesh->vbuf != nullptr
+                    && mesh->vcnt != 0
+                    && vertex_offset + 2 < mesh->comp_size)
+                {
+                    asset.data.positions.reserve(mesh->vcnt);
+                    for (std::uint32_t vertex = 0;
+                         vertex < mesh->vcnt; ++vertex)
+                    {
+                        const auto* source =
+                            mesh->vbuf
+                            + static_cast<std::size_t>(vertex)
+                                * mesh->comp_size
+                            + vertex_offset;
+                        asset.data.positions.emplace_back(
+                            source[0], source[1], source[2]);
+                    }
+                }
+                if (mesh->ibuf != nullptr && mesh->icnt != 0) {
+                    asset.data.indices.assign(
+                        mesh->ibuf, mesh->ibuf + mesh->icnt * 3);
+                }
+                scene_model->remove_mesh(mesh_name);
+                if (!scene_model->add_mesh(std::move(asset))) {
+                    if (error != nullptr) {
+                        *error = "failed to add neutral mesh '"
+                            + mesh_name + "'";
+                    }
+                    return false;
+                }
+            }
         }
         mesh_sources[mesh_name] = source_path;
         if (added_meshes != nullptr) {
@@ -144,6 +187,15 @@ bool LoadModelOp::load_file(const std::filesystem::path& path,
             if (!scene.add_object(object_name, mesh_name)) {
                 if (error != nullptr) {
                     *error = "failed to add scene object '" + object_name + "'";
+                }
+                return false;
+            }
+            if (scene_model != nullptr
+                && scene_model->add_object(object_name, mesh_name) == 0)
+            {
+                if (error != nullptr) {
+                    *error = "failed to add neutral scene object '"
+                        + object_name + "'";
                 }
                 return false;
             }

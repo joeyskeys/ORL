@@ -1,10 +1,5 @@
 #pragma once
 
-#include <string>
-#include <string_view>
-
-#include <glm/vec3.hpp>
-
 #include "component_manager.hpp"
 #include "selection.hpp"
 #include "vp_operation.hpp"
@@ -41,9 +36,6 @@ private:
     };
 
     static Axis axis_for_key(vkkk::Key key);
-    static glm::vec3 mirrored_position(
-        const glm::vec3& position, Axis axis);
-    std::string unique_joint_name(std::string_view source) const;
     bool mirror(Axis axis);
 
     ComponentManager& components;

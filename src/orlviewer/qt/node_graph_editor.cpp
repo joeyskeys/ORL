@@ -43,6 +43,7 @@
 #include "../graph_scene_inputs.hpp"
 #include "../project_serialization.hpp"
 #include "../runtime_config.hpp"
+#include "../selection.hpp"
 #include "../scene_graph_context.hpp"
 #include "../selection.hpp"
 #include "node_graph/node_ops.hpp"
@@ -479,6 +480,9 @@ bool NodeGraphEditor::load_project_file()
     registry_ = &scene_graph_context_->registry();
     scene_input_catalog_ = &scene_graph_context_->scene_inputs();
     scene_graph_context_->refresh_scene_inputs();
+    if (project_selection != nullptr) {
+        project_selection->sync_from_document();
+    }
     attached_graph_revision_ = scene_graph_context_->graph_revision();
     graph_file_path_ = path;
     import_node_graph_layout(loaded.node_graph_layout);

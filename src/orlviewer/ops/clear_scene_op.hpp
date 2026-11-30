@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "component_manager.hpp"
+#include "../core/scene_model.hpp"
 #include "vp_operation.hpp"
 
 namespace vkkk
@@ -29,7 +30,8 @@ class ScaleOp;
 class ClearSceneOp : public VpOperation<ClearSceneOp> {
 public:
     ClearSceneOp(vkkk::Scene& scene, vkkk::Context& context, ComponentManager& components,
-        Selection& selection, ComponentId weight_id, ComponentId deformer_id);
+        Selection& selection, ComponentId weight_id, ComponentId deformer_id,
+        viewer_core::SceneModel* scene_model = nullptr);
 
     void set_csr(MeshCsrFeature& feature) { csr = &feature; }
     void set_deformer(DeformerFeature& feature) { deformer = &feature; }
@@ -54,6 +56,7 @@ private:
     Selection& selection;
     ComponentId weight_id;
     ComponentId deformer_id;
+    viewer_core::SceneModel* scene_model = nullptr;
     MeshCsrFeature* csr = nullptr;
     DeformerFeature* deformer = nullptr;
     AutoWeightFeature* auto_weight = nullptr;

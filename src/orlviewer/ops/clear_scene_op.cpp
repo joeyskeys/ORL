@@ -19,13 +19,15 @@ namespace ORL
 {
 
 ClearSceneOp::ClearSceneOp(vkkk::Scene& scene, vkkk::Context& context, ComponentManager& components,
-    Selection& selection, ComponentId weight_id, ComponentId deformer_id)
+    Selection& selection, ComponentId weight_id, ComponentId deformer_id,
+    viewer_core::SceneModel* scene_model)
     : scene(scene)
     , context(context)
     , components(components)
     , selection(selection)
     , weight_id(weight_id)
     , deformer_id(deformer_id)
+    , scene_model(scene_model)
 {
 }
 
@@ -70,6 +72,9 @@ void ClearSceneOp::on_eval(const InputEvent&) {
     }
 
     scene.clear_objects();
+    if (scene_model != nullptr) {
+        scene_model->clear();
+    }
     if (scene.drawable_mgr != nullptr) {
         for (const auto& name : scene.drawable_mgr->mesh_names()) {
             context.remove_mesh(name);

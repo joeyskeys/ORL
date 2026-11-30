@@ -18,12 +18,20 @@ SceneGraphContext::SceneGraphContext(vkkk::Scene& scene,
     ComponentManager& components, Frame active_frame)
     : scene_(scene)
     , components_(components)
+    , graph_(components.document().graph())
+    , solver_graph_(components.document().solver_graph())
     , scene_inputs_(scene, components)
-    , active_frame_(active_frame.valid() ? active_frame : frame_gl)
+    , active_frame_(active_frame.valid()
+        ? active_frame : components.document().coordinate_frame())
     , hierarchy_data_(
         orlrig::kHierarchyDataOrlType,
         orlrig::kHierarchyDataStride)
 {
+    if (!components.document().coordinate_frame().same_basis(active_frame_)) {
+        std::string frame_error;
+        components.document().set_coordinate_frame(
+            active_frame_, &frame_error);
+    }
     scene_inputs_.set_coordinate_frame_revision(
         coordinate_frame_revision_);
     stage_channels_.seed_builtins();
@@ -141,11 +149,12 @@ bool SceneGraphContext::switch_coordinate_frame(
         return set_error(error,
             "Cannot switch to an invalid coordinate frame");
     }
-    if (active_frame_.same_basis(target)) {
+    const Frame previous = components_.document().coordinate_frame();
+    if (previous.same_basis(target)) {
+        active_frame_ = previous;
         return true;
     }
 
-    const Frame previous = active_frame_;
     const auto previous_coordinate_revision = coordinate_frame_revision_;
     bool scene_state_converted = false;
     bool components_converted = false;
@@ -292,8 +301,7 @@ bool SceneGraphContext::prepare_project_load(std::string* error)
 void SceneGraphContext::set_graph(orlgraph::GraphModule module,
     orlgraph::NodeRegistry registry)
 {
-    graph_ = std::move(module);
-    solver_graph_ = {};
+    components_.document().set_graph(std::move(module));
     registry_ = std::move(registry);
     scene_inputs_.clear_computed_joints_device();
     scene_inputs_.clear_computed_locators_device();
@@ -301,9 +309,8 @@ void SceneGraphContext::set_graph(orlgraph::GraphModule module,
     stage_channels_.reset_to_builtins();
     stage_transaction_plan_.reset();
     stage_transaction_graph_revision_ = 0;
-    input_mappings_.clear();
+    components_.document().clear_input_mappings();
     pending_operations_.clear();
-    staged_graphs_ = false;
     ++graph_revision_;
     ++graph_edit_revision_;
     ++evaluation_revision_;
@@ -319,8 +326,8 @@ void SceneGraphContext::set_stage_graphs(
     orlgraph::GraphModule deformer,
     orlgraph::NodeRegistry registry)
 {
-    solver_graph_ = std::move(solver);
-    graph_ = std::move(deformer);
+    components_.document().set_stage_graphs(
+        std::move(solver), std::move(deformer));
     registry_ = std::move(registry);
     scene_inputs_.clear_computed_joints_device();
     scene_inputs_.clear_computed_locators_device();
@@ -328,9 +335,8 @@ void SceneGraphContext::set_stage_graphs(
     stage_channels_.reset_to_builtins();
     stage_transaction_plan_.reset();
     stage_transaction_graph_revision_ = 0;
-    input_mappings_.clear();
+    components_.document().clear_input_mappings();
     pending_operations_.clear();
-    staged_graphs_ = true;
     ++graph_revision_;
     ++graph_edit_revision_;
     ++evaluation_revision_;
@@ -351,22 +357,26 @@ void SceneGraphContext::reset_project_graphs()
     orlgraph::GraphModule deformer;
     deformer.module_id = "orl.project.deformer";
 
-    set_stage_graphs(
-        std::move(solver), std::move(deformer), registry_);
+    components_.document().set_stage_graphs(
+        std::move(solver), std::move(deformer));
+    components_.document().clear_input_mappings();
+    ++graph_revision_;
+    ++graph_edit_revision_;
+    ++evaluation_revision_;
+    pending_changes_ = {};
+    mark_plan_invalidated();
+    pose_snapshots_.clear();
+    observed_topology_signature_ = hierarchy_signature();
+    update_change_set();
     discard_pose_session();
 }
 
 void SceneGraphContext::ensure_stage_graphs()
 {
-    if (staged_graphs_) {
+    if (components_.document().has_stage_graphs()) {
         return;
     }
-    solver_graph_ = {};
-    solver_graph_.module_id = graph_.module_id.empty()
-        ? "orlrig.solver" : graph_.module_id + ".solver";
-    solver_graph_.language_version = graph_.language_version;
-    solver_graph_.logical_abi_version = graph_.logical_abi_version;
-    staged_graphs_ = true;
+    components_.document().ensure_stage_graphs();
     ++graph_revision_;
     ++graph_edit_revision_;
     ++evaluation_revision_;
@@ -436,7 +446,8 @@ std::size_t SceneGraphContext::hierarchy_signature() const
     const auto ids = components_.rigging().packed_joint_ids();
     const auto joints = components_.rigging().packed_joints();
     std::size_t signature = ids.size()
-        ^ std::hash<std::uint32_t>{}(active_frame_.flag)
+        ^ std::hash<std::uint32_t>{}(
+            components_.document().coordinate_frame().flag)
         ^ std::hash<std::uint64_t>{}(coordinate_frame_revision_);
     for (std::size_t index = 0;
          index < ids.size() && index < joints.size();
@@ -1023,7 +1034,7 @@ bool SceneGraphContext::ensure_stage_transaction_plan(std::string* error)
     {
         return true;
     }
-    if (staged_graphs_
+    if (components_.document().has_stage_graphs()
         && !stage_channels_.register_graph_outputs(
             solver_graph_, error))
     {
@@ -1206,12 +1217,8 @@ bool SceneGraphContext::map_input(
     const orlgraph::StableId& scene_input,
     std::string* error)
 {
-    if (graph_.input(graph_input) == nullptr) {
-        return set_error(error,
-            "Unknown graph input: " + graph_input.value);
-    }
-    input_mappings_[graph_input] = scene_input;
-    return true;
+    return components_.document().map_input(
+        graph_input, scene_input, error);
 }
 
 bool SceneGraphContext::map_input_by_binding(
@@ -1219,19 +1226,13 @@ bool SceneGraphContext::map_input_by_binding(
     std::string scene_binding,
     std::string* error)
 {
-    for (const auto& [id, input] : graph_.inputs()) {
-        if (id.value == graph_binding || input.binding == graph_binding) {
-            return map_input(id, orlgraph::StableId{std::move(scene_binding)},
-                error);
-        }
-    }
-    return set_error(error,
-        "No graph input has binding '" + std::string{graph_binding} + "'");
+    return components_.document().map_input_by_binding(
+        graph_binding, std::move(scene_binding), error);
 }
 
 void SceneGraphContext::clear_input_mappings()
 {
-    input_mappings_.clear();
+    components_.document().clear_input_mappings();
 }
 
 bool SceneGraphContext::resolve_graph_input(
@@ -1240,8 +1241,9 @@ bool SceneGraphContext::resolve_graph_input(
     std::string* error)
 {
     const auto previous_scene_revision = scene_inputs_.revision();
-    const auto mapped = input_mappings_.find(graph_input.id);
-    if (mapped == input_mappings_.end()) {
+    const auto& mappings = components_.document().input_mappings();
+    const auto mapped = mappings.find(graph_input.id);
+    if (mapped == mappings.end()) {
         const bool resolved = scene_inputs_.resolve(graph_input, binding, error);
         if (scene_inputs_.revision() != previous_scene_revision) {
             ++graph_revision_;

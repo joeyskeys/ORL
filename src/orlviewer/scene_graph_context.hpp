@@ -55,7 +55,9 @@ public:
         vkkk::Scene& scene, ComponentManager& components,
         Frame active_frame = frame_gl);
 
-    const Frame& coordinate_frame() const { return active_frame_; }
+    const Frame& coordinate_frame() const {
+        return components_.document().coordinate_frame();
+    }
     std::uint64_t coordinate_frame_revision() const {
         return coordinate_frame_revision_;
     }
@@ -85,7 +87,9 @@ public:
     // Replace both editable stages with empty graphs while keeping the
     // registered node definitions available for a new project.
     void reset_project_graphs();
-    bool has_stage_graphs() const { return staged_graphs_; }
+    bool has_stage_graphs() const {
+        return components_.document().has_stage_graphs();
+    }
     std::size_t graph_revision() const { return graph_revision_; }
     std::size_t graph_edit_revision() const { return graph_edit_revision_; }
     std::size_t evaluation_revision() const { return evaluation_revision_; }
@@ -102,6 +106,7 @@ public:
     // maintain an edit counter. Call this after mutating either stage so
     // runtimes can invalidate their compiled plans.
     void touch_graph() {
+        components_.document().touch_graph();
         ++graph_revision_;
         ++graph_edit_revision_;
         ++evaluation_revision_;
@@ -121,6 +126,12 @@ public:
     const vkkk::Scene& scene() const { return scene_; }
     ComponentManager& components() { return components_; }
     const ComponentManager& components() const { return components_; }
+    viewer_core::AuthoringDocument& document() {
+        return components_.document();
+    }
+    const viewer_core::AuthoringDocument& document() const {
+        return components_.document();
+    }
 
     SceneInputCatalog& scene_inputs() { return scene_inputs_; }
     const SceneInputCatalog& scene_inputs() const { return scene_inputs_; }
@@ -205,7 +216,7 @@ public:
         std::string scene_binding, std::string* error = nullptr);
     void clear_input_mappings();
     const std::map<orlgraph::StableId, orlgraph::StableId>& input_mappings() const {
-        return input_mappings_;
+        return components_.document().input_mappings();
     }
 
     bool resolve_graph_input(const orlgraph::InterfacePort& graph_input,
@@ -280,6 +291,8 @@ private:
 
     vkkk::Scene& scene_;
     ComponentManager& components_;
+    orlgraph::GraphModule& graph_;
+    orlgraph::GraphModule& solver_graph_;
     SceneInputCatalog scene_inputs_;
     Frame active_frame_ = frame_gl;
     std::uint64_t coordinate_frame_revision_ = 1;
@@ -290,15 +303,11 @@ private:
     std::size_t stage_transaction_graph_revision_ = 0;
     exec::OrlBuffer hierarchy_data_;
     orlrig::HierarchyContext hierarchy_context_;
-    orlgraph::GraphModule graph_;
-    orlgraph::GraphModule solver_graph_;
     orlgraph::NodeRegistry registry_;
-    std::map<orlgraph::StableId, orlgraph::StableId> input_mappings_;
     std::set<std::string> pending_operations_;
     std::size_t graph_revision_ = 0;
     std::size_t graph_edit_revision_ = 0;
     std::size_t evaluation_revision_ = 0;
-    bool staged_graphs_ = false;
     std::optional<orlrig::HierarchyPlan> compiled_hierarchy_plan;
     std::size_t compiled_hierarchy_signature = 0;
     std::optional<orlrig::TransformHierarchyPlan>

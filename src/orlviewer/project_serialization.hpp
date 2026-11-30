@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -11,6 +12,7 @@
 
 #include "ORL/frame.h"
 #include "component_manager.hpp"
+#include "../orlexec/orlrig/mesh.hpp"
 #include "scene_graph_context.hpp"
 
 namespace ORL
@@ -44,9 +46,11 @@ struct NodeGraphLayout {
 struct ProjectMeshReference {
     std::string name;
     std::filesystem::path path;
+    orlrig::MeshData data;
 };
 
 struct ProjectSceneObject {
+    std::uint64_t id = 0;
     std::string name;
     std::string mesh_name;
     glm::mat4 model{1.0f};

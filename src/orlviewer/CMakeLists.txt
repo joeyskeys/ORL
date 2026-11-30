@@ -21,6 +21,7 @@ add_executable(orl_viewer
     ops/load_model_op.cpp
     ops/clear_scene_op.cpp
     ops/create_joint_op.cpp
+    ops/scriptable_ops.cpp
     ops/mirror_op.cpp
     ops/delete_op.cpp
     ops/create_locator_op.hpp
@@ -52,6 +53,7 @@ find_package(RapidJSON CONFIG REQUIRED)
 target_link_libraries(orl_viewer
     PRIVATE
         orl_rhi_selected
+        orlviewer_core
         orlexec
         orlrig
         orlgraph_io

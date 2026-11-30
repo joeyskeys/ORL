@@ -25,6 +25,9 @@ void DeleteOp::on_eval(const InputEvent& event) {
         switch (ref.kind) {
         case SelectionRef::Kind::SceneObject:
             removed = scene.remove_object(ref.object_name);
+            if (removed && scene_model != nullptr) {
+                scene_model->remove_object(ref.object_name);
+            }
             break;
         case SelectionRef::Kind::Joint:
             removed = components.destroy_joint_recursive(ref.component);

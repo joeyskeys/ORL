@@ -2,6 +2,7 @@
 
 #include "asset_mgr/scene.h"
 #include "component_manager.hpp"
+#include "../core/scene_model.hpp"
 #include "selection.hpp"
 #include "vp_operation.hpp"
 
@@ -15,10 +16,12 @@ namespace ORL
 class DeleteOp : public VpOperation<DeleteOp> {
 public:
     DeleteOp(ComponentManager& components, vkkk::Scene& scene,
-        Selection& selection)
+        Selection& selection,
+        viewer_core::SceneModel* scene_model = nullptr)
         : components(components)
         , scene(scene)
         , selection(selection)
+        , scene_model(scene_model)
     {
     }
 
@@ -28,6 +31,7 @@ private:
     ComponentManager& components;
     vkkk::Scene& scene;
     Selection& selection;
+    viewer_core::SceneModel* scene_model = nullptr;
 };
 
 } // namespace ORL

@@ -107,6 +107,8 @@ struct SavedComponents {
     std::vector<SavedTransformParent> transform_parents;
     SavedWeights weights;
     SavedDeformer deformer;
+    std::vector<std::pair<std::string, std::string>> roles;
+    std::vector<std::string> selection;
 };
 
 ProjectIoResult failure(std::string message) {
@@ -292,11 +294,11 @@ bool read_bool(const Json& object, const char* name, bool& result,
 }
 
 bool read_u64(const Json& object, const char* name, std::uint64_t& result,
-    std::vector<std::string>& errors)
+    std::vector<std::string>& errors, bool required = true)
 {
-    const auto* value = member<void>(object, name, errors);
+    const auto* value = member<void>(object, name, errors, required);
     if (value == nullptr) {
-        return false;
+        return !required;
     }
     if (!value->IsUint64()) {
         errors.emplace_back(
@@ -805,6 +807,45 @@ bool read_components(const Json& object, SavedComponents& result,
         valid = read_deformer_data(*deformer, result.deformer, errors)
             && valid;
     }
+    if (const auto* roles = member<void>(
+            object, "roles", errors, false))
+    {
+        if (!roles->IsObject()) {
+            errors.emplace_back(
+                "Project components.roles must be an object");
+            valid = false;
+        } else {
+            for (const auto& entry : roles->GetObject()) {
+                if (!entry.value.IsString()) {
+                    errors.emplace_back(
+                        "Project component role values must be strings");
+                    valid = false;
+                    continue;
+                }
+                result.roles.emplace_back(
+                    entry.name.GetString(), entry.value.GetString());
+            }
+        }
+    }
+    if (const auto* selection = member<void>(
+            object, "selection", errors, false))
+    {
+        if (!selection->IsArray()) {
+            errors.emplace_back(
+                "Project components.selection must be an array");
+            valid = false;
+        } else {
+            for (const auto& entry : selection->GetArray()) {
+                if (!entry.IsString()) {
+                    errors.emplace_back(
+                        "Project component selection entries must be strings");
+                    valid = false;
+                    continue;
+                }
+                result.selection.emplace_back(entry.GetString());
+            }
+        }
+    }
     return valid;
 }
 
@@ -1161,6 +1202,24 @@ Json serialize_components(const ComponentManager& components,
         add(deformer, "inverse_binds", std::move(inverse), allocator);
         add(result, "deformer", std::move(deformer), allocator);
     }
+    Json roles(rapidjson::kObjectType);
+    for (const auto& [role_name, role_id] : components.document().roles()) {
+        if (const auto* meta = components.find(role_id)) {
+            roles.AddMember(
+                string_value(role_name, allocator),
+                string_value(meta->name, allocator),
+                allocator);
+        }
+    }
+    add(result, "roles", std::move(roles), allocator);
+
+    Json selection(rapidjson::kArrayType);
+    for (const auto id : components.document().selection()) {
+        if (const auto* meta = components.find(id)) {
+            selection.PushBack(string_value(meta->name, allocator), allocator);
+        }
+    }
+    add(result, "selection", std::move(selection), allocator);
     return result;
 }
 
@@ -1552,6 +1611,21 @@ Json serialize_scene(const ProjectSceneData& scene,
         add(entry, "name", string_value(mesh.name, allocator), allocator);
         add(entry, "path",
             string_value(mesh.path.string(), allocator), allocator);
+        Json positions(rapidjson::kArrayType);
+        for (const auto& position : mesh.data.positions) {
+            Json value(rapidjson::kArrayType);
+            value.PushBack(position.x, allocator);
+            value.PushBack(position.y, allocator);
+            value.PushBack(position.z, allocator);
+            positions.PushBack(std::move(value), allocator);
+        }
+        add(entry, "positions", std::move(positions), allocator);
+        Json indices(rapidjson::kArrayType);
+        for (const auto index : mesh.data.indices) {
+            indices.PushBack(index, allocator);
+        }
+        add(entry, "indices", std::move(indices), allocator);
+        add_matrix(entry, "model", mesh.data.model, allocator);
         meshes.PushBack(std::move(entry), allocator);
     }
     add(result, "meshes", std::move(meshes), allocator);
@@ -1559,6 +1633,7 @@ Json serialize_scene(const ProjectSceneData& scene,
     Json objects(rapidjson::kArrayType);
     for (const auto& object : scene.objects) {
         Json entry(rapidjson::kObjectType);
+        add(entry, "id", Json{object.id}, allocator);
         add(entry, "name", string_value(object.name, allocator), allocator);
         add(entry, "mesh_name",
             string_value(object.mesh_name, allocator), allocator);
@@ -1605,6 +1680,52 @@ void read_scene(const Json& document, ProjectSceneData& scene,
                     continue;
                 }
                 mesh.path = std::move(path);
+                if (const auto* positions = member<void>(
+                        entry, "positions", errors, false);
+                    positions != nullptr)
+                {
+                    if (!positions->IsArray()) {
+                        errors.emplace_back(
+                            "Project mesh positions must be an array");
+                        continue;
+                    }
+                    for (const auto& value : positions->GetArray()) {
+                        if (!value.IsArray() || value.Size() != 3
+                            || !value[0].IsNumber()
+                            || !value[1].IsNumber()
+                            || !value[2].IsNumber())
+                        {
+                            errors.emplace_back(
+                                "Project mesh position is invalid");
+                            continue;
+                        }
+                        mesh.data.positions.emplace_back(
+                            static_cast<float>(value[0].GetDouble()),
+                            static_cast<float>(value[1].GetDouble()),
+                            static_cast<float>(value[2].GetDouble()));
+                    }
+                }
+                if (const auto* indices = member<void>(
+                        entry, "indices", errors, false);
+                    indices != nullptr)
+                {
+                    if (!indices->IsArray()) {
+                        errors.emplace_back(
+                            "Project mesh indices must be an array");
+                        continue;
+                    }
+                    for (const auto& value : indices->GetArray()) {
+                        if (!value.IsUint()) {
+                            errors.emplace_back(
+                                "Project mesh index is invalid");
+                            continue;
+                        }
+                        mesh.data.indices.push_back(value.GetUint());
+                    }
+                }
+                if (entry.HasMember("model")) {
+                    read_matrix(entry, "model", mesh.data.model, errors);
+                }
                 scene.meshes.push_back(std::move(mesh));
             }
         }
@@ -1624,6 +1745,7 @@ void read_scene(const Json& document, ProjectSceneData& scene,
                     continue;
                 }
                 ProjectSceneObject object;
+                read_u64(entry, "id", object.id, errors, false);
                 if (!read_string(entry, "name", object.name, errors)
                     || !read_string(entry, "mesh_name",
                         object.mesh_name, errors)
@@ -1684,6 +1806,18 @@ ProjectIoResult save_project_json(
     Json graph(rapidjson::kObjectType);
     graph.CopyFrom(graph_document, allocator);
     add(document, "graph", std::move(graph), allocator);
+    Json input_mappings(rapidjson::kObjectType);
+    for (const auto& [graph_input, scene_input] :
+         graph_context.input_mappings())
+    {
+        input_mappings.AddMember(
+            string_value(graph_input.value, allocator),
+            string_value(scene_input.value, allocator),
+            allocator);
+    }
+    add(
+        document, "input_mappings",
+        std::move(input_mappings), allocator);
     add(document, "components",
         serialize_components(components, weight_id, deformer_id, allocator),
         allocator);
@@ -1790,6 +1924,29 @@ ProjectIoResult load_project_json(
         || !graph->IsObject())
     {
         return result;
+    }
+    std::vector<std::pair<std::string, std::string>> input_mappings;
+    if (const auto* mappings = member<void>(
+            document, "input_mappings", result.errors, false))
+    {
+        if (!mappings->IsObject()) {
+            result.errors.emplace_back(
+                "Project input_mappings must be an object");
+            return result;
+        }
+        for (const auto& entry : mappings->GetObject()) {
+            if (!entry.value.IsString()
+                || entry.name.GetStringLength() == 0
+                || entry.value.GetStringLength() == 0)
+            {
+                result.errors.emplace_back(
+                    "Project input mapping keys and values must be "
+                    "non-empty strings");
+                continue;
+            }
+            input_mappings.emplace_back(
+                entry.name.GetString(), entry.value.GetString());
+        }
     }
 
     const auto graph_document = orlgraph::deserialize_graph_stages_json(
@@ -1914,11 +2071,52 @@ ProjectIoResult load_project_json(
         return result;
     }
 
+    components.document().clear_roles();
+    for (const auto& [role_name, component_name] : saved.roles) {
+        if (const auto* component = components.find(component_name)) {
+            components.document().set_role(role_name, component->id);
+        }
+    }
+    if (components.document().role("weights") == ComponentId{}) {
+        components.document().set_role("weights", weight_id);
+    }
+    if (components.document().role("deformer") == ComponentId{}) {
+        components.document().set_role("deformer", deformer_id);
+    }
+    std::vector<ComponentId> selection;
+    for (const auto& name : saved.selection) {
+        if (const auto* component = components.find(name)) {
+            selection.push_back(component->id);
+        }
+    }
+    std::string selection_error;
+    if (!components.document().select_components(
+            selection, false, &selection_error))
+    {
+        result.errors.push_back(
+            selection_error.empty()
+                ? "Unable to restore project component selection"
+                : selection_error);
+        return result;
+    }
+
     auto registry = graph_context.registry();
     graph_context.set_stage_graphs(
         std::move(graph_document.solver),
         std::move(graph_document.deformer),
         std::move(registry));
+    for (const auto& [graph_input, scene_input] : input_mappings) {
+        std::string mapping_error;
+        if (!graph_context.map_input_by_binding(
+                graph_input, scene_input, &mapping_error))
+        {
+            result.errors.push_back(
+                mapping_error.empty()
+                    ? "Unable to restore graph input mapping"
+                    : mapping_error);
+            return result;
+        }
+    }
 
     result.ok = true;
     return result;

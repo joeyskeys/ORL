@@ -418,6 +418,53 @@ public:
         : components(components)
         , scene(scene)
     {
+        sync_from_document();
+    }
+
+    void set_scene_model(viewer_core::SceneModel* scene_model) {
+        scene_model_ = scene_model;
+    }
+
+    // Rebuild the viewport's component references from the shared core
+    // selection. Scene-object and vector picks remain viewport-local.
+    void sync_from_document() {
+        std::vector<SelectionRef> next;
+        next.reserve(components.document().selection().size());
+        for (const ComponentId id : components.document().selection()) {
+            const auto* component = components.find(id);
+            if (component == nullptr) {
+                continue;
+            }
+            SelectionRef ref;
+            switch (component->kind) {
+            case ComponentKind::Joint:
+                ref = SelectionRef::joint(id);
+                break;
+            case ComponentKind::Controller:
+                ref = SelectionRef::controller(id);
+                break;
+            case ComponentKind::Locator:
+                ref = SelectionRef::locator(id);
+                break;
+            case ComponentKind::Weight:
+            case ComponentKind::Curve:
+            case ComponentKind::Constraint:
+            case ComponentKind::Deformer:
+                continue;
+            }
+            next.push_back(std::move(ref));
+        }
+        const bool changed = next.size() != items.size()
+            || !std::equal(
+                next.begin(), next.end(), items.begin(),
+                [](const SelectionRef& left, const SelectionRef& right) {
+                    return selection_refs_equal(left, right);
+                });
+        items = std::move(next);
+        if (changed) {
+            ++revision_;
+        }
+        sync_joint_states();
     }
 
     void clear(SelectionChangeReason reason = SelectionChangeReason::Programmatic) {
@@ -768,6 +815,26 @@ private:
                 }
             }
         }
+        std::vector<ComponentId> selected_components;
+        selected_components.reserve(items.size());
+        for (const auto& item : items) {
+            if (item.kind != SelectionRef::Kind::Joint
+                && item.kind != SelectionRef::Kind::Controller
+                && item.kind != SelectionRef::Kind::Locator)
+            {
+                continue;
+            }
+            if (std::find(
+                    selected_components.begin(),
+                    selected_components.end(), item.component)
+                == selected_components.end())
+            {
+                selected_components.push_back(item.component);
+            }
+        }
+        std::string selection_error;
+        components.document().select_components(
+            selected_components, false, &selection_error);
     }
 
     XformAttr make_dest(const SelectionRef& ref) const {
@@ -818,6 +885,21 @@ private:
             }
             attr.kind = XformAttrKind::Matrix;
             attr.matrix = &object->model;
+            attr.write_world = [this, name = ref.object_name](
+                                   const glm::mat4& world) {
+                auto* object = scene.find_object(name);
+                if (object == nullptr) {
+                    return false;
+                }
+                object->model = world;
+                if (scene_model_ != nullptr) {
+                    auto* core_object = scene_model_->find_object(name);
+                    if (core_object != nullptr) {
+                        core_object->model = world;
+                    }
+                }
+                return true;
+            };
             return attr;
         }
         if (ref.kind == SelectionRef::Kind::Controller) {
@@ -873,6 +955,7 @@ private:
 
     ComponentManager& components;
     vkkk::Scene& scene;
+    viewer_core::SceneModel* scene_model_ = nullptr;
     std::vector<SelectionRef> items;
     SelectionMask mask_ = kAllSelectionKinds;
     std::string mode_id_;

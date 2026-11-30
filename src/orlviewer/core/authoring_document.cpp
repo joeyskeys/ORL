@@ -1,0 +1,1398 @@
+#include "authoring_document.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstddef>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <glm/gtc/matrix_inverse.hpp>
+#include <glm/vec4.hpp>
+
+#include "ORL/frame_glm.h"
+#include "orlrig/ik.hpp"
+#include "orlrig/joint.hpp"
+#include "orlrig/locator.hpp"
+#include "orlrig/transform_hierarchy.hpp"
+
+namespace ORL::viewer_core
+{
+namespace
+{
+
+bool contains_id(
+    const std::vector<AuthoringDocument::ComponentId>& ids,
+    AuthoringDocument::ComponentId id)
+{
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+glm::vec3 mirrored_position(
+    const glm::vec3& position,
+    MirrorAxis axis)
+{
+    glm::vec3 mirrored = position;
+    switch (axis) {
+    case MirrorAxis::X:
+        mirrored.x = -mirrored.x;
+        break;
+    case MirrorAxis::Y:
+        mirrored.y = -mirrored.y;
+        break;
+    case MirrorAxis::Z:
+        mirrored.z = -mirrored.z;
+        break;
+    }
+    return mirrored;
+}
+
+} // namespace
+
+void AuthoringDocument::clear() {
+    std::vector<ComponentId> ids;
+    components_.for_each([&ids](const orlrig::Component& component) {
+        ids.push_back(component.id);
+    });
+    for (const auto id : ids) {
+        destroy(id);
+    }
+    controller_shapes_.clear();
+    controller_attachments_.clear();
+    target_controllers_.clear();
+    scene_.clear();
+    solver_graph_ = {};
+    deformer_graph_ = {};
+    staged_graphs_ = false;
+    input_mappings_.clear();
+    roles_.clear();
+    selected_components_.clear();
+    ++graph_revision_;
+    ++selection_revision_;
+    coordinate_frame_ = frame_gl;
+}
+
+AuthoringDocument::ComponentId AuthoringDocument::create_joint(
+    std::string name,
+    const glm::vec3& world,
+    ComponentId parent,
+    std::string* error)
+{
+    if (name.empty()) {
+        set_error(error, "Joint name cannot be empty");
+        return {};
+    }
+    std::int64_t parent_index = -1;
+    if (parent) {
+        const auto* parent_meta = components_.find(parent);
+        if (parent_meta == nullptr
+            || parent_meta->kind != orlrig::ComponentKind::Joint)
+        {
+            set_error(error, "Joint parent must be another joint");
+            return {};
+        }
+        parent_index = components_.joint_index(parent);
+        if (parent_index < 0) {
+            set_error(error, "Joint parent is unavailable");
+            return {};
+        }
+    }
+
+    auto joint = orlrig::make_identity_joint();
+    joint.parent = parent_index;
+    const glm::vec3 local = orlrig::world_to_local(
+        components_.packed_joints(), parent_index, world);
+    joint.translation[0] = local.x;
+    joint.translation[1] = local.y;
+    joint.translation[2] = local.z;
+
+    const auto id = components_.create_joint(std::move(name), joint);
+    if (!id) {
+        set_error(error, "A component with that name already exists");
+    }
+    return id;
+}
+
+AuthoringDocument::ComponentId AuthoringDocument::create_joint(
+    std::string name,
+    const orlrig::Joint& joint)
+{
+    return components_.create_joint(std::move(name), joint);
+}
+
+AuthoringDocument::ComponentId AuthoringDocument::create_locator(
+    std::string name,
+    const glm::vec3& world,
+    std::string* error)
+{
+    if (name.empty()) {
+        set_error(error, "Locator name cannot be empty");
+        return {};
+    }
+    const auto id = components_.create_locator(
+        std::move(name), orlrig::make_locator(world));
+    if (!id) {
+        set_error(error, "A component with that name already exists");
+    }
+    return id;
+}
+
+AuthoringDocument::ComponentId AuthoringDocument::create_locator(
+    std::string name,
+    const orlrig::Locator& locator)
+{
+    return components_.create_locator(std::move(name), locator);
+}
+
+AuthoringDocument::ComponentId AuthoringDocument::create_controller(
+    std::string name,
+    const glm::vec3& world,
+    std::string shape,
+    std::string* error)
+{
+    if (name.empty()) {
+        set_error(error, "Controller name cannot be empty");
+        return {};
+    }
+    shape = normalized_shape(shape);
+    if (!valid_controller_shape(shape)) {
+        set_error(error,
+            "Unknown controller shape '" + shape
+            + "' (expected circle, square, triangle, diamond, star, cross, "
+              "arrow, or polygon)");
+        return {};
+    }
+    const auto id = components_.create_controller(
+        std::move(name), orlrig::make_controller(world));
+    if (!id) {
+        set_error(error, "A component with that name already exists");
+        return {};
+    }
+    controller_shapes_.emplace(id.value, std::move(shape));
+    return id;
+}
+
+AuthoringDocument::ComponentId AuthoringDocument::create_controller(
+    std::string name,
+    const orlrig::Controller& controller,
+    std::string shape,
+    std::string* error)
+{
+    if (name.empty()) {
+        set_error(error, "Controller name cannot be empty");
+        return {};
+    }
+    shape = normalized_shape(shape);
+    if (!valid_controller_shape(shape)) {
+        set_error(error, "Unknown controller shape '" + shape + "'");
+        return {};
+    }
+    const auto id = components_.create_controller(
+        std::move(name), controller);
+    if (!id) {
+        set_error(error, "A component with that name already exists");
+        return {};
+    }
+    controller_shapes_[id.value] = std::move(shape);
+    return id;
+}
+
+AuthoringDocument::ComponentId AuthoringDocument::create_curve(
+    std::string name)
+{
+    return components_.create_curve(std::move(name));
+}
+
+AuthoringDocument::ComponentId AuthoringDocument::create_weight(
+    std::string name,
+    orlrig::WeightData weight)
+{
+    return components_.create_weight(std::move(name), std::move(weight));
+}
+
+AuthoringDocument::ComponentId AuthoringDocument::create_constraint(
+    std::string name,
+    orlrig::ConstraintData constraint)
+{
+    return components_.create_constraint(
+        std::move(name), std::move(constraint));
+}
+
+AuthoringDocument::ComponentId AuthoringDocument::create_deformer(
+    std::string name,
+    orlrig::DeformerData deformer)
+{
+    return components_.create_deformer(
+        std::move(name), std::move(deformer));
+}
+
+bool AuthoringDocument::destroy(ComponentId id) {
+    const auto* meta = components_.find(id);
+    if (meta == nullptr) {
+        return false;
+    }
+
+    if (meta->kind == orlrig::ComponentKind::Controller
+        && controller_attachments_.contains(id.value))
+    {
+        detach_controller(id);
+    }
+    if (const auto found = target_controllers_.find(id.value);
+        found != target_controllers_.end())
+    {
+        detach_controller(found->second);
+    }
+
+    // Constraints are logical owners of these relationships. Do not leave
+    // dangling references when an endpoint is deleted.
+    std::vector<ComponentId> constraints;
+    components_.for_each([&](const orlrig::Component& component) {
+        if (component.kind != orlrig::ComponentKind::Constraint) {
+            return;
+        }
+        const auto* data = components_.constraint(component.id);
+        if (data == nullptr) {
+            return;
+        }
+        if (data->root == id || data->mid == id || data->end == id
+            || data->target == id || data->pole == id)
+        {
+            constraints.push_back(component.id);
+        }
+    });
+    for (const auto constraint : constraints) {
+        if (constraint != id) {
+            components_.destroy(constraint);
+        }
+    }
+
+    // A transform-parent relation is authored by the child, but its parent
+    // is also a logical reference. Remove children of a deleted target so
+    // the shared document cannot retain a dangling hierarchy edge.
+    const auto relations = components_.transform_parents();
+    for (const auto& relation : relations) {
+        if (relation.parent == id && relation.child != id) {
+            components_.clear_transform_parent(relation.child);
+        }
+    }
+
+    if (!components_.destroy(id)) {
+        return false;
+    }
+    controller_shapes_.erase(id.value);
+    if (const auto attachment = controller_attachments_.find(id.value);
+        attachment != controller_attachments_.end())
+    {
+        target_controllers_.erase(attachment->second.target.value);
+        controller_attachments_.erase(attachment);
+    }
+    target_controllers_.erase(id.value);
+    for (auto it = controller_attachments_.begin();
+        it != controller_attachments_.end();)
+    {
+        if (it->second.target == id) {
+            target_controllers_.erase(it->second.target.value);
+            it = controller_attachments_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = roles_.begin(); it != roles_.end();) {
+        if (it->second == id) {
+            it = roles_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    const auto old_selection_size = selected_components_.size();
+    std::erase(selected_components_, id);
+    if (selected_components_.size() != old_selection_size) {
+        ++selection_revision_;
+    }
+    return true;
+}
+
+bool AuthoringDocument::destroy_joint_recursive(ComponentId root) {
+    const auto* meta = components_.find(root);
+    if (meta == nullptr || meta->kind != orlrig::ComponentKind::Joint) {
+        return false;
+    }
+
+    const auto packed = components_.packed_joints();
+    const auto ids = components_.packed_joint_ids();
+    const auto root_index = components_.joint_index(root);
+    if (root_index < 0
+        || static_cast<std::size_t>(root_index) >= packed.size()
+        || packed.size() != ids.size())
+    {
+        return false;
+    }
+
+    std::vector<bool> removed(packed.size(), false);
+    removed[static_cast<std::size_t>(root_index)] = true;
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (std::size_t index = 0; index < packed.size(); ++index) {
+            if (removed[index]) {
+                continue;
+            }
+            const auto parent = packed[index].parent;
+            if (parent >= 0
+                && static_cast<std::size_t>(parent) < removed.size()
+                && removed[static_cast<std::size_t>(parent)])
+            {
+                removed[index] = true;
+                changed = true;
+            }
+        }
+    }
+
+    std::vector<std::int64_t> remapped(packed.size(), -1);
+    std::int64_t next_index = 0;
+    for (std::size_t index = 0; index < packed.size(); ++index) {
+        if (!removed[index]) {
+            remapped[index] = next_index++;
+        }
+    }
+
+    for (std::size_t index = packed.size(); index-- > 0;) {
+        if (removed[index] && !destroy(ids[index])) {
+            return false;
+        }
+    }
+
+    for (std::size_t index = 0; index < packed.size(); ++index) {
+        if (removed[index]) {
+            continue;
+        }
+        auto* joint = components_.joint(ids[index]);
+        if (joint == nullptr || joint->parent < 0) {
+            if (joint != nullptr) {
+                joint->parent = -1;
+            }
+            continue;
+        }
+        const auto parent = joint->parent;
+        if (static_cast<std::size_t>(parent) >= packed.size()
+            || removed[static_cast<std::size_t>(parent)])
+        {
+            joint->parent = -1;
+            continue;
+        }
+        joint->parent = remapped[static_cast<std::size_t>(parent)];
+    }
+    return true;
+}
+
+bool AuthoringDocument::set_joint_parent(
+    ComponentId child,
+    ComponentId parent,
+    bool maintain_world,
+    std::string* error)
+{
+    const auto* child_meta = components_.find(child);
+    if (child_meta == nullptr
+        || child_meta->kind != orlrig::ComponentKind::Joint)
+    {
+        return set_error(error, "Joint parent child must be a joint");
+    }
+    if (parent) {
+        const auto* parent_meta = components_.find(parent);
+        if (parent_meta == nullptr
+            || parent_meta->kind != orlrig::ComponentKind::Joint)
+        {
+            return set_error(error, "Joint parent must be another joint");
+        }
+    }
+
+    const auto packed = components_.packed_joints();
+    const auto child_index = components_.joint_index(child);
+    const auto parent_index = parent
+        ? components_.joint_index(parent) : static_cast<std::int64_t>(-1);
+    auto* child_value = components_.joint(child);
+    if (child_value == nullptr || child_index < 0
+        || static_cast<std::size_t>(child_index) >= packed.size()
+        || parent_index < -1
+        || (parent && static_cast<std::size_t>(parent_index) >= packed.size()))
+    {
+        return set_error(error, "Joint parent transform is unavailable");
+    }
+
+    orlrig::Joint updated = *child_value;
+    if (maintain_world) {
+        const glm::mat4 world =
+            orlrig::joint_world_matrix(packed, child_index);
+        const glm::mat4 parent_world = parent_index < 0
+            ? glm::mat4{1.0f}
+            : orlrig::joint_world_matrix(packed, parent_index);
+        if (!orlrig::write_joint_local_matrix(
+                updated, glm::inverse(parent_world) * world))
+        {
+            return set_error(
+                error, "Joint world transform cannot be decomposed");
+        }
+    }
+
+    if (!components_.set_joint_parent(child, parent, error)) {
+        return false;
+    }
+    updated.parent = parent_index;
+    *child_value = updated;
+    return true;
+}
+
+bool AuthoringDocument::attach_controller(
+    ComponentId controller,
+    ComponentId target,
+    std::string* error)
+{
+    const auto* controller_meta = components_.find(controller);
+    if (controller_meta == nullptr
+        || controller_meta->kind != orlrig::ComponentKind::Controller)
+    {
+        return set_error(error, "Attachment source is not a controller");
+    }
+    const auto* target_meta = components_.find(target);
+    if (target_meta == nullptr
+        || (target_meta->kind != orlrig::ComponentKind::Joint
+            && target_meta->kind != orlrig::ComponentKind::Locator))
+    {
+        return set_error(error, "Attachment target must be a joint or locator");
+    }
+    if (const auto found = target_controllers_.find(target.value);
+        found != target_controllers_.end() && found->second != controller)
+    {
+        return set_error(error, "Attachment target already has a controller");
+    }
+
+    const glm::mat4 controller_world = controller_world_xform(controller);
+    if (controller_attachments_.contains(controller.value)) {
+        detach_controller(controller);
+    }
+    glm::mat4 target_world{1.0f};
+    if (!target_world_xform(target, target_world)) {
+        return set_error(error, "Attachment target transform is unavailable");
+    }
+
+    ControllerAttachment attachment;
+    attachment.target_kind = target_meta->kind == orlrig::ComponentKind::Joint
+        ? AttachmentTargetKind::Joint : AttachmentTargetKind::Locator;
+    attachment.target = target;
+    attachment.xform = glm::inverse(target_world) * controller_world;
+    controller_attachments_[controller.value] = attachment;
+    target_controllers_[target.value] = controller;
+    if (auto* value = components_.controller(controller)) {
+        value->xform = controller_world;
+        value->input_xform = glm::mat4{1.0f};
+    }
+    return true;
+}
+
+bool AuthoringDocument::detach_controller(ComponentId controller) {
+    const auto found = controller_attachments_.find(controller.value);
+    if (found == controller_attachments_.end()) {
+        return false;
+    }
+    if (auto* value = components_.controller(controller)) {
+        value->xform = controller_world_xform(controller);
+        value->input_xform = glm::mat4{1.0f};
+    }
+    const auto target = found->second.target;
+    if (const auto target_controller = target_controllers_.find(target.value);
+        target_controller != target_controllers_.end()
+        && target_controller->second == controller)
+    {
+        target_controllers_.erase(target_controller);
+    }
+    controller_attachments_.erase(found);
+    return true;
+}
+
+ControllerAttachment* AuthoringDocument::controller_attachment(
+    ComponentId controller)
+{
+    const auto found = controller_attachments_.find(controller.value);
+    return found == controller_attachments_.end()
+        ? nullptr : &found->second;
+}
+
+const ControllerAttachment* AuthoringDocument::controller_attachment(
+    ComponentId controller) const
+{
+    const auto found = controller_attachments_.find(controller.value);
+    return found == controller_attachments_.end() ? nullptr : &found->second;
+}
+
+AuthoringDocument::ComponentId AuthoringDocument::attached_controller(
+    ComponentId target) const
+{
+    const auto found = target_controllers_.find(target.value);
+    return found == target_controllers_.end() ? ComponentId{} : found->second;
+}
+
+bool AuthoringDocument::validate_controller_attachments(
+    std::string* error) const
+{
+    for (const auto& [controller_id, attachment] : controller_attachments_) {
+        const ComponentId controller{controller_id};
+        const auto* controller_meta = components_.find(controller);
+        const auto* target_meta = components_.find(attachment.target);
+        if (controller_meta == nullptr
+            || controller_meta->kind != orlrig::ComponentKind::Controller)
+        {
+            return set_error(
+                error, "Attachment source is not a live controller");
+        }
+        if (target_meta == nullptr
+            || (target_meta->kind != orlrig::ComponentKind::Joint
+                && target_meta->kind != orlrig::ComponentKind::Locator))
+        {
+            return set_error(
+                error, "Attachment target is not a live joint or locator");
+        }
+        const auto expected_kind = target_meta->kind
+            == orlrig::ComponentKind::Joint
+            ? AttachmentTargetKind::Joint : AttachmentTargetKind::Locator;
+        if (attachment.target_kind != expected_kind) {
+            return set_error(
+                error, "Attachment target kind is inconsistent");
+        }
+        const auto reverse = target_controllers_.find(
+            attachment.target.value);
+        if (reverse == target_controllers_.end()
+            || reverse->second != controller)
+        {
+            return set_error(
+                error, "Attachment reverse index is inconsistent");
+        }
+        if (attachment.target == controller) {
+            return set_error(
+                error, "Controller attachment cycle detected");
+        }
+    }
+    for (const auto& [target_id, controller] : target_controllers_) {
+        const auto found = controller_attachments_.find(controller.value);
+        if (found == controller_attachments_.end()
+            || found->second.target.value != target_id)
+        {
+            return set_error(
+                error, "Attachment target index is inconsistent");
+        }
+    }
+    return true;
+}
+
+glm::mat4 AuthoringDocument::controller_world_xform(
+    ComponentId controller) const
+{
+    const auto* value = components_.controller(controller);
+    return value == nullptr
+        ? glm::mat4{1.0f} : value->xform * value->input_xform;
+}
+
+bool AuthoringDocument::set_controller_world_xform(
+    ComponentId controller,
+    const glm::mat4& world,
+    std::string* error)
+{
+    auto* value = components_.controller(controller);
+    if (value == nullptr) {
+        return set_error(error, "Transform target is not a controller");
+    }
+    if (controller_attachment(controller) == nullptr) {
+        value->input_xform = glm::inverse(value->xform) * world;
+        return true;
+    }
+    value->input_xform = glm::inverse(value->xform) * world;
+    auto* attachment = &controller_attachments_.at(controller.value);
+    attachment->input_drives_target = true;
+    return true;
+}
+
+bool AuthoringDocument::set_controller_setup_world_xform(
+    ComponentId controller,
+    const glm::mat4& world,
+    std::string* error)
+{
+    auto* value = components_.controller(controller);
+    if (value == nullptr) {
+        return set_error(error, "Transform target is not a controller");
+    }
+    auto* attachment = controller_attachment(controller);
+    if (attachment == nullptr) {
+        value->xform = world;
+        value->input_xform = glm::mat4{1.0f};
+        return true;
+    }
+    const glm::mat4 target_setup_world =
+        value->xform * glm::inverse(attachment->xform);
+    attachment->xform = glm::inverse(target_setup_world) * world;
+    value->xform = world;
+    value->input_xform = glm::mat4{1.0f};
+    attachment->input_drives_target = false;
+    return true;
+}
+
+bool AuthoringDocument::apply_controller_inputs(std::string* error) {
+    for (const auto& [controller_id, attachment] : controller_attachments_) {
+        if (!attachment.input_drives_target) {
+            continue;
+        }
+        const auto* controller =
+            components_.controller(ComponentId{controller_id});
+        if (controller == nullptr) {
+            return set_error(
+                error, "Controller input source is no longer available");
+        }
+        const glm::mat4 controller_world =
+            controller->xform * controller->input_xform;
+        const glm::mat4 target_world =
+            controller_world * glm::inverse(attachment.xform);
+        if (!set_target_world_xform(
+                attachment.target, target_world, error))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool AuthoringDocument::set_locator_world_xform(
+    ComponentId locator,
+    const glm::mat4& world,
+    bool driven_write,
+    bool pose_edit,
+    std::string* error)
+{
+    return set_locator_world_xform_internal(
+        locator, world, driven_write, pose_edit, error);
+}
+
+bool AuthoringDocument::bind_transform_parent(
+    ComponentId child,
+    ComponentId parent,
+    bool maintain_world,
+    bool inherit_translation,
+    bool inherit_rotation,
+    bool inherit_scale,
+    std::string* error)
+{
+    const auto* child_meta = components_.find(child);
+    if (child_meta == nullptr
+        || child_meta->kind != orlrig::ComponentKind::Locator)
+    {
+        return set_error(
+            error, "Transform-parent child must be a locator");
+    }
+    const auto* parent_meta = components_.find(parent);
+    if (parent_meta == nullptr
+        || (parent_meta->kind != orlrig::ComponentKind::Joint
+            && parent_meta->kind != orlrig::ComponentKind::Locator))
+    {
+        return set_error(
+            error, "Transform-parent parent must be a joint or locator");
+    }
+    const auto* child_value = components_.locator(child);
+    if (child_value == nullptr) {
+        return set_error(
+            error, "Transform-parent child transform is unavailable");
+    }
+    glm::mat4 parent_world{1.0f};
+    if (!target_world_xform(parent, parent_world)) {
+        return set_error(
+            error, "Transform-parent parent transform is unavailable");
+    }
+
+    orlrig::TransformParentRelation relation;
+    relation.child = child;
+    relation.parent = parent;
+    relation.parent_kind = parent_meta->kind == orlrig::ComponentKind::Joint
+        ? orlrig::TransformParentKind::Joint
+        : orlrig::TransformParentKind::Locator;
+    relation.inherit_translation = inherit_translation;
+    relation.inherit_rotation = inherit_rotation;
+    relation.inherit_scale = inherit_scale;
+    const glm::mat4 inherited_parent = orlrig::inherited_parent_matrix(
+        parent_world,
+        relation.inherit_translation,
+        relation.inherit_rotation,
+        relation.inherit_scale);
+    relation.local_offset = maintain_world
+        ? glm::inverse(inherited_parent) * child_value->xform
+        : glm::mat4{1.0f};
+    relation.enabled = true;
+    return components_.set_transform_parent(
+        std::move(relation), error);
+}
+
+bool AuthoringDocument::clear_transform_parent(
+    ComponentId child,
+    bool maintain_world,
+    std::string* error)
+{
+    auto* child_value = components_.locator(child);
+    const auto* relation = components_.transform_parent(child);
+    if (child_value == nullptr || relation == nullptr) {
+        return set_error(
+            error, "Transform-parent locator or relation is unavailable");
+    }
+
+    glm::mat4 world = child_value->xform;
+    if (maintain_world && relation->enabled
+        && relation->parent_kind != orlrig::TransformParentKind::World)
+    {
+        glm::mat4 parent_world{1.0f};
+        if (!target_world_xform(relation->parent, parent_world)) {
+            return set_error(
+                error, "Transform-parent parent transform is unavailable");
+        }
+        const glm::mat4 inherited = orlrig::inherited_parent_matrix(
+            parent_world,
+            relation->inherit_translation,
+            relation->inherit_rotation,
+            relation->inherit_scale);
+        world = inherited * relation->local_offset;
+    }
+    if (!components_.clear_transform_parent(child)) {
+        return set_error(error, "Unable to clear transform parent");
+    }
+    if (maintain_world) {
+        child_value->xform = world;
+    }
+    return true;
+}
+
+const orlrig::TransformParentRelation*
+AuthoringDocument::transform_parent(ComponentId child) const
+{
+    return components_.transform_parent(child);
+}
+
+bool AuthoringDocument::mirror_joints(
+    const std::vector<ComponentId>& selected_joints,
+    MirrorAxis axis,
+    std::vector<ComponentId>* created,
+    std::string* error)
+{
+    if (selected_joints.empty()) {
+        return set_error(error, "Select one or more joints first");
+    }
+    const auto packed = components_.packed_joints();
+    const auto ids = components_.packed_joint_ids();
+    if (packed.empty() || packed.size() != ids.size()) {
+        return set_error(error, "No valid joints are selected");
+    }
+
+    std::vector<bool> copied(packed.size(), false);
+    for (const auto id : selected_joints) {
+        if (components_.joint(id) == nullptr) {
+            return set_error(error, "Selection contains an unavailable joint");
+        }
+        const auto found = std::find(ids.begin(), ids.end(), id);
+        if (found == ids.end()) {
+            return set_error(error, "Selection contains an unavailable joint");
+        }
+        copied[static_cast<std::size_t>(
+            std::distance(ids.begin(), found))] = true;
+    }
+
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (std::size_t index = 0; index < packed.size(); ++index) {
+            if (copied[index]) {
+                continue;
+            }
+            const auto parent = packed[index].parent;
+            if (parent >= 0
+                && static_cast<std::size_t>(parent) < copied.size()
+                && copied[static_cast<std::size_t>(parent)])
+            {
+                copied[index] = true;
+                changed = true;
+            }
+        }
+    }
+
+    std::vector<std::size_t> pending;
+    for (std::size_t index = 0; index < packed.size(); ++index) {
+        if (copied[index]) {
+            pending.push_back(index);
+        }
+    }
+    std::vector<ComponentId> copied_ids(packed.size());
+    std::vector<ComponentId> created_ids;
+
+    const auto rollback = [&] {
+        for (auto it = created_ids.rbegin(); it != created_ids.rend(); ++it) {
+            if (components_.find(*it) != nullptr) {
+                destroy_joint_recursive(*it);
+            }
+        }
+    };
+
+    while (!pending.empty()) {
+        bool progress = false;
+        for (auto it = pending.begin(); it != pending.end();) {
+            const std::size_t index = *it;
+            const auto original_parent = packed[index].parent;
+            if (original_parent >= 0
+                && static_cast<std::size_t>(original_parent) < copied.size()
+                && copied[static_cast<std::size_t>(original_parent)]
+                && !copied_ids[static_cast<std::size_t>(original_parent)])
+            {
+                ++it;
+                continue;
+            }
+
+            ComponentId parent_id;
+            if (original_parent >= 0
+                && static_cast<std::size_t>(original_parent) < packed.size())
+            {
+                parent_id = copied[static_cast<std::size_t>(original_parent)]
+                    ? copied_ids[static_cast<std::size_t>(original_parent)]
+                    : ids[static_cast<std::size_t>(original_parent)];
+            }
+
+            const auto current = components_.packed_joints();
+            const auto parent_index = parent_id
+                ? components_.joint_index(parent_id)
+                : static_cast<std::int64_t>(-1);
+            if (parent_index >= 0
+                && static_cast<std::size_t>(parent_index) >= current.size())
+            {
+                rollback();
+                return set_error(error, "Mirrored joint parent is invalid");
+            }
+
+            const glm::vec3 original_world = glm::vec3{
+                orlrig::joint_world_matrix(packed,
+                    static_cast<std::int64_t>(index))[3]};
+            const glm::vec3 mirrored_world =
+                mirrored_position(original_world, axis);
+            auto joint = packed[index];
+            joint.parent = parent_index;
+            joint.selected = 0;
+            const glm::vec3 local = orlrig::world_to_local(
+                current, parent_index, mirrored_world);
+            joint.translation[0] = local.x;
+            joint.translation[1] = local.y;
+            joint.translation[2] = local.z;
+            joint.translation[3] = 0.0;
+
+            const auto* source = components_.find(ids[index]);
+            const std::string source_name =
+                source == nullptr ? "joint" : source->name;
+            const std::string mirror_base = source_name + "_mirror";
+            std::string mirror_name = mirror_base;
+            for (std::size_t suffix = 2;
+                 components_.contains(mirror_name);
+                 ++suffix)
+            {
+                mirror_name = mirror_base + std::to_string(suffix);
+            }
+            const auto id = components_.create_joint(
+                std::move(mirror_name), std::move(joint));
+            if (!id) {
+                rollback();
+                return set_error(error, "Failed to create mirrored joint");
+            }
+            copied_ids[index] = id;
+            created_ids.push_back(id);
+            it = pending.erase(it);
+            progress = true;
+        }
+        if (!progress) {
+            rollback();
+            return set_error(error,
+                "Joint hierarchy contains an invalid cycle");
+        }
+    }
+
+    if (created != nullptr) {
+        *created = std::move(created_ids);
+    }
+    return true;
+}
+
+bool AuthoringDocument::create_two_bone_ik(
+    ComponentId end_joint,
+    ComponentId* constraint_id,
+    ComponentId* target_controller,
+    ComponentId* pole_controller,
+    std::string* error)
+{
+    if (components_.joint(end_joint) == nullptr) {
+        return set_error(error, "End joint is unavailable");
+    }
+    bool already_bound = false;
+    components_.for_each([&](const orlrig::Component& component) {
+        if (component.kind != orlrig::ComponentKind::Constraint) {
+            return;
+        }
+        const auto* constraint = components_.constraint(component.id);
+        already_bound = already_bound || (constraint != nullptr
+            && constraint->bound && constraint->end == end_joint);
+    });
+    if (already_bound) {
+        return set_error(error, "That end already has a two-bone solver");
+    }
+
+    const auto end_index = components_.joint_index(end_joint);
+    const auto packed = components_.packed_joints();
+    if (end_index < 0
+        || static_cast<std::size_t>(end_index) >= packed.size())
+    {
+        return set_error(error, "End joint is unavailable");
+    }
+    const auto chain = orlrig::make_two_bone_chain(packed, end_index);
+    if (!chain.has_value()) {
+        return set_error(error, "End joint needs a parent and grandparent");
+    }
+    const auto ids = components_.packed_joint_ids();
+    const ComponentId root_id = ids[static_cast<std::size_t>(chain->root)];
+    const ComponentId mid_id = ids[static_cast<std::size_t>(chain->mid)];
+
+    const auto target_locator = create_locator(
+        unique_name("ik_target_locator"), chain->end_world, error);
+    if (!target_locator) {
+        return false;
+    }
+    const auto target = create_controller(
+        unique_name("ik_target"), chain->end_world, "circle", error);
+    if (!target || !attach_controller(target, target_locator, error)) {
+        if (target) {
+            destroy(target);
+        }
+        destroy(target_locator);
+        return set_error(error, "Failed to create IK target controller");
+    }
+
+    const auto pole_position = orlrig::pole_position(
+        chain->root_world, chain->mid_world, chain->end_world);
+    const auto pole_locator = create_locator(
+        unique_name("ik_pole_locator"), pole_position, error);
+    if (!pole_locator) {
+        destroy(target);
+        destroy(target_locator);
+        return false;
+    }
+    const auto pole = create_controller(
+        unique_name("ik_pole"), pole_position, "polygon", error);
+    if (!pole || !attach_controller(pole, pole_locator, error)) {
+        if (pole) {
+            destroy(pole);
+        }
+        destroy(pole_locator);
+        destroy(target);
+        destroy(target_locator);
+        return set_error(error, "Failed to create IK pole controller");
+    }
+
+    orlrig::ConstraintData data;
+    data.type = "ik_two_bone";
+    data.root = root_id;
+    data.mid = mid_id;
+    data.end = end_joint;
+    data.target = target_locator;
+    data.pole = pole_locator;
+    data.bound = true;
+
+    const auto constraint = components_.create_constraint(
+        unique_name("ik_two_bone"), data);
+    if (!constraint) {
+        destroy(pole);
+        destroy(pole_locator);
+        destroy(target);
+        destroy(target_locator);
+        return set_error(error, "Failed to create IK constraint");
+    }
+
+    if (constraint_id != nullptr) {
+        *constraint_id = constraint;
+    }
+    if (target_controller != nullptr) {
+        *target_controller = target;
+    }
+    if (pole_controller != nullptr) {
+        *pole_controller = pole;
+    }
+    return true;
+}
+
+bool AuthoringDocument::convert_coordinate_frame(
+    const Frame& from,
+    const Frame& to,
+    std::string* error)
+{
+    if (!scene_.convert_coordinate_frame(from, to, error)) {
+        return false;
+    }
+    if (!components_.convert_coordinate_frame(from, to, error)) {
+        std::string rollback_error;
+        scene_.convert_coordinate_frame(to, from, &rollback_error);
+        return false;
+    }
+    for (auto& [_, attachment] : controller_attachments_) {
+        attachment.xform = frame_convert_matrix(from, to, attachment.xform);
+    }
+    coordinate_frame_ = to;
+    return true;
+}
+
+void AuthoringDocument::set_graph(orlgraph::GraphModule module) {
+    deformer_graph_ = std::move(module);
+    solver_graph_ = {};
+    staged_graphs_ = false;
+    input_mappings_.clear();
+    ++graph_revision_;
+}
+
+void AuthoringDocument::set_stage_graphs(
+    orlgraph::GraphModule solver,
+    orlgraph::GraphModule deformer)
+{
+    solver_graph_ = std::move(solver);
+    deformer_graph_ = std::move(deformer);
+    staged_graphs_ = true;
+    input_mappings_.clear();
+    ++graph_revision_;
+}
+
+void AuthoringDocument::ensure_stage_graphs() {
+    if (staged_graphs_) {
+        return;
+    }
+    solver_graph_ = {};
+    solver_graph_.module_id = deformer_graph_.module_id.empty()
+        ? "orlrig.solver" : deformer_graph_.module_id + ".solver";
+    solver_graph_.language_version = deformer_graph_.language_version;
+    solver_graph_.logical_abi_version = deformer_graph_.logical_abi_version;
+    staged_graphs_ = true;
+    ++graph_revision_;
+}
+
+void AuthoringDocument::reset_project_graphs() {
+    orlgraph::GraphModule solver;
+    solver.module_id = "orl.project.solver";
+    orlgraph::GraphModule deformer;
+    deformer.module_id = "orl.project.deformer";
+    set_stage_graphs(std::move(solver), std::move(deformer));
+}
+
+orlgraph::GraphModule& AuthoringDocument::stage_graph(
+    orlgraph::GraphStage stage)
+{
+    if (stage == orlgraph::GraphStage::Solver) {
+        ensure_stage_graphs();
+        return solver_graph_;
+    }
+    return deformer_graph_;
+}
+
+const orlgraph::GraphModule& AuthoringDocument::stage_graph(
+    orlgraph::GraphStage stage) const
+{
+    return stage == orlgraph::GraphStage::Solver
+        ? solver_graph_ : deformer_graph_;
+}
+
+bool AuthoringDocument::map_input(
+    const orlgraph::StableId& graph_input,
+    const orlgraph::StableId& scene_input,
+    std::string* error)
+{
+    const auto contains_input = [&graph_input](
+        const orlgraph::GraphModule& graph) {
+        return graph.input(graph_input) != nullptr;
+    };
+    if (!contains_input(deformer_graph_)
+        && (!staged_graphs_ || !contains_input(solver_graph_)))
+    {
+        return set_error(
+            error, "Unknown graph input: " + graph_input.value);
+    }
+    input_mappings_[graph_input] = scene_input;
+    return true;
+}
+
+bool AuthoringDocument::map_input_by_binding(
+    std::string_view graph_binding,
+    std::string scene_binding,
+    std::string* error)
+{
+    const auto find_binding = [&](const orlgraph::GraphModule& graph)
+        -> std::optional<orlgraph::StableId> {
+        for (const auto& [id, input] : graph.inputs()) {
+            if (id.value == graph_binding || input.binding == graph_binding) {
+                return id;
+            }
+        }
+        return std::nullopt;
+    };
+    auto id = find_binding(deformer_graph_);
+    if (!id.has_value() && staged_graphs_) {
+        id = find_binding(solver_graph_);
+    }
+    if (!id.has_value()) {
+        return set_error(
+            error, "No graph input has binding '"
+                + std::string{graph_binding} + "'");
+    }
+    return map_input(
+        *id, orlgraph::StableId{std::move(scene_binding)}, error);
+}
+
+void AuthoringDocument::set_role(std::string role_name, ComponentId id) {
+    if (role_name.empty()) {
+        return;
+    }
+    if (id && components_.find(id) == nullptr) {
+        return;
+    }
+    if (!id) {
+        roles_.erase(role_name);
+        return;
+    }
+    roles_[std::move(role_name)] = id;
+}
+
+AuthoringDocument::ComponentId AuthoringDocument::role(
+    std::string_view role_name) const
+{
+    const auto found = roles_.find(std::string{role_name});
+    return found == roles_.end() ? ComponentId{} : found->second;
+}
+
+bool AuthoringDocument::select_components(
+    const std::vector<ComponentId>& ids,
+    bool add,
+    std::string* error)
+{
+    for (const auto id : ids) {
+        if (components_.find(id) == nullptr) {
+            return set_error(
+                error, "Selection contains an unknown component");
+        }
+    }
+
+    const auto previous = selected_components_;
+    if (!add) {
+        selected_components_.clear();
+    }
+    for (const auto id : ids) {
+        if (!contains_id(selected_components_, id)) {
+            selected_components_.push_back(id);
+        }
+    }
+    if (selected_components_ != previous) {
+        ++selection_revision_;
+    }
+    return true;
+}
+
+void AuthoringDocument::clear_selection() {
+    if (selected_components_.empty()) {
+        return;
+    }
+    selected_components_.clear();
+    ++selection_revision_;
+}
+
+bool AuthoringDocument::is_component_selected(ComponentId id) const {
+    return contains_id(selected_components_, id);
+}
+
+const std::string* AuthoringDocument::controller_shape(ComponentId id) const {
+    const auto found = controller_shapes_.find(id.value);
+    return found == controller_shapes_.end() ? nullptr : &found->second;
+}
+
+bool AuthoringDocument::set_controller_shape(
+    ComponentId id,
+    std::string shape,
+    std::string* error)
+{
+    if (components_.controller(id) == nullptr) {
+        return set_error(error, "Component is not a controller");
+    }
+    shape = normalized_shape(shape);
+    if (!valid_controller_shape(shape)) {
+        return set_error(error, "Unknown controller shape '" + shape + "'");
+    }
+    controller_shapes_[id.value] = std::move(shape);
+    return true;
+}
+
+bool AuthoringDocument::adopt_coordinate_frame(
+    const Frame& frame,
+    std::string* error)
+{
+    if (!frame.valid()) {
+        return set_error(error, "Coordinate frame is invalid");
+    }
+    coordinate_frame_ = frame;
+    return true;
+}
+
+bool AuthoringDocument::set_coordinate_frame(
+    const Frame& frame,
+    std::string* error)
+{
+    if (!frame.valid()) {
+        return set_error(error, "Coordinate frame is invalid");
+    }
+    if (coordinate_frame_.same_basis(frame)) {
+        return true;
+    }
+    return convert_coordinate_frame(coordinate_frame_, frame, error);
+}
+
+bool AuthoringDocument::set_error(
+    std::string* error,
+    std::string message) const
+{
+    if (error != nullptr) {
+        *error = std::move(message);
+    }
+    return false;
+}
+
+bool AuthoringDocument::target_world_xform(
+    ComponentId target,
+    glm::mat4& world) const
+{
+    const auto* meta = components_.find(target);
+    if (meta == nullptr) {
+        return false;
+    }
+    if (meta->kind == orlrig::ComponentKind::Locator) {
+        const auto* locator = components_.locator(target);
+        if (locator == nullptr) {
+            return false;
+        }
+        world = locator->xform;
+        return true;
+    }
+    if (meta->kind != orlrig::ComponentKind::Joint) {
+        return false;
+    }
+    const auto index = components_.joint_index(target);
+    const auto packed = components_.packed_joints();
+    if (index < 0 || static_cast<std::size_t>(index) >= packed.size()) {
+        return false;
+    }
+    world = orlrig::joint_world_matrix(packed, index);
+    return true;
+}
+
+bool AuthoringDocument::set_target_world_xform(
+    ComponentId target,
+    const glm::mat4& world,
+    std::string* error)
+{
+    const auto* meta = components_.find(target);
+    if (meta == nullptr) {
+        return set_error(error, "Transform target no longer exists");
+    }
+    if (meta->kind == orlrig::ComponentKind::Locator) {
+        return set_locator_world_xform_internal(
+            target, world, true, false, error);
+    }
+    if (meta->kind != orlrig::ComponentKind::Joint) {
+        return set_error(error, "Transform target is not a joint or locator");
+    }
+    auto* joint = components_.joint(target);
+    const auto index = components_.joint_index(target);
+    const auto packed = components_.packed_joints();
+    if (joint == nullptr || index < 0
+        || static_cast<std::size_t>(index) >= packed.size())
+    {
+        return set_error(error, "Joint transform is unavailable");
+    }
+    if (!orlrig::write_joint_world_matrix(packed, index, world, *joint)) {
+        return set_error(error, "Joint world transform cannot be decomposed");
+    }
+    return true;
+}
+
+bool AuthoringDocument::set_locator_world_xform_internal(
+    ComponentId locator,
+    const glm::mat4& world,
+    bool driven_write,
+    bool pose_edit,
+    std::string* error)
+{
+    auto* value = components_.locator(locator);
+    if (value == nullptr) {
+        return set_error(error, "Locator transform is unavailable");
+    }
+    const auto* existing = components_.transform_parent(locator);
+    const bool parented = existing != nullptr
+        && existing->enabled
+        && existing->parent_kind != orlrig::TransformParentKind::World;
+    if (!driven_write
+        && attached_controller(locator))
+    {
+        return set_error(
+            error, "Controller-owned locator cannot be edited directly");
+    }
+    if (parented && !driven_write && !pose_edit) {
+        return set_error(
+            error, "Parented locator cannot be edited in the current mode");
+    }
+    if (parented) {
+        glm::mat4 parent_world{1.0f};
+        if (!target_world_xform(existing->parent, parent_world)) {
+            return set_error(
+                error, "Transform-parent parent transform is unavailable");
+        }
+        const glm::mat4 inherited = orlrig::inherited_parent_matrix(
+            parent_world,
+            existing->inherit_translation,
+            existing->inherit_rotation,
+            existing->inherit_scale);
+        if (!components_.set_transform_local_offset(
+                locator, glm::inverse(inherited) * world))
+        {
+            return set_error(
+                error, "Unable to update locator transform-parent offset");
+        }
+    }
+    value->xform = world;
+    return true;
+}
+
+std::string AuthoringDocument::unique_name(std::string_view prefix) const {
+    for (std::size_t index = 1;; ++index) {
+        const std::string candidate =
+            std::string{prefix} + std::to_string(index);
+        if (!components_.contains(candidate)) {
+            return candidate;
+        }
+    }
+}
+
+bool AuthoringDocument::valid_controller_shape(
+    std::string_view shape) const
+{
+    return shape == "circle" || shape == "square"
+        || shape == "triangle" || shape == "diamond"
+        || shape == "star" || shape == "cross"
+        || shape == "arrow" || shape == "polygon";
+}
+
+std::string AuthoringDocument::normalized_shape(std::string_view shape) {
+    std::string result{shape};
+    for (char& value : result) {
+        value = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(value)));
+    }
+    if (result == "curve") {
+        result = "circle";
+    }
+    return result;
+}
+
+} // namespace ORL::viewer_core

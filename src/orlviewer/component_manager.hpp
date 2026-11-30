@@ -2,15 +2,18 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include <glm/mat4x4.hpp>
 
 #include "ORL/frame.h"
+#include "core/authoring_document.hpp"
 #include "../orlexec/orlrig/component_store.hpp"
 #include "comps/controller.hpp"
 #include "comps/joint.hpp"
@@ -72,35 +75,31 @@ struct CurveLink {
     bool empty() const { return std::holds_alternative<std::monostate>(handle); }
 };
 
-struct Component {
-    ComponentId id;
-    std::string name;
-    ComponentKind kind = ComponentKind::Joint;
-    DisplayLink display;
-};
+// Core component metadata is owned by AuthoringDocument/ComponentStore.
+// Renderer state is kept separately in ComponentManager::display_links.
+using Component = orlrig::Component;
 
-enum class AttachmentTargetKind {
-    None,
-    Joint,
-    Locator,
-};
+using AttachmentTargetKind = viewer_core::AttachmentTargetKind;
 
 // Viewer-only controller relationship. The xform is the target-local setup
 // offset; controller animation input is stored on Controller::input_xform.
 // Controllers are resolved to world transforms for interaction, display, and
 // scene-input packing.
-struct ControllerAttachment {
-    AttachmentTargetKind target_kind = AttachmentTargetKind::None;
-    ComponentId target;
-    glm::mat4 xform{1.0f};
-    bool input_drives_target = false;
-};
+using ControllerAttachment = viewer_core::ControllerAttachment;
 
-// Viewer adapter around the standalone rigging store. Runtime rigging data
-// lives in orlrig::ComponentStore; display links, curve handles, controller
-// shapes, and authoring-only controller attachments stay here.
+// Viewer adapter around the standalone authoring document. Logical rigging
+// data, controller relationships, and semantic shapes live in the document;
+// display links and curve handles stay in this GUI-only adapter.
 class ComponentManager {
 public:
+    ComponentManager();
+    explicit ComponentManager(viewer_core::AuthoringDocument& document);
+
+    viewer_core::AuthoringDocument& document() { return *document_; }
+    const viewer_core::AuthoringDocument& document() const {
+        return *document_;
+    }
+
     ComponentId create_joint(std::string name, orlviewer::Joint joint = orlviewer::make_identity_joint());
     ComponentId create_controller(std::string name,
         orlrig::Controller controller = orlrig::Controller{},
@@ -143,7 +142,7 @@ public:
     DeformerData* deformer(ComponentId id);
     const DeformerData* deformer(ComponentId id) const;
 
-    std::size_t size() const { return store.size(); }
+    std::size_t size() const { return document_->components().size(); }
     std::size_t size(ComponentKind kind) const;
     bool contains(std::string_view name) const;
 
@@ -194,32 +193,23 @@ public:
         const Frame& from, const Frame& to,
         std::string* error = nullptr);
 
-    orlrig::ComponentStore& rigging() { return store; }
-    const orlrig::ComponentStore& rigging() const { return store; }
+    orlrig::ComponentStore& rigging() { return document_->components(); }
+    const orlrig::ComponentStore& rigging() const {
+        return document_->components();
+    }
 
     template <typename Fn>
     void for_each(Fn&& fn) const {
-        for (const auto& [_, meta] : metadata) {
-            fn(meta);
-        }
+        document_->components().for_each(std::forward<Fn>(fn));
     }
 
 private:
-    bool target_world_xform(ComponentId target, glm::mat4& world) const;
-    bool set_locator_world_xform_internal(
-        ComponentId locator, const glm::mat4& world,
-        bool driven_write, bool pose_edit);
-    bool set_target_world_xform(ComponentId target,
-        const glm::mat4& world, std::string* error);
     bool set_error(std::string* error, std::string message) const;
 
-    orlrig::ComponentStore store;
-    std::unordered_map<std::uint64_t, Component> metadata;
-    std::unordered_map<std::uint64_t, orlviewer::ControllerShape> controller_shapes;
+    std::unique_ptr<viewer_core::AuthoringDocument> owned_document_;
+    viewer_core::AuthoringDocument* document_ = nullptr;
+    std::unordered_map<std::uint64_t, DisplayLink> display_links_;
     std::unordered_map<std::uint64_t, CurveLink> curves;
-    std::unordered_map<std::uint64_t, ControllerAttachment>
-        controller_attachments;
-    std::unordered_map<std::uint64_t, ComponentId> target_controllers;
 };
 
 } // namespace ORL

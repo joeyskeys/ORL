@@ -14,9 +14,19 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} ${CMAKE_CURRENT_SOURCE_DIR}/src/cmake)
 
-set(BUILD_TESTS ON)
+option(BUILD_TESTS "Build ORL tests" ON)
 option(ORL_BUILD_VIEWER "Build the ORL viewer" ON)
+option(ORL_BUILD_HEADLESS
+    "Build renderer-independent viewer core and batch session" OFF)
+option(ORL_BUILD_PYTHON_BINDINGS
+    "Build orlviewer Python bindings (nanobind)" OFF)
 option(advanced_gui "Use Qt6 instead of GLFW for the viewer GUI when Qt6 is available" OFF)
+
+# Python is a client of the headless session, never of the GUI executable.
+if(ORL_BUILD_PYTHON_BINDINGS)
+    set(ORL_BUILD_HEADLESS ON CACHE BOOL
+        "Build renderer-independent viewer core and batch session" FORCE)
+endif()
 
 set(ORL_RHI_BACKEND "AUTO" CACHE STRING
     "Compile-time ORL graphics adapter selection")
@@ -90,6 +100,12 @@ find_package(Eigen3 CONFIG REQUIRED)
 add_subdirectory(src/orlgraph)
 add_subdirectory(src/orlcomp)
 add_subdirectory(src/orlexec)
+if(ORL_BUILD_VIEWER OR ORL_BUILD_HEADLESS)
+    add_subdirectory(src/orlviewer/core)
+endif()
+if(ORL_BUILD_HEADLESS)
+    add_subdirectory(src/orlviewer/headless)
+endif()
 
 #find_package(cglm CONFIG QUIET)
 
@@ -111,6 +127,26 @@ endif()
 
 if(ORL_BUILD_RHI_ADAPTERS
     AND ORL_RHI_BACKEND_RESOLVED STREQUAL "VKKK")
+    # vkkk includes glm headers without linking the imported target. Keep this
+    # compatibility include path local to the GUI/RHI subtree. In particular,
+    # do not put the GUI dependency prefix in orlcomp: that directory may
+    # contain an older TBB installation which must not shadow the configured
+    # TBB target used by the compiler/runtime libraries.
+    if(TARGET glm::glm-header-only)
+        get_target_property(_orl_glm_includes glm::glm-header-only
+            INTERFACE_INCLUDE_DIRECTORIES)
+    elseif(TARGET glm::glm)
+        get_target_property(_orl_glm_includes glm::glm
+            INTERFACE_INCLUDE_DIRECTORIES)
+    elseif(TARGET GLM::GLM)
+        get_target_property(_orl_glm_includes GLM::GLM
+            INTERFACE_INCLUDE_DIRECTORIES)
+    endif()
+    if(_orl_glm_includes
+        AND NOT _orl_glm_includes STREQUAL "_orl_glm_includes-NOTFOUND")
+        include_directories(${_orl_glm_includes})
+    endif()
+    unset(_orl_glm_includes)
     set(VKKK_BUILD_PYTHON_BINDINGS OFF CACHE BOOL "Build vkkk Python bindings" FORCE)
     if(NOT DEFINED VKKK_VCPKG_INSTALLED_DIR)
         set(VKKK_VCPKG_INSTALLED_DIR
@@ -159,6 +195,10 @@ elseif(ORL_BUILD_VIEWER AND ORL_RHI_BACKEND_RESOLVED STREQUAL "MT")
         "The legacy orl_viewer is still vkkk/Vulkan-coupled and is not "
         "compiled for the MT configuration yet. Build the RHI contract and "
         "adapter targets while the viewer feature migration proceeds.")
+endif()
+
+if(ORL_BUILD_PYTHON_BINDINGS)
+    add_subdirectory(src/orlviewer/python)
 endif()
 
 #add_subdirectory(orltest)

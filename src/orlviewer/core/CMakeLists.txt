@@ -1,0 +1,29 @@
+# Renderer-independent viewer/project state.
+#
+# This target must remain free of Qt, Vulkan, GLFW, ImGui, vkkk, and window
+# backend headers so it can be reused by both the GUI executable and batch
+# clients.
+add_library(orlviewer_core STATIC
+    authoring_document.cpp
+    authoring_document.hpp
+    project_serialization.cpp
+    project_serialization.hpp
+    scene_model.cpp
+    scene_model.hpp
+)
+
+target_include_directories(orlviewer_core
+    PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_SOURCE_DIR}/src/include"
+)
+
+target_compile_features(orlviewer_core PUBLIC cxx_std_20)
+find_package(RapidJSON CONFIG REQUIRED)
+target_link_libraries(orlviewer_core
+    PUBLIC
+        orlrig
+        orlgraph
+        orlgraph_io
+        RapidJSON
+)
