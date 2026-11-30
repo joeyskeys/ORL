@@ -44,6 +44,12 @@ public:
         ready = ready && prepare(adapter);
     }
 
+    bool prepare_coordinate_frame_switch(ViewerAdapter& adapter) {
+        pick.reset();
+        ready = register_shapes(adapter) && prepare(adapter);
+        return ready;
+    }
+
     void on_update(ViewerAdapter& adapter, const Rhi::FrameState& frame) {
         if (ready) {
             pick.update(adapter, frame);

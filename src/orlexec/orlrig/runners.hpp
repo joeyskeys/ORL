@@ -69,6 +69,10 @@ public:
         WeightData& weights,
         ORL::exec::DeviceBufferView input_positions,
         ORL::exec::OrlBuffer& joints);
+    // Complete an asynchronous CUDA launch without forcing a host readback.
+    // The caller uses this before discarding the runner or its borrowed
+    // device output view during runtime reconfiguration.
+    RunnerStatus synchronize();
     RunnerStatus readback();
 
     ORL::exec::Backend backend() const { return compute_backend; }

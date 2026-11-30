@@ -225,6 +225,10 @@ Status VkkkAdapter::prepare_scene_meshes(const SceneMeshSetup& setup) {
     }
     auto& context = *impl_->context;
     auto& state = impl_->scene_meshes;
+    const bool replace_pipelines = state.prepared;
+    if (replace_pipelines) {
+        context.wait_idle();
+    }
     const auto front_face = setup.right_handed
         ? vk::FrontFace::eClockwise : vk::FrontFace::eCounterClockwise;
 
@@ -235,7 +239,8 @@ Status VkkkAdapter::prepare_scene_meshes(const SceneMeshSetup& setup) {
     phong.cull_mode = vk::CullModeFlagBits::eBack;
     phong.front_face = front_face;
     phong.components = {vkkk::VERTEX, vkkk::NORMAL};
-    state.phong_ready = vkkk_detail::create_pipeline(context, phong)
+    state.phong_ready = vkkk_detail::create_pipeline(
+            context, phong, replace_pipelines)
         && context.resize_pipeline_ssbo(kPhongPipeline, vkkk::buf::PhongInstanceAttrs, 1)
         && context.alloc_pipeline_ssbo(kPhongPipeline, vkkk::buf::PhongInstanceAttrs);
 
@@ -245,7 +250,8 @@ Status VkkkAdapter::prepare_scene_meshes(const SceneMeshSetup& setup) {
     wire.fragment = {vkkk::phong_frag, "orl_scene_wire_frag"};
     wire.polygon_mode = vk::PolygonMode::eLine;
     wire.depth_write = false;
-    state.wire_ready = vkkk_detail::create_pipeline(context, wire)
+    state.wire_ready = vkkk_detail::create_pipeline(
+            context, wire, replace_pipelines)
         && context.resize_pipeline_ssbo(kWirePipeline, vkkk::buf::PhongInstanceAttrs, 1)
         && context.alloc_pipeline_ssbo(kWirePipeline, vkkk::buf::PhongInstanceAttrs);
 
@@ -257,7 +263,8 @@ Status VkkkAdapter::prepare_scene_meshes(const SceneMeshSetup& setup) {
     xray.depth_write = false;
     xray.alpha_blend = true;
     xray.components = {vkkk::VERTEX, vkkk::NORMAL};
-    state.xray_ready = vkkk_detail::create_pipeline(context, xray)
+    state.xray_ready = vkkk_detail::create_pipeline(
+            context, xray, replace_pipelines)
         && context.resize_pipeline_ssbo(kXRayPipeline, kXRayInstanceBlock, 1)
         && context.alloc_pipeline_ssbo(kXRayPipeline, kXRayInstanceBlock);
 
@@ -900,17 +907,19 @@ Status VkkkAdapter::prepare_world_grid(const WorldGridSetup& setup) {
     if (auto status = impl_->require_context("prepare_world_grid"); !status) {
         return status;
     }
-    if (impl_->world_grid == nullptr) {
-        try {
-            auto grid = std::make_unique<vkkk::vp::GridFeature>(
-                impl_->camera_mirror, setup.cell_count, setup.cell_size);
-            grid->on_attach(*impl_->context, vk::Extent2D{
-                impl_->config.initial_extent.width, impl_->config.initial_extent.height});
-            impl_->world_grid = std::move(grid);
-        }
-        catch (const std::exception& error) {
-            return exception_status(StatusCode::resource_failure, error);
-        }
+    // Recreate the feature when the active coordinate frame changes. The
+    // underlying vkkk feature captures its setup at construction time, so
+    // keeping the old instance would leave stale frame/grid resources alive
+    // across a runtime frame switch.
+    try {
+        auto grid = std::make_unique<vkkk::vp::GridFeature>(
+            impl_->camera_mirror, setup.cell_count, setup.cell_size);
+        grid->on_attach(*impl_->context, vk::Extent2D{
+            impl_->config.initial_extent.width, impl_->config.initial_extent.height});
+        impl_->world_grid = std::move(grid);
+    }
+    catch (const std::exception& error) {
+        return exception_status(StatusCode::resource_failure, error);
     }
     return Status::success();
 }
@@ -935,22 +944,27 @@ Status VkkkAdapter::prepare_frame_axis(const FrameAxisSetup& setup) {
     if (auto status = impl_->require_context("prepare_frame_axis"); !status) {
         return status;
     }
-    if (impl_->frame_axis == nullptr) {
-        vkkk::vp::CoordinateSystem frame;
-        for (std::size_t axis = 0; axis < frame.axes.size(); ++axis) {
-            frame.axes[axis] = {setup.axes[axis][0], setup.axes[axis][1], setup.axes[axis][2]};
-            frame.labels[axis] = setup.labels[axis];
-        }
-        try {
-            auto gizmo = std::make_unique<vkkk::vp::FrameAxisFeature>(
-                impl_->camera_mirror, std::filesystem::path{setup.font_path}, frame);
-            gizmo->on_attach(*impl_->context, vk::Extent2D{
-                impl_->config.initial_extent.width, impl_->config.initial_extent.height});
-            impl_->frame_axis = std::move(gizmo);
-        }
-        catch (const std::exception& error) {
-            return exception_status(StatusCode::resource_failure, error);
-        }
+    vkkk::vp::CoordinateSystem frame;
+    for (std::size_t axis = 0; axis < frame.axes.size(); ++axis) {
+        frame.axes[axis] = {setup.axes[axis][0], setup.axes[axis][1], setup.axes[axis][2]};
+        frame.labels[axis] = setup.labels[axis];
+    }
+    if (impl_->frame_axis != nullptr) {
+        // The label billboards are registered under stable Context names.
+        // Update only the coordinate data so a frame switch does not try to
+        // register those existing resources a second time.
+        impl_->frame_axis->set_coordinate_system(std::move(frame));
+        return Status::success();
+    }
+    try {
+        auto gizmo = std::make_unique<vkkk::vp::FrameAxisFeature>(
+            impl_->camera_mirror, std::filesystem::path{setup.font_path}, frame);
+        gizmo->on_attach(*impl_->context, vk::Extent2D{
+            impl_->config.initial_extent.width, impl_->config.initial_extent.height});
+        impl_->frame_axis = std::move(gizmo);
+    }
+    catch (const std::exception& error) {
+        return exception_status(StatusCode::resource_failure, error);
     }
     return Status::success();
 }

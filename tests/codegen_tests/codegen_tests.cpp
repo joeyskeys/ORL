@@ -503,19 +503,11 @@ TEST_CASE("llvm codegen lowers advanced IK solvers", "[orl][codegen][stdlib][sol
     const std::string src =
         "use rig/handles;\n"
         "use locator;\n"
-        "use solver/hd_id;\n"
-        "use solver/spline_ik;\n"
         "use solver/full_body_ik;\n"
         "use solver/limb_ik;\n"
         "use solver/single_chain_ik;\n"
         "use solver/foot_ik;\n"
         "use solver/spine_ik;\n"
-        "int solve_hd(Joint history[], joint_handle root, joint_handle end, locator_handle target, int iterations) {\n"
-        "    return solver_hd_id(history, root, end, target, iterations);\n"
-        "}\n"
-        "int solve_spline(joint_handle root, joint_handle end, point spline[], int point_count) {\n"
-        "    return solver_spline_ik(root, end, spline, point_count);\n"
-        "}\n"
         "int solve_body(joint_handle effectors[], locator_handle targets[], int effector_count, int iterations) {\n"
         "    return solver_full_body_ik(effectors, targets, effector_count, iterations);\n"
         "}\n"
@@ -568,8 +560,6 @@ TEST_CASE("llvm codegen lowers advanced IK solvers", "[orl][codegen][stdlib][sol
     REQUIRE(codegen.Errors().empty());
 
     const std::string ir = codegen.DumpIR();
-    REQUIRE(ir.find("define i64 @solver_hd_id") != std::string::npos);
-    REQUIRE(ir.find("define i64 @solver_spline_ik") != std::string::npos);
     REQUIRE(ir.find("define i64 @solver_full_body_ik") != std::string::npos);
     REQUIRE(ir.find("define i64 @solver_limb_ik") != std::string::npos);
     REQUIRE(ir.find("define i64 @solver_single_chain_ik")

@@ -7,22 +7,286 @@
 #include <variant>
 #include <vector>
 
+#include "asset_mgr/drawable_mgr.h"
+#include "mesh_frame_conversion.hpp"
+#include "ORL/frame_glm.h"
+
 namespace ORL
 {
 
 SceneGraphContext::SceneGraphContext(vkkk::Scene& scene,
-    ComponentManager& components)
+    ComponentManager& components, Frame active_frame)
     : scene_(scene)
     , components_(components)
     , scene_inputs_(scene, components)
+    , active_frame_(active_frame.valid() ? active_frame : frame_gl)
     , hierarchy_data_(
         orlrig::kHierarchyDataOrlType,
         orlrig::kHierarchyDataStride)
 {
+    scene_inputs_.set_coordinate_frame_revision(
+        coordinate_frame_revision_);
     stage_channels_.seed_builtins();
     observed_topology_signature_ = hierarchy_signature();
     observed_scene_input_revision_ = scene_inputs_.revision();
     update_change_set();
+}
+
+bool SceneGraphContext::convert_scene_meshes(
+    const Frame& from, const Frame& to, std::string* error)
+{
+    std::vector<std::string> mesh_names;
+    if (scene_.drawable_mgr != nullptr) {
+        mesh_names = scene_.drawable_mgr->mesh_names();
+        // Validate the complete scene inventory before changing any mesh.
+        // This prevents a later missing resource from leaving a partially
+        // converted scene.
+        for (const auto& name : mesh_names) {
+            auto* mesh = scene_.drawable_mgr->find_mesh(name);
+            if (mesh == nullptr) {
+                return set_error(error,
+                    "Mesh disappeared during coordinate-frame conversion: "
+                    + name);
+            }
+            if (mesh->vbuf != nullptr && mesh->vcnt != 0
+                && std::find(
+                    mesh->comps.begin(), mesh->comps.end(),
+                    vkkk::VERTEX) == mesh->comps.end())
+            {
+                return set_error(error,
+                    "Mesh has no vertex component during coordinate-frame "
+                    "conversion: " + name);
+            }
+        }
+    }
+
+    std::vector<std::string> object_names;
+    scene_.for_each_object(
+        [&object_names](const std::string& name, const vkkk::SceneObject&) {
+            object_names.push_back(name);
+        });
+    for (const auto& name : object_names) {
+        if (scene_.find_object(name) == nullptr) {
+            return set_error(error,
+                "Scene object disappeared during coordinate-frame conversion: "
+                + name);
+        }
+    }
+
+    std::vector<std::string> converted_mesh_names;
+    std::vector<std::string> converted_object_names;
+    const auto rollback_partial_conversion =
+        [&](std::string reason) {
+            std::string rollback_error;
+            for (auto it = converted_object_names.rbegin();
+                it != converted_object_names.rend(); ++it)
+            {
+                auto* object = scene_.find_object(*it);
+                if (object != nullptr) {
+                    object->model = frame_convert_matrix(
+                        to, from, object->model);
+                }
+            }
+            for (auto it = converted_mesh_names.rbegin();
+                it != converted_mesh_names.rend(); ++it)
+            {
+                auto* mesh = scene_.drawable_mgr == nullptr
+                    ? nullptr
+                    : scene_.drawable_mgr->find_mesh(*it);
+                if (mesh != nullptr
+                    && !convert_mesh_to_frame(
+                        *mesh, to, from, &rollback_error))
+                {
+                    reason += "; partial mesh rollback failed: "
+                        + rollback_error;
+                    rollback_error.clear();
+                }
+            }
+            return set_error(error, std::move(reason));
+        };
+
+    for (const auto& name : mesh_names) {
+        auto* mesh = scene_.drawable_mgr->find_mesh(name);
+        if (mesh == nullptr) {
+            return rollback_partial_conversion(
+                "Mesh disappeared during coordinate-frame conversion: "
+                + name);
+        }
+        if (!convert_mesh_to_frame(*mesh, from, to, error)) {
+            return rollback_partial_conversion(
+                error == nullptr || error->empty()
+                    ? "Unable to convert mesh: " + name
+                    : *error);
+        }
+        converted_mesh_names.push_back(name);
+    }
+
+    for (const auto& name : object_names) {
+        auto* object = scene_.find_object(name);
+        if (object == nullptr) {
+            return rollback_partial_conversion(
+                "Scene object disappeared during coordinate-frame conversion: "
+                + name);
+        }
+        object->model = frame_convert_matrix(from, to, object->model);
+        converted_object_names.push_back(name);
+    }
+    return true;
+}
+
+bool SceneGraphContext::switch_coordinate_frame(
+    const Frame& target, std::string* error)
+{
+    if (!target.valid()) {
+        return set_error(error,
+            "Cannot switch to an invalid coordinate frame");
+    }
+    if (active_frame_.same_basis(target)) {
+        return true;
+    }
+
+    const Frame previous = active_frame_;
+    const auto previous_coordinate_revision = coordinate_frame_revision_;
+    bool scene_state_converted = false;
+    bool components_converted = false;
+    bool refresh_started = false;
+
+    const auto rollback = [&](std::string reason) {
+        std::string rollback_error;
+        if (components_converted) {
+            if (!components_.convert_coordinate_frame(
+                    target, previous, &rollback_error))
+            {
+                reason += "; component rollback failed: " + rollback_error;
+                rollback_error.clear();
+            }
+        }
+        if (scene_state_converted) {
+            if (!convert_scene_meshes(
+                    target, previous, &rollback_error))
+            {
+                reason += "; scene rollback failed: " + rollback_error;
+                rollback_error.clear();
+            }
+        }
+
+        active_frame_ = previous;
+        coordinate_frame_revision_ = previous_coordinate_revision;
+        scene_inputs_.set_coordinate_frame_revision(
+            coordinate_frame_revision_);
+        stage_channels_.set_coordinate_frame_revision(
+            coordinate_frame_revision_);
+        stage_transaction_plan_.reset();
+        stage_transaction_graph_revision_ = 0;
+        scene_inputs_.refresh();
+
+        // Runtime owners were quiesced before conversion. Force them to
+        // rebuild even though the public frame value has been restored.
+        ++graph_revision_;
+        ++graph_edit_revision_;
+        ++evaluation_revision_;
+        mark_plan_invalidated();
+        pending_changes_.full_evaluation = true;
+        pending_changes_.generation = ++change_generation_;
+        pending_changes_.topology_revision = topology_revision_;
+        observed_topology_signature_ = hierarchy_signature();
+        observed_scene_input_revision_ = scene_inputs_.revision();
+        update_change_set();
+
+        if (refresh_started && frame_switch_refresh_) {
+            std::string refresh_error;
+            if (!frame_switch_refresh_(
+                    target, previous, &refresh_error)
+                && !refresh_error.empty())
+            {
+                reason += "; viewer rollback failed: " + refresh_error;
+            }
+        }
+        return set_error(error, std::move(reason));
+    };
+
+    // Device views are borrowed by SceneInputCatalog and may be authoritative
+    // while a graph is evaluating. Materialize them before any host value is
+    // converted, otherwise an old-frame CUDA snapshot could overwrite the
+    // converted scene on the next update.
+    if (frame_switch_prepare_
+        && !frame_switch_prepare_(error))
+    {
+        return false;
+    }
+    clear_computed_device_state();
+
+    // PoseBlueprint contains a second copy of authoring transforms. End the
+    // current posing session after device materialization so that the
+    // blueprint is restored in the old frame and converted exactly once with
+    // the authoritative component store.
+    if (pose_session_active()) {
+        end_pose_session();
+    }
+
+    if (!convert_scene_meshes(previous, target, error)) {
+        return rollback(
+            error == nullptr || error->empty()
+                ? "Unable to convert scene meshes"
+                : *error);
+    }
+    scene_state_converted = true;
+    components_converted = true;
+    if (!components_.convert_coordinate_frame(
+            previous, target, error))
+    {
+        return rollback(
+            error == nullptr || error->empty()
+                ? "Unable to convert component storage"
+                : *error);
+    }
+    active_frame_ = target;
+    ++coordinate_frame_revision_;
+    scene_inputs_.set_coordinate_frame_revision(
+        coordinate_frame_revision_);
+    stage_channels_.set_coordinate_frame_revision(
+        coordinate_frame_revision_);
+    stage_transaction_plan_.reset();
+    stage_transaction_graph_revision_ = 0;
+    scene_inputs_.refresh();
+
+    // Numeric graph inputs, hierarchy packets, stage publications, and
+    // backend plans all refer to the old basis and must be rebuilt.
+    ++graph_revision_;
+    ++graph_edit_revision_;
+    ++evaluation_revision_;
+    mark_plan_invalidated();
+    pending_changes_.full_evaluation = true;
+    pending_changes_.generation = ++change_generation_;
+    pending_changes_.topology_revision = topology_revision_;
+    observed_topology_signature_ = hierarchy_signature();
+    observed_scene_input_revision_ = scene_inputs_.revision();
+    update_change_set();
+
+    if (frame_switch_refresh_) {
+        refresh_started = true;
+        if (!frame_switch_refresh_(previous, active_frame_, error)) {
+            return rollback(
+                error == nullptr || error->empty()
+                    ? "Unable to refresh viewer for coordinate-frame switch"
+                    : *error);
+        }
+    }
+    return true;
+}
+
+bool SceneGraphContext::prepare_project_load(std::string* error)
+{
+    if (frame_switch_prepare_
+        && !frame_switch_prepare_(error))
+    {
+        return false;
+    }
+    clear_computed_device_state();
+    stage_transaction_plan_.reset();
+    stage_transaction_graph_revision_ = 0;
+    discard_pose_session();
+    return true;
 }
 
 void SceneGraphContext::set_graph(orlgraph::GraphModule module,
@@ -171,7 +435,9 @@ std::size_t SceneGraphContext::hierarchy_signature() const
 {
     const auto ids = components_.rigging().packed_joint_ids();
     const auto joints = components_.rigging().packed_joints();
-    std::size_t signature = ids.size();
+    std::size_t signature = ids.size()
+        ^ std::hash<std::uint32_t>{}(active_frame_.flag)
+        ^ std::hash<std::uint64_t>{}(coordinate_frame_revision_);
     for (std::size_t index = 0;
          index < ids.size() && index < joints.size();
          ++index)
@@ -910,6 +1176,17 @@ void SceneGraphContext::clear_computed_solver_context_device()
     scene_inputs_.clear_computed_solver_context_device();
     stage_channels_.clear(
         orlgraph::StableId{"stage.rig.solver_context"});
+}
+
+void SceneGraphContext::clear_computed_device_state()
+{
+    scene_inputs_.clear_computed_joints_device();
+    scene_inputs_.clear_computed_locators_device();
+    scene_inputs_.clear_computed_solver_context_device();
+    // Dynamic stage channels borrow the same execution-owned allocations as
+    // the built-in computed channels. Clear their publications in the same
+    // operation so no stage consumer can retain a stale device view.
+    stage_channels_.clear_transaction_channels();
 }
 
 std::optional<exec::DeviceBufferView>

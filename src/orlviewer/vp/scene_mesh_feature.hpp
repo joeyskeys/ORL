@@ -37,6 +37,18 @@ public:
         return shading == Rhi::SceneShading::xray ? "xray" : "phong";
     }
 
+    bool set_coordinate_frame(
+        ViewerAdapter& adapter, bool frame_right_handed)
+    {
+        right_handed = frame_right_handed;
+        const auto status = adapter.prepare_scene_meshes(
+            {.right_handed = right_handed});
+        if (!status) {
+            std::cerr << "SceneMeshFeature: " << status.message << '\n';
+        }
+        return static_cast<bool>(status);
+    }
+
     void on_attach(ViewerAdapter& adapter, Rhi::Extent2D) {
         const auto status = adapter.prepare_scene_meshes({.right_handed = right_handed});
         if (!status) {

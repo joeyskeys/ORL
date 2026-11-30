@@ -1,6 +1,11 @@
 #include "component_store.hpp"
 
 #include <algorithm>
+#include <utility>
+#include <vector>
+
+#include "ORL/frame_glm.h"
+#include "joint.hpp"
 
 namespace orlrig
 {
@@ -420,6 +425,155 @@ std::vector<TransformParentRelation> ComponentStore::transform_parents() const
             return left.child.value < right.child.value;
         });
     return result;
+}
+
+bool ComponentStore::convert_coordinate_frame(
+    const ORL::Frame& from, const ORL::Frame& to, std::string* error)
+{
+    const auto fail = [error](std::string message) {
+        if (error != nullptr) {
+            *error = std::move(message);
+        }
+        return false;
+    };
+    if (!from.valid() || !to.valid()) {
+        return fail("Cannot convert component storage through an invalid frame");
+    }
+    if (from.same_basis(to)) {
+        return true;
+    }
+
+    // Compute all joint locals before mutating the store. The parent indices
+    // and creation order remain the same; only the represented transforms
+    // change basis.
+    const auto ids = packed_joint_ids();
+    const auto old_joints = packed_joints();
+    if (ids.size() != old_joints.size()) {
+        return fail("Joint storage is inconsistent during frame conversion");
+    }
+    std::vector<glm::mat4> converted_world(ids.size());
+    std::vector<Joint> converted_joints = old_joints;
+    for (std::size_t index = 0; index < old_joints.size(); ++index) {
+        converted_world[index] = ORL::frame_convert_matrix(
+            from, to, joint_world_matrix(
+                old_joints, static_cast<std::int64_t>(index)));
+    }
+    for (std::size_t index = 0; index < converted_joints.size(); ++index) {
+        const auto parent = old_joints[index].parent;
+        if (parent >= 0
+            && static_cast<std::size_t>(parent) >= converted_world.size())
+        {
+            return fail("Joint hierarchy contains an invalid parent index");
+        }
+        const glm::mat4 local = parent < 0
+            ? converted_world[index]
+            : glm::inverse(converted_world[
+                static_cast<std::size_t>(parent)]) * converted_world[index];
+        if (!write_joint_local_matrix(converted_joints[index], local)) {
+            return fail(
+                "A joint transform cannot be decomposed after frame conversion");
+        }
+    }
+
+    // Validate all payload pointers before changing any value so malformed
+    // buffers do not leave the store half-converted.
+    for (const auto& [_, record] : records) {
+        if (record.meta.kind != ComponentKind::Deformer) {
+            continue;
+        }
+        const auto* deformer = std::get_if<DeformerData>(&record.payload);
+        if (deformer == nullptr) {
+            return fail("Deformer payload is unavailable during frame conversion");
+        }
+        if ((deformer->bind_positions.count() != 0
+                && deformer->bind_positions.data() == nullptr)
+            || (deformer->inverse_binds.count() != 0
+                && deformer->inverse_binds.data() == nullptr))
+        {
+            return fail("Deformer buffer has no storage during frame conversion");
+        }
+    }
+
+    for (std::size_t index = 0; index < ids.size(); ++index) {
+        auto* value = joint(ids[index]);
+        if (value == nullptr) {
+            return fail("Joint disappeared during frame conversion");
+        }
+        *value = converted_joints[index];
+    }
+    for (const ComponentId id : locator_order) {
+        auto* value = locator(id);
+        if (value == nullptr) {
+            return fail("Locator disappeared during frame conversion");
+        }
+        value->xform = ORL::frame_convert_matrix(
+            from, to, value->xform);
+    }
+    for (const auto& [id, record] : records) {
+        if (record.meta.kind != ComponentKind::Controller) {
+            continue;
+        }
+        auto* value = controller(ComponentId{id});
+        if (value == nullptr) {
+            return fail("Controller disappeared during frame conversion");
+        }
+        value->xform = ORL::frame_convert_matrix(
+            from, to, value->xform);
+        value->input_xform = ORL::frame_convert_matrix(
+            from, to, value->input_xform);
+    }
+    for (auto& [_, relation] : transform_parents_) {
+        if (relation.parent_kind != TransformParentKind::World) {
+            relation.local_offset = ORL::frame_convert_matrix(
+                from, to, relation.local_offset);
+        }
+    }
+    for (auto& [_, record] : records) {
+        if (record.meta.kind != ComponentKind::Deformer) {
+            continue;
+        }
+        auto* deformer = std::get_if<DeformerData>(&record.payload);
+        deformer->bind_model = ORL::frame_convert_matrix(
+            from, to, deformer->bind_model);
+        auto* points = static_cast<double*>(
+            deformer->bind_positions.data());
+        for (std::size_t index = 0;
+             index < deformer->bind_positions.count(); ++index)
+        {
+            const glm::vec3 point{
+                static_cast<float>(points[index * 4 + 0]),
+                static_cast<float>(points[index * 4 + 1]),
+                static_cast<float>(points[index * 4 + 2])};
+            const glm::vec3 converted = ORL::frame_convert_point(
+                from, to, point);
+            points[index * 4 + 0] = converted.x;
+            points[index * 4 + 1] = converted.y;
+            points[index * 4 + 2] = converted.z;
+        }
+        auto* matrices = static_cast<double*>(
+            deformer->inverse_binds.data());
+        for (std::size_t index = 0;
+             index < deformer->inverse_binds.count(); ++index)
+        {
+            glm::mat4 matrix{1.0f};
+            for (int row = 0; row < 4; ++row) {
+                for (int column = 0; column < 4; ++column) {
+                    matrix[column][row] = static_cast<float>(
+                        matrices[index * 16 + row * 4 + column]);
+                }
+            }
+            const glm::mat4 converted = ORL::frame_convert_matrix(
+                from, to, matrix);
+            for (int row = 0; row < 4; ++row) {
+                for (int column = 0; column < 4; ++column) {
+                    matrices[index * 16 + row * 4 + column] =
+                        static_cast<double>(converted[column][row]);
+                }
+            }
+        }
+    }
+    ++revision;
+    return true;
 }
 
 ComponentStore::Record* ComponentStore::record(ComponentId id) {

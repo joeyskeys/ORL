@@ -5,8 +5,10 @@
 #include <glm/gtc/matrix_inverse.hpp>
 
 #include "../orlexec/orlrig/transform_hierarchy.hpp"
+#include "ORL/frame_glm.h"
 
 #include <utility>
+#include <vector>
 
 namespace ORL
 {
@@ -743,6 +745,19 @@ bool ComponentManager::clear_transform_parent(
     }
     if (maintain_world) {
         child_value->xform = world;
+    }
+    return true;
+}
+
+bool ComponentManager::convert_coordinate_frame(
+    const Frame& from, const Frame& to, std::string* error)
+{
+    if (!store.convert_coordinate_frame(from, to, error)) {
+        return false;
+    }
+    for (auto& [_, attachment] : controller_attachments) {
+        attachment.xform = frame_convert_matrix(
+            from, to, attachment.xform);
     }
     return true;
 }

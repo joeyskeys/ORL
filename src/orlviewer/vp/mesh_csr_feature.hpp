@@ -33,6 +33,10 @@ public:
     MeshCsrBuffers find(const std::string& mesh_name);
     bool build(const std::string& mesh_name, const vkkk::Mesh& mesh);
     void clear();
+    // CSR adjacency is topology-dependent. A handedness-changing frame
+    // conversion reverses triangle winding, so cached host/device views must
+    // be discarded and rebuilt from the converted mesh.
+    bool prepare_coordinate_frame_switch(std::string* error = nullptr);
 
 private:
     struct Cached {

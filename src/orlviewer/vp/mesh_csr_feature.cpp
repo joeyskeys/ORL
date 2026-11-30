@@ -55,6 +55,20 @@ void MeshCsrFeature::clear() {
     device_mesh.clear();
 }
 
+bool MeshCsrFeature::prepare_coordinate_frame_switch(std::string* error)
+{
+    if (!compute.synchronize()) {
+        if (error != nullptr) {
+            *error = compute.errors().empty()
+                ? "Unable to synchronize mesh CSR compute"
+                : compute.errors().front();
+        }
+        return false;
+    }
+    clear();
+    return true;
+}
+
 bool MeshCsrFeature::build(const std::string& mesh_name, const vkkk::Mesh& mesh)
 {
     if (csrs.contains(mesh_name)) {

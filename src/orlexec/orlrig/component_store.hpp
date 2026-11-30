@@ -10,6 +10,7 @@
 
 #include <glm/mat4x4.hpp>
 
+#include "ORL/frame.h"
 #include "controller.hpp"
 #include "deformer.hpp"
 #include "joint.hpp"
@@ -139,6 +140,12 @@ public:
         ComponentId child) const;
     std::vector<TransformParentRelation> transform_parents() const;
     std::uint64_t relation_revision() const { return relation_revision_; }
+    // Convert the coordinate-bearing payloads owned by the core rig store.
+    // Stable IDs, packing order, parent indices, weights, and topology are
+    // deliberately unchanged.
+    bool convert_coordinate_frame(
+        const ORL::Frame& from, const ORL::Frame& to,
+        std::string* error = nullptr);
 
     template <typename Fn>
     void for_each(Fn&& fn) const {

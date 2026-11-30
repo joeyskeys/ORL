@@ -762,6 +762,28 @@ RunnerStatus LbsRunner::readback() {
     return success();
 }
 
+RunnerStatus LbsRunner::synchronize()
+{
+    if (compute_backend == exec::Backend::Cpu) {
+        return success();
+    }
+    const auto synchronize = [](auto& execution) -> RunnerStatus {
+        if (!execution.has_value() || !execution->valid()) {
+            return success();
+        }
+        if (execution->synchronize()) {
+            return success();
+        }
+        return failure(execution->errors());
+    };
+    if (const auto status = synchronize(deform_device_execution);
+        !status)
+    {
+        return status;
+    }
+    return synchronize(deform_execution);
+}
+
 std::optional<exec::DeviceBufferView> LbsRunner::output_device() {
     auto* execution = last_evaluation_used_device_joints
         ? (deform_device_execution.has_value()

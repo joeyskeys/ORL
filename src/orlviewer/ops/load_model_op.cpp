@@ -9,11 +9,11 @@
 #include <vector>
 
 #include <glm/geometric.hpp>
-#include <glm/mat3x3.hpp>
 #include <glm/matrix.hpp>
 #include <glm/vec3.hpp>
 
 #include "asset_mgr/drawable_mgr.h"
+#include "../mesh_frame_conversion.hpp"
 #include "vk_ins/types.h"
 
 #if ORL_USE_QT6
@@ -35,74 +35,6 @@
 
 namespace ORL
 {
-namespace
-{
-
-glm::mat3 frame_linear_map(const Frame& from, const Frame& to) {
-    const Mat4f m = Frame::get_base_change_matrix(from, to);
-    return {
-        glm::vec3{m[0][0], m[0][1], m[0][2]},
-        glm::vec3{m[1][0], m[1][1], m[1][2]},
-        glm::vec3{m[2][0], m[2][1], m[2][2]},
-    };
-}
-
-// OBJ/Assimp keep CCW faces in a right-handed frame. A handedness-changing
-// Frame map (frame_gl -> frame_dx is a Z mirror) reverses winding; swap the
-// last two indices so the mesh stays CCW from the outside in world space.
-void transform_mesh_to_frame(vkkk::Mesh& mesh, const Frame& from, const Frame& to) {
-    if (from.flag == to.flag || mesh.vbuf == nullptr) {
-        return;
-    }
-
-    const glm::mat3 linear = frame_linear_map(from, to);
-    const glm::mat3 normal_mat = glm::transpose(glm::inverse(linear));
-    const bool flip_winding = glm::determinant(linear) < 0.0f;
-
-    int vertex_offset = -1;
-    int normal_offset = -1;
-    int packed_offset = 0;
-    for (const auto comp : mesh.comps) {
-        if (comp == vkkk::VERTEX) {
-            vertex_offset = packed_offset;
-        }
-        else if (comp == vkkk::NORMAL) {
-            normal_offset = packed_offset;
-        }
-        packed_offset += static_cast<int>(vkkk::comp_sizes[comp]);
-    }
-
-    for (std::uint32_t v = 0; v < mesh.vcnt; ++v) {
-        float* vertex = mesh.vbuf + v * mesh.comp_size;
-        if (vertex_offset >= 0) {
-            const glm::vec3 p = linear * glm::vec3{
-                vertex[vertex_offset], vertex[vertex_offset + 1], vertex[vertex_offset + 2]};
-            vertex[vertex_offset] = p.x;
-            vertex[vertex_offset + 1] = p.y;
-            vertex[vertex_offset + 2] = p.z;
-        }
-        if (normal_offset >= 0) {
-            glm::vec3 n{
-                vertex[normal_offset], vertex[normal_offset + 1], vertex[normal_offset + 2]};
-            n = normal_mat * n;
-            if (glm::dot(n, n) > 0.0f) {
-                n = glm::normalize(n);
-            }
-            vertex[normal_offset] = n.x;
-            vertex[normal_offset + 1] = n.y;
-            vertex[normal_offset + 2] = n.z;
-        }
-    }
-
-    if (flip_winding && mesh.ibuf != nullptr) {
-        for (std::uint32_t i = 0; i < mesh.icnt; ++i) {
-            std::swap(mesh.ibuf[i * 3 + 1], mesh.ibuf[i * 3 + 2]);
-        }
-    }
-}
-
-} // namespace
-
 LoadModelOp::LoadModelOp(vkkk::Scene& scene, vkkk::Context& context, vkkk::WindowBackend* window,
     Frame world_frame, Frame file_frame, MeshSourceMap& mesh_sources)
     : scene(scene)
@@ -187,7 +119,15 @@ bool LoadModelOp::load_file(const std::filesystem::path& path,
     }
     for (const auto& mesh_name : added) {
         if (auto* mesh = scene.drawable_mgr->find_mesh(mesh_name)) {
-            transform_mesh_to_frame(*mesh, file_frame, world_frame);
+            std::string mesh_error;
+            if (!convert_mesh_to_frame(
+                    *mesh, file_frame, world_frame, &mesh_error))
+            {
+                if (error != nullptr) {
+                    *error = std::move(mesh_error);
+                }
+                return false;
+            }
         }
         mesh_sources[mesh_name] = source_path;
         if (added_meshes != nullptr) {

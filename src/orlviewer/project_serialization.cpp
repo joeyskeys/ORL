@@ -6,6 +6,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -19,6 +20,7 @@
 #include <rapidjson/writer.h>
 
 #include "comps/controller_curves.hpp"
+#include "ORL/frame.h"
 #include "orlgraph/graph_serialization.hpp"
 #include "orlrig/abi.hpp"
 #include "orlrig/weight.hpp"
@@ -32,7 +34,7 @@ using Json = rapidjson::Value;
 using Allocator = rapidjson::Document::AllocatorType;
 
 constexpr const char* kProjectMagic = "ORL_PROJECT";
-constexpr std::uint32_t kProjectFormatVersion = 2;
+constexpr std::uint32_t kProjectFormatVersion = 3;
 
 struct SavedJoint {
     std::uint64_t id = 0;
@@ -135,6 +137,19 @@ void add_matrix(Json& object, const char* key, const glm::mat4& matrix,
         }
     }
     add(object, key, std::move(values), allocator);
+}
+
+void add_frame(Json& object, const char* key, const Frame& frame,
+    Allocator& allocator)
+{
+    Json value(rapidjson::kObjectType);
+    add(value, "axis_x", Json{
+            Frame::get_axis_x_index(frame.flag)}, allocator);
+    add(value, "axis_y", Json{
+            Frame::get_axis_y_index(frame.flag)}, allocator);
+    add(value, "axis_z", Json{
+            Frame::get_axis_z_index(frame.flag)}, allocator);
+    add(object, key, std::move(value), allocator);
 }
 
 void add_double_array(Json& object, const char* key,
@@ -322,6 +337,54 @@ bool read_double(const Json& object, const char* name, double& result,
     }
     result = value->GetDouble();
     return true;
+}
+
+bool parse_frame_value(const Json& value, Frame& result,
+    std::vector<std::string>& errors, std::string_view field_name)
+{
+    if (!value.IsObject()) {
+        errors.emplace_back(
+            "Project field '" + std::string{field_name}
+            + "' must be an object");
+        return false;
+    }
+    std::uint64_t x = 0;
+    std::uint64_t y = 0;
+    std::uint64_t z = 0;
+    bool valid = read_u64(value, "axis_x", x, errors)
+        && read_u64(value, "axis_y", y, errors)
+        && read_u64(value, "axis_z", z, errors);
+    if (!valid
+        || x > std::numeric_limits<std::uint32_t>::max()
+        || y > std::numeric_limits<std::uint32_t>::max()
+        || z > std::numeric_limits<std::uint32_t>::max())
+    {
+        if (valid) {
+            errors.emplace_back(
+                "Project coordinate-frame axes exceed uint32 range");
+        }
+        return false;
+    }
+    result = Frame(
+        static_cast<std::uint32_t>(x),
+        static_cast<std::uint32_t>(y),
+        static_cast<std::uint32_t>(z));
+    if (!result.valid()) {
+        errors.emplace_back(
+            "Project coordinate-frame axes do not form a valid frame");
+        return false;
+    }
+    return true;
+}
+
+bool read_frame(const Json& object, const char* name, Frame& result,
+    std::vector<std::string>& errors, bool required = false)
+{
+    const auto* value = member<void>(object, name, errors, required);
+    if (value == nullptr) {
+        return !required;
+    }
+    return parse_frame_value(*value, result, errors, name);
 }
 
 bool read_array(const Json& object, const char* name, std::size_t count,
@@ -1615,6 +1678,8 @@ ProjectIoResult save_project_json(
     add(header, "format_version",
         Json{kProjectFormatVersion}, allocator);
     add(document, "header", std::move(header), allocator);
+    add_frame(document, "coordinate_frame",
+        graph_context.coordinate_frame(), allocator);
 
     Json graph(rapidjson::kObjectType);
     graph.CopyFrom(graph_document, allocator);
@@ -1642,6 +1707,8 @@ ProjectIoResult save_project_json(
 
     ProjectIoResult result;
     result.ok = true;
+    result.coordinate_frame = graph_context.coordinate_frame();
+    result.coordinate_frame_present = true;
     return result;
 }
 
@@ -1675,16 +1742,32 @@ ProjectIoResult load_project_json(
     if (!read_string(*header, "magic", magic, result.errors)
         || magic != kProjectMagic
         || !read_u64(*header, "format_version", version, result.errors)
-        || (version != 1 && version != kProjectFormatVersion))
+        || (version != 1 && version != 2 && version != kProjectFormatVersion))
     {
         if (magic != kProjectMagic) {
             result.errors.emplace_back("Project file magic is invalid");
-        } else if (version != 1 && version != kProjectFormatVersion) {
+        } else if (version != 1 && version != 2
+            && version != kProjectFormatVersion)
+        {
             result.errors.emplace_back(
                 "Unsupported project file format version");
         }
         return result;
     }
+
+    Frame stored_frame = graph_context.coordinate_frame();
+    if (const auto* frame = member<void>(
+            document, "coordinate_frame", result.errors, false);
+        frame != nullptr)
+    {
+        if (!parse_frame_value(
+                *frame, stored_frame, result.errors, "coordinate_frame"))
+        {
+            return result;
+        }
+        result.coordinate_frame_present = true;
+    }
+    result.coordinate_frame = stored_frame;
 
     read_editor_layout(document, result.node_graph_layout);
     read_scene(document, result.scene, result.errors);
@@ -1784,6 +1867,33 @@ ProjectIoResult load_project_json(
     }
     if (!result.errors.empty()) {
         return result;
+    }
+
+    // Project replacement destroys graph/runtime-owned objects. Quiesce the
+    // execution owners even when the stored frame matches the current one;
+    // otherwise borrowed CUDA views can outlive the old graph during load.
+    std::string prepare_error;
+    if (!graph_context.prepare_project_load(&prepare_error)) {
+        result.errors.push_back(
+            "Unable to quiesce runtime before project load: "
+            + (prepare_error.empty()
+                ? std::string{"unknown error"} : prepare_error));
+        return result;
+    }
+
+    if (result.coordinate_frame_present
+        && !graph_context.coordinate_frame().same_basis(
+            result.coordinate_frame))
+    {
+        std::string frame_error;
+        if (!graph_context.switch_coordinate_frame(
+                result.coordinate_frame, &frame_error))
+        {
+            result.errors.push_back(
+                "Unable to activate the project coordinate frame: "
+                + frame_error);
+            return result;
+        }
     }
 
     if (scene_loader

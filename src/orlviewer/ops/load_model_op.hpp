@@ -24,6 +24,8 @@ public:
         std::vector<std::string>* added_meshes = nullptr,
         std::string* error = nullptr,
         bool create_scene_objects = true);
+    void set_world_frame(Frame frame) { world_frame = frame; }
+    const Frame& world_frame_value() const { return world_frame; }
 
 private:
     std::filesystem::path open_obj_dialog() const;

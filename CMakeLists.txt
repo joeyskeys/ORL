@@ -86,11 +86,11 @@ include_directories(src/include)
 
 #include(flexbison)
 find_package(GLM CONFIG REQUIRED)
+find_package(Eigen3 CONFIG REQUIRED)
 add_subdirectory(src/orlgraph)
 add_subdirectory(src/orlcomp)
 add_subdirectory(src/orlexec)
 
-find_package(Eigen3 CONFIG REQUIRED)
 #find_package(cglm CONFIG QUIET)
 
 # The legacy viewer currently uses the vkkk host and feature hierarchy. Keep

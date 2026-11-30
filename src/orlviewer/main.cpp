@@ -29,8 +29,14 @@
 #include "orlviewer/rhi/vkkk_native.hpp"
 #if ORL_USE_QT6
 #include <QApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFile>
+#include <QLabel>
+#include <QListWidget>
+#include <QMessageBox>
 #include <QStyleFactory>
+#include <QVBoxLayout>
 #include "qt/node_color_theme.hpp"
 #include "qt/hierarchy_outliner.hpp"
 #include "qt/node_graph_editor.hpp"
@@ -190,6 +196,66 @@ void setup_qt_theme(QApplication& application) {
     application.setStyleSheet(QString::fromUtf8(theme_file.readAll()));
 }
 
+void show_frame_conversion_dialog(
+    QWidget* parent, ORL::SceneGraphContext& scene_graph)
+{
+    QDialog dialog(parent);
+    dialog.setWindowTitle(QStringLiteral("Convert Coordinate Frame"));
+    dialog.setModal(true);
+
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(
+        QStringLiteral("Choose the coordinate frame for the scene:"),
+        &dialog));
+
+    auto* presets = new QListWidget(&dialog);
+    presets->addItem(QStringLiteral(
+        "OpenGL / Maya (right-handed, +Z in)"));
+    presets->addItem(QStringLiteral(
+        "DirectX (left-handed, +Z out)"));
+    presets->setCurrentRow(
+        scene_graph.coordinate_frame().same_basis(ORL::frame_dx) ? 1 : 0);
+    layout->addWidget(presets);
+
+    auto* buttons = new QDialogButtonBox(
+        QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons);
+
+    QObject::connect(buttons, &QDialogButtonBox::rejected,
+        &dialog, &QDialog::reject);
+    QObject::connect(buttons, &QDialogButtonBox::accepted,
+        &dialog, [&dialog, presets, &scene_graph] {
+            const auto row = presets->currentRow();
+            if (row < 0 || row > 1) {
+                QMessageBox::warning(&dialog,
+                    QStringLiteral("Convert Coordinate Frame"),
+                    QStringLiteral("Select a coordinate-frame preset."));
+                return;
+            }
+            const ORL::Frame target =
+                row == 0 ? ORL::frame_gl : ORL::frame_dx;
+            if (scene_graph.coordinate_frame().same_basis(target)) {
+                dialog.accept();
+                return;
+            }
+
+            std::string error;
+            if (!scene_graph.switch_coordinate_frame(target, &error)) {
+                QMessageBox::warning(&dialog,
+                    QStringLiteral("Convert Coordinate Frame"),
+                    QString::fromStdString(
+                        error.empty()
+                            ? std::string{"Unable to convert coordinate frame."}
+                            : error));
+                return;
+            }
+            dialog.accept();
+        });
+
+    dialog.resize(420, 190);
+    dialog.exec();
+}
+
 #endif
 
 } // namespace
@@ -270,7 +336,7 @@ int main(int argc, char** argv) {
     ORL::ComponentManager components;
     const auto weight_id = components.create_weight("weights");
     const auto deformer_id = components.create_deformer("deformer");
-    ORL::SceneGraphContext scene_graph(scene, components);
+    ORL::SceneGraphContext scene_graph(scene, components, world_frame);
     orlgraph::GraphModule empty_graph;
     empty_graph.module_id = "orlrig.scene";
     orlgraph::NodeRegistry node_registry;
@@ -370,7 +436,7 @@ int main(int argc, char** argv) {
             auto_weight->set_csr(*csr);
         }
     }
-    viewport.add_feature<ORL::SolverFeature>(
+    const auto solver_handle = viewport.add_feature<ORL::SolverFeature>(
         scene_graph, components, selection);
     const auto deformer_handle = viewport.add_feature<ORL::DeformerFeature>(
         scene_graph, deformer_id, weight_id, selection);
@@ -387,9 +453,138 @@ int main(int argc, char** argv) {
     navigator.update_ubo();
     bool show_grid = true;
     const auto ortho_grid_handle = viewport.add_feature<ORL::OrthoGridFeature>(navigator);
+
     ORL::LoadModelOp load_model(
         scene, context, &window_backend, world_frame, ORL::frame_gl,
         mesh_sources);
+    ORL::MeshPickingFeature* mesh_pick_feature = nullptr;
+    ORL::RigPickingFeature* rig_pick_feature = nullptr;
+    ORL::JointPickingFeature* joint_pick_feature = nullptr;
+    if (auto* solver = viewport.find_feature(solver_handle);
+        solver != nullptr)
+    {
+        auto* deformer = viewport.find_feature(deformer_handle);
+        auto* scene_mesh = viewport.find_feature(mesh_handle);
+        auto* csr = viewport.find_feature(csr_handle);
+        auto* auto_weight = viewport.find_feature(auto_weight_handle);
+        auto* world_grid = viewport.find_feature(grid_handle);
+        auto* frame_axis = viewport.find_feature(axis_handle);
+        scene_graph.set_frame_switch_prepare_callback(
+            [solver, deformer, csr, auto_weight, &context](
+                std::string* error) {
+                if (auto_weight != nullptr) {
+                    auto_weight->prepare_coordinate_frame_switch();
+                }
+                if (!solver->prepare_coordinate_frame_switch(
+                        context, error))
+                {
+                    return false;
+                }
+                if (deformer != nullptr
+                    && !deformer->prepare_coordinate_frame_switch(
+                        context, error))
+                {
+                    return false;
+                }
+                if (csr != nullptr
+                    && !csr->prepare_coordinate_frame_switch(error))
+                {
+                    return false;
+                }
+                return true;
+            });
+        scene_graph.set_frame_switch_refresh_callback(
+            [&adapter, &context, &scene, &navigator, &load_model,
+                scene_mesh, world_grid, frame_axis, &font_path,
+                &mesh_pick_feature, &rig_pick_feature, &joint_pick_feature](
+                const ORL::Frame& from, const ORL::Frame& to,
+                std::string* error) {
+                navigator.convert_coordinate_frame(from, to);
+                navigator.update_ubo();
+                load_model.set_world_frame(to);
+                if (world_grid != nullptr
+                    && !world_grid->refresh(adapter))
+                {
+                    if (error != nullptr) {
+                        *error = "Unable to refresh world-grid state";
+                    }
+                    return false;
+                }
+                if (scene_mesh != nullptr
+                    && !scene_mesh->set_coordinate_frame(
+                        adapter, to.is_right_handed()))
+                {
+                    if (error != nullptr) {
+                        *error = "Unable to refresh scene mesh frame state";
+                    }
+                    return false;
+                }
+                if (frame_axis != nullptr
+                    && !frame_axis->set_coordinate_frame(
+                        adapter, make_frame_axis_setup(
+                            make_viewport_frame(to), font_path)))
+                {
+                    if (error != nullptr) {
+                        *error = "Unable to refresh frame-axis state";
+                    }
+                    return false;
+                }
+                if (mesh_pick_feature != nullptr
+                    && !mesh_pick_feature->prepare_coordinate_frame_switch(
+                        adapter))
+                {
+                    if (error != nullptr) {
+                        *error = "Unable to refresh mesh-picking state";
+                    }
+                    return false;
+                }
+                if (rig_pick_feature != nullptr
+                    && !rig_pick_feature->prepare_coordinate_frame_switch(
+                        adapter))
+                {
+                    if (error != nullptr) {
+                        *error = "Unable to refresh rig-picking state";
+                    }
+                    return false;
+                }
+                if (joint_pick_feature != nullptr
+                    && !joint_pick_feature->prepare_coordinate_frame_switch(
+                        adapter))
+                {
+                    if (error != nullptr) {
+                        *error = "Unable to refresh joint-picking state";
+                    }
+                    return false;
+                }
+                if (scene.drawable_mgr != nullptr) {
+                    scene.drawable_mgr->sync_to_gpu(&context);
+                }
+                (void)error;
+                return true;
+            });
+    }
+#if ORL_USE_QT6
+    window_backend.add_menu_action(
+        "File", "Open...",
+        [node_graph_editor] {
+            if (node_graph_editor != nullptr) {
+                node_graph_editor->load_project_file();
+            }
+        });
+    window_backend.add_menu_action(
+        "File", "Save",
+        [node_graph_editor] {
+            if (node_graph_editor != nullptr) {
+                node_graph_editor->save_project_file(false);
+            }
+        });
+    window_backend.add_menu_action(
+        "Edit", "Convert Frame...",
+        [&scene_graph, &window_backend] {
+            show_frame_conversion_dialog(
+                window_backend.main_window(), scene_graph);
+        });
+#endif
 #if ORL_USE_QT6
     if (node_graph_editor != nullptr) {
         node_graph_editor->set_project_scene_provider(
@@ -422,10 +617,11 @@ int main(int argc, char** argv) {
                 return data;
             });
         node_graph_editor->set_project_scene_loader(
-            [&scene, &context, &load_model, &mesh_sources](
+            [&scene, &context, &scene_graph, &load_model, &mesh_sources](
                 const ORL::ProjectSceneData& data,
                 std::vector<std::string>& errors,
                 std::vector<std::string>&) {
+                load_model.set_world_frame(scene_graph.coordinate_frame());
                 scene.clear_objects();
                 if (scene.drawable_mgr != nullptr) {
                     context.wait_idle();
@@ -521,13 +717,16 @@ int main(int argc, char** argv) {
     }
     const auto mesh_pick_handle = viewport.add_feature<ORL::MeshPickingFeature>(scene);
     if (auto* mesh_pick = viewport.find_feature(mesh_pick_handle)) {
+        mesh_pick_feature = mesh_pick;
         select_op.set_mesh_picking(*mesh_pick);
     }
     const auto rig_pick_handle = viewport.add_feature<ORL::RigPickingFeature>(
         scene_graph, components);
     if (auto* rig_pick = viewport.find_feature(rig_pick_handle)) {
+        rig_pick_feature = rig_pick;
         select_op.set_rig_picking(*rig_pick);
     }
+    joint_pick_feature = viewport.find_feature(joint_pick_handle);
     ORL::MoveOp move_op(selection, navigator, &window_backend);
     ORL::RotateOp rotate_op(selection, navigator, &window_backend);
     ORL::ScaleOp scale_op(selection, navigator, &window_backend);

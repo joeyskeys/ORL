@@ -247,11 +247,23 @@ void StageChannelRegistry::seed_builtins()
 
 void StageChannelRegistry::reset_to_builtins()
 {
+    const auto frame_revision = coordinate_frame_revision_;
     channels_.clear();
     index_by_id_.clear();
     schema_revision_ = 0;
     publish_generation_ = 0;
     seed_builtins();
+    coordinate_frame_revision_ = frame_revision;
+}
+
+void StageChannelRegistry::set_coordinate_frame_revision(
+    std::uint64_t revision)
+{
+    if (revision == 0 || coordinate_frame_revision_ == revision) {
+        return;
+    }
+    coordinate_frame_revision_ = revision;
+    clear_transaction_channels();
 }
 
 bool StageChannelRegistry::register_channel(
@@ -266,6 +278,7 @@ bool StageChannelRegistry::register_channel(
     }
     StageChannelState state;
     state.descriptor = std::move(descriptor);
+    state.coordinate_frame_revision = coordinate_frame_revision_;
     index_by_id_[state.descriptor.id.value] = channels_.size();
     channels_.push_back(std::move(state));
     ++schema_revision_;
@@ -381,6 +394,13 @@ bool StageChannelRegistry::publish(
         return set_error(error,
             "Unknown stage channel: " + id.value);
     }
+    if (value.coordinate_frame_revision != 0
+        && value.coordinate_frame_revision != coordinate_frame_revision_)
+    {
+        return set_error(error,
+            "Stage channel publication belongs to an obsolete coordinate "
+            "frame revision");
+    }
     state->host_buffer = value.host_buffer;
     state->device_view = std::move(value.device_view);
     state->element_count = value.element_count;
@@ -399,6 +419,7 @@ bool StageChannelRegistry::publish(
     state->revision = value.revision == 0
         ? ++publish_generation_
         : value.revision;
+    state->coordinate_frame_revision = coordinate_frame_revision_;
     state->published = state->host_buffer != nullptr
         || state->device_view.has_value()
         || state->int_value.has_value()
@@ -445,6 +466,7 @@ bool StageChannelRegistry::clear(const orlgraph::StableId& id)
         ? 0 : state->host_buffer->count();
     state->published = state->host_buffer != nullptr;
     state->revision = ++publish_generation_;
+    state->coordinate_frame_revision = coordinate_frame_revision_;
     return true;
 }
 
@@ -471,6 +493,7 @@ void StageChannelRegistry::clear_transaction_channels()
             channel.published = channel.host_buffer != nullptr;
         }
         channel.revision = ++publish_generation_;
+        channel.coordinate_frame_revision = coordinate_frame_revision_;
     }
 }
 

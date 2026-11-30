@@ -9,6 +9,7 @@
 
 #include <glm/mat4x4.hpp>
 
+#include "ORL/frame.h"
 #include "component_manager.hpp"
 #include "scene_graph_context.hpp"
 
@@ -67,6 +68,8 @@ struct ProjectIoResult {
     std::vector<std::string> warnings;
     NodeGraphLayout node_graph_layout;
     ProjectSceneData scene;
+    Frame coordinate_frame = frame_gl;
+    bool coordinate_frame_present = false;
 };
 
 ProjectIoResult save_project_json(

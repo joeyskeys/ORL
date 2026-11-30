@@ -492,8 +492,7 @@ bool GraphSceneRuntime::materialize_device_state(
     const bool exit_pose = disable_cuda
         && runtime_config.evaluation_phase == OrlEvaluationPhase::Disabled;
     if (device_state_materialized_) {
-        graph_context_.clear_computed_joints_device();
-        graph_context_.clear_computed_locators_device();
+        graph_context_.clear_computed_device_state();
         if (disable_cuda) {
             graph_context_.scene_inputs().set_cuda_evaluation(false);
         }
@@ -562,8 +561,7 @@ bool GraphSceneRuntime::materialize_device_state(
         }
     }
 
-    graph_context_.clear_computed_joints_device();
-    graph_context_.clear_computed_locators_device();
+    graph_context_.clear_computed_device_state();
     if (disable_cuda) {
         graph_context_.scene_inputs().set_cuda_evaluation(false);
     }
@@ -590,8 +588,7 @@ GraphSceneRuntime::~GraphSceneRuntime()
                       << error << '\n';
         }
         graph_context_.end_pose_session();
-        graph_context_.clear_computed_joints_device();
-        graph_context_.clear_computed_locators_device();
+        graph_context_.clear_computed_device_state();
     }
 }
 
@@ -810,8 +807,7 @@ void GraphSceneRuntime::unbind() {
     }
     execution_plan_ready_ = false;
     execution_plan_.clear();
-    graph_context_.clear_computed_joints_device();
-    graph_context_.clear_computed_locators_device();
+    graph_context_.clear_computed_device_state();
     orl_segments_.clear();
     clear_deformer_value_state();
     deformer_execution_plan_.reset();
@@ -822,6 +818,72 @@ void GraphSceneRuntime::unbind() {
     reportedPlanError.clear();
     reportedPlanRevision = 0;
     reportedEvaluationRevision = 0;
+}
+
+bool GraphSceneRuntime::prepare_coordinate_frame_switch(
+    vkkk::Context& context, std::string* error)
+{
+    // Complete both CUDA and Vulkan work before host mesh/component storage
+    // is rewritten. The solver materializer also reads back the packed
+    // authoritative joint/locator arena when it is currently device-owned.
+    context.wait_idle();
+    if (stage_.has_value()
+        && *stage_ == orlgraph::GraphStage::Solver
+        && !materialize_device_state(false, error))
+    {
+        return false;
+    }
+    // The viewport context wait only covers graphics work. ORL graph and
+    // runtime-adapter executions own their CUDA streams, so complete those
+    // launches before their allocations and borrowed views are discarded.
+    for (auto& segment : orl_segments_) {
+        if (!segment.execution.has_value()
+            || segment.execution->backend() != exec::Backend::Cuda)
+        {
+            continue;
+        }
+        if (!segment.execution->synchronize()) {
+            if (error != nullptr) {
+                *error = segment.execution->errors().empty()
+                    ? "Unable to synchronize an ORL CUDA graph segment"
+                    : segment.execution->errors().front();
+            }
+            return false;
+        }
+    }
+    for (auto& [_, runner] : deformer_runners_) {
+        if (runner.backend() != exec::Backend::Cuda) {
+            continue;
+        }
+        const auto status = runner.synchronize();
+        if (!status) {
+            if (error != nullptr) {
+                *error = status.errors.empty()
+                    ? "Unable to synchronize a CUDA deformer runner"
+                    : status.errors.front();
+            }
+            return false;
+        }
+    }
+    context.wait_idle();
+
+    graph_context_.clear_computed_device_state();
+    execution_plan_ready_ = false;
+    execution_plan_.clear();
+    deformer_execution_plan_.reset();
+    deformer_runners_.clear();
+    clear_deformer_value_state();
+    orl_segments_.clear();
+    evaluation_plan_.reset();
+    graph_active_ = false;
+    device_state_materialized_ = true;
+    logged_rest = false;
+    logged_move = false;
+    logged_fused_execution = false;
+    reportedPlanError.clear();
+    reportedPlanRevision = 0;
+    reportedEvaluationRevision = 0;
+    return true;
 }
 
 void GraphSceneRuntime::on_update(vkkk::Context& context) {
@@ -903,8 +965,7 @@ void GraphSceneRuntime::on_update(vkkk::Context& context) {
         clear_deformer_value_state();
         deformer_execution_plan_.reset();
         if (solver_stage) {
-            graph_context_.clear_computed_joints_device();
-            graph_context_.clear_computed_locators_device();
+            graph_context_.clear_computed_device_state();
         }
         orl_segments_.clear();
         graph_active_ = true;
@@ -923,8 +984,7 @@ void GraphSceneRuntime::on_update(vkkk::Context& context) {
             && graph.inputs().empty()
             && graph.outputs().empty())
         {
-            graph_context_.clear_computed_joints_device();
-            graph_context_.clear_computed_locators_device();
+            graph_context_.clear_computed_device_state();
             graph_active_ = false;
             runtime_config.evaluation_phase =
                 OrlEvaluationPhase::Evaluating;
@@ -2393,13 +2453,11 @@ bool GraphSceneRuntime::ensure_execution_plan(
         // The old execution owns the published CUDA arenas. Clear their
         // borrowed views before destroying it so a failed rebuild cannot
         // leave the deformer bound to freed storage.
-        graph_context_.clear_computed_joints_device();
-        graph_context_.clear_computed_locators_device();
+        graph_context_.clear_computed_device_state();
     } else if (!stage_.has_value()
         || *stage_ != orlgraph::GraphStage::Deformer
         || !has_solver_graph) {
-        graph_context_.clear_computed_joints_device();
-        graph_context_.clear_computed_locators_device();
+        graph_context_.clear_computed_device_state();
     }
     execution_plan_.clear();
     if (!stage_.has_value()
@@ -3580,8 +3638,7 @@ bool GraphSceneRuntime::execute_orl_segment(
     } else if (!solver_device_evaluation && stage_.has_value()
         && *stage_ == orlgraph::GraphStage::Solver)
     {
-        graph_context_.clear_computed_joints_device();
-        graph_context_.clear_computed_locators_device();
+        graph_context_.clear_computed_device_state();
     }
 
     if (fused_device_evaluation || deformer_device_evaluation) {

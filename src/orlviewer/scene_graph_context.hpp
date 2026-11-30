@@ -2,14 +2,17 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "ORL/frame.h"
 #include "graph_scene_inputs.hpp"
 #include "orlgraph/graph_ir.hpp"
 #include "orlgraph/graph_validation.hpp"
@@ -44,7 +47,34 @@ struct ChangeSet {
 // deformer/legacy runtime module.
 class SceneGraphContext final {
 public:
-    SceneGraphContext(vkkk::Scene& scene, ComponentManager& components);
+    using FrameSwitchCallback = std::function<bool(std::string*)>;
+    using FrameRefreshCallback = std::function<bool(
+        const Frame&, const Frame&, std::string*)>;
+
+    SceneGraphContext(
+        vkkk::Scene& scene, ComponentManager& components,
+        Frame active_frame = frame_gl);
+
+    const Frame& coordinate_frame() const { return active_frame_; }
+    std::uint64_t coordinate_frame_revision() const {
+        return coordinate_frame_revision_;
+    }
+    // Convert the authoritative scene and rig representation to target while
+    // preserving world-space semantics. The callbacks let the viewer quiesce
+    // backend-owned state and refresh renderer resources without making the
+    // core scene graph depend on a particular RHI.
+    bool switch_coordinate_frame(
+        const Frame& target, std::string* error = nullptr);
+    void set_frame_switch_prepare_callback(FrameSwitchCallback callback) {
+        frame_switch_prepare_ = std::move(callback);
+    }
+    void set_frame_switch_refresh_callback(FrameRefreshCallback callback) {
+        frame_switch_refresh_ = std::move(callback);
+    }
+    // Stop execution owners before project loading replaces meshes,
+    // components, or graph documents. This is required even when the
+    // incoming project uses the current coordinate frame.
+    bool prepare_project_load(std::string* error = nullptr);
 
     void set_graph(orlgraph::GraphModule module,
         orlgraph::NodeRegistry registry);
@@ -160,6 +190,10 @@ public:
     void clear_computed_solver_context_device();
     std::optional<exec::DeviceBufferView>
     computed_solver_context_device() const;
+    // Atomically invalidate every borrowed solver/deformer device view and
+    // the corresponding stage publications before an execution owner is
+    // rebuilt or destroyed.
+    void clear_computed_device_state();
 
     // Map a graph interface input to a descriptor supplied by the current
     // scene. The mapping is intentionally explicit because graph bindings
@@ -213,6 +247,8 @@ public:
 
 private:
     bool set_error(std::string* error, std::string message) const;
+    bool convert_scene_meshes(
+        const Frame& from, const Frame& to, std::string* error);
     std::size_t hierarchy_signature() const;
     std::size_t evaluation_signature(orlgraph::GraphStage stage) const;
     std::map<std::uint64_t, std::size_t> capture_pose_snapshot() const;
@@ -245,6 +281,10 @@ private:
     vkkk::Scene& scene_;
     ComponentManager& components_;
     SceneInputCatalog scene_inputs_;
+    Frame active_frame_ = frame_gl;
+    std::uint64_t coordinate_frame_revision_ = 1;
+    FrameSwitchCallback frame_switch_prepare_;
+    FrameRefreshCallback frame_switch_refresh_;
     orlrig::StageChannelRegistry stage_channels_;
     std::optional<orlrig::StageTransactionPlan> stage_transaction_plan_;
     std::size_t stage_transaction_graph_revision_ = 0;

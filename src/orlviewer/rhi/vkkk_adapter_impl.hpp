@@ -80,9 +80,17 @@ inline bool load_stage(vkkk::Context& context, vkkk::ShaderModule& module,
     return context.load_shader(module, source.path, stage);
 }
 
-inline bool create_pipeline(vkkk::Context& context, const PipelineDesc& desc) {
+inline bool create_pipeline(
+    vkkk::Context& context, const PipelineDesc& desc,
+    bool replace_existing = false)
+{
     if (context.pipelines.contains(desc.name)) {
-        return true;
+        if (!replace_existing) {
+            return true;
+        }
+        // Pipeline state contains the reflected descriptor/SSBO layout. It
+        // must be replaced, not reused, when frame handedness changes.
+        context.pipelines.erase(desc.name);
     }
 
     vkkk::ShaderModule vertex_module;

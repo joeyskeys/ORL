@@ -16,6 +16,8 @@ public:
     SolverFeature(SceneGraphContext& graph_context,
         ComponentManager& components, const Selection& selection);
 
+    bool prepare_coordinate_frame_switch(
+        vkkk::Context& context, std::string* error = nullptr);
     void on_update(vkkk::Context&, const vkkk::Context::Frame&);
 
 private:

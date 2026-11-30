@@ -13,7 +13,7 @@
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
-#include "ORL/frame.h"
+#include "ORL/frame_glm.h"
 #include "concepts/camera.h"
 
 namespace ORL
@@ -54,6 +54,30 @@ struct CameraNavigator {
         , semantic_in(frame_world_direction(frame, Frame::dir_in))
     {
         store_persp();
+    }
+
+    void convert_coordinate_frame(
+        const Frame& from, const Frame& to)
+    {
+        if (!from.valid() || !to.valid() || from.same_basis(to)) {
+            return;
+        }
+        camera.pos = frame_convert_point(from, to, camera.pos);
+        camera.front = glm::normalize(
+            frame_convert_vector(from, to, camera.front));
+        camera.up = glm::normalize(
+            frame_convert_vector(from, to, camera.up));
+        target = frame_convert_point(from, to, target);
+        persp.pos = frame_convert_point(from, to, persp.pos);
+        persp.front = glm::normalize(
+            frame_convert_vector(from, to, persp.front));
+        persp.up = glm::normalize(
+            frame_convert_vector(from, to, persp.up));
+        persp.target = frame_convert_point(from, to, persp.target);
+        semantic_right = frame_world_direction(to, Frame::dir_right);
+        semantic_up = frame_world_direction(to, Frame::dir_up);
+        semantic_in = frame_world_direction(to, Frame::dir_in);
+        right_handed = to.is_right_handed();
     }
 
     enum class OrthoView { None, Front, Right, Top };

@@ -46,6 +46,10 @@ public:
     SceneInputCatalog(vkkk::Scene& scene, ComponentManager& components);
 
     void refresh();
+    void set_coordinate_frame_revision(std::uint64_t revision);
+    std::uint64_t coordinate_frame_revision() const {
+        return coordinate_frame_revision_;
+    }
 
     const std::vector<SceneInputDescriptor>& descriptors() const {
         return descriptors_;
@@ -224,6 +228,7 @@ private:
     orlrig::HandleViewContext handle_view_context_;
     bool cuda_evaluation = false;
     bool persistent_device_state_ = false;
+    std::uint64_t coordinate_frame_revision_ = 1;
     std::size_t revision_ = 0;
 };
 

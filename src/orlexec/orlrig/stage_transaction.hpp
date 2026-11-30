@@ -78,6 +78,8 @@ struct StageChannelPublish {
     std::uint64_t sync_token = 0;
     // Zero means the registry assigns the next revision.
     std::uint64_t revision = 0;
+    // Zero means the publication belongs to the registry's current frame.
+    std::uint64_t coordinate_frame_revision = 0;
 };
 
 struct StageChannelState {
@@ -90,6 +92,7 @@ struct StageChannelState {
     std::vector<ORL::exec::PackedBufferRange> dirty_ranges;
     std::uint64_t sync_token = 0;
     std::uint64_t revision = 0;
+    std::uint64_t coordinate_frame_revision = 1;
     bool published = false;
 };
 
@@ -97,6 +100,10 @@ class StageChannelRegistry {
 public:
     void seed_builtins();
     void reset_to_builtins();
+    void set_coordinate_frame_revision(std::uint64_t revision);
+    std::uint64_t coordinate_frame_revision() const {
+        return coordinate_frame_revision_;
+    }
     bool register_channel(StageChannelDescriptor descriptor,
         std::string* error = nullptr);
     // Register solver graph outputs as transaction schemas. This is setup
@@ -144,6 +151,7 @@ private:
     std::unordered_map<std::string, std::size_t> index_by_id_;
     std::size_t schema_revision_ = 0;
     std::uint64_t publish_generation_ = 0;
+    std::uint64_t coordinate_frame_revision_ = 1;
 };
 
 struct StageTransactionChannel {

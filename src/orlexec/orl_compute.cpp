@@ -192,4 +192,16 @@ std::optional<DeviceBufferView> MeshCsrCompute::neighbors_device() {
     return execution_->device_buffer_view("packed");
 }
 
+bool MeshCsrCompute::synchronize()
+{
+    if (!execution_.has_value() || backend_ != Backend::Cuda) {
+        return true;
+    }
+    if (execution_->synchronize()) {
+        return true;
+    }
+    errors_ = execution_->errors();
+    return false;
+}
+
 } // namespace ORL::exec

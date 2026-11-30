@@ -32,6 +32,12 @@ public:
         detail::report_reference("WorldGridFeature", adapter.prepare_world_grid(setup));
     }
 
+    bool refresh(ViewerAdapter& adapter) {
+        const auto status = adapter.prepare_world_grid(setup);
+        detail::report_reference("WorldGridFeature", status);
+        return static_cast<bool>(status);
+    }
+
     void on_submit(ViewerAdapter& adapter, const Rhi::FrameState&) {
         if (visible) {
             detail::report_reference("WorldGridFeature", adapter.draw_world_grid());
@@ -50,6 +56,15 @@ public:
     explicit FrameAxisFeature(Rhi::FrameAxisSetup setup)
         : setup(std::move(setup))
     {
+    }
+
+    bool set_coordinate_frame(
+        ViewerAdapter& adapter, Rhi::FrameAxisSetup new_setup)
+    {
+        setup = std::move(new_setup);
+        const auto status = adapter.prepare_frame_axis(setup);
+        detail::report_reference("FrameAxisFeature", status);
+        return static_cast<bool>(status);
     }
 
     void on_attach(ViewerAdapter& adapter, Rhi::Extent2D) {

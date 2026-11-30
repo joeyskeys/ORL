@@ -65,6 +65,20 @@ SceneInputCatalog::SceneInputCatalog(vkkk::Scene& scene,
     refresh();
 }
 
+void SceneInputCatalog::set_coordinate_frame_revision(
+    std::uint64_t revision)
+{
+    if (revision == 0 || coordinate_frame_revision_ == revision) {
+        return;
+    }
+    coordinate_frame_revision_ = revision;
+    packed_solver_inputs.ready = false;
+    persistent_device_state_ = false;
+    ++packed_solver_inputs.version;
+    ++revision_;
+    clear_computed_device_state();
+}
+
 void SceneInputCatalog::refresh() {
     descriptors_.clear();
     sources_.clear();
@@ -1538,6 +1552,12 @@ bool SceneInputCatalog::pack_joints() {
     {
         return true;
     }
+    // A host edit supersedes a previously published device result. Do not
+    // keep exposing the old device view after repacking the authoritative
+    // component store.
+    if (computed_joints_device_.has_value()) {
+        clear_computed_joints_device();
+    }
     std::memcpy(joints_.data(), packed.data(), bytes);
     return true;
 }
@@ -1568,6 +1588,9 @@ bool SceneInputCatalog::pack_locators() {
                 values.data(), bytes) == 0))
     {
         return true;
+    }
+    if (computed_locators_device_.has_value()) {
+        clear_computed_locators_device();
     }
     std::memcpy(locators_.data(), values.data(), bytes);
     return true;

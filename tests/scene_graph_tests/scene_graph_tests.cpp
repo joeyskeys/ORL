@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -10,9 +11,11 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <ORL/frame_glm.h>
 #include "component_manager.hpp"
 #include "control_map.hpp"
 #include "graph_scene_runtime.hpp"
+#include "mesh_frame_conversion.hpp"
 #include "ops/create_joint_op.hpp"
 #include "ops/delete_op.hpp"
 #include "ops/mirror_op.hpp"
@@ -20,6 +23,7 @@
 #include "ops/toggle_controller_attachment_op.hpp"
 #include "orlrig/abi.hpp"
 #include "orlrig/graph_resources.hpp"
+#include "project_serialization.hpp"
 #include "runtime_config.hpp"
 #include "scene_graph_context.hpp"
 
@@ -303,7 +307,15 @@ TEST_CASE("solver graph executes typed IK handles",
     "[scene-graph][runtime][solver][handles]")
 {
     const auto previous_device = ORL::runtime_config.device;
+    const auto previous_evaluation = ORL::runtime_config.evaluate_orl;
     ORL::runtime_config.device = ORL::ComputeDevice::Cpu;
+    ORL::runtime_config.evaluate_orl = true;
+    struct EvaluationRestore {
+        bool& value;
+        bool previous;
+        ~EvaluationRestore() { value = previous; }
+    } evaluation_restore{
+        ORL::runtime_config.evaluate_orl, previous_evaluation};
 
     vkkk::Scene scene;
     ORL::ComponentManager components;
@@ -1540,4 +1552,349 @@ TEST_CASE("new project reset clears both staged graph documents",
         == "orl.project.deformer");
     REQUIRE_FALSE(context.take_operation("bind"));
     REQUIRE_FALSE(context.pose_session_active());
+}
+
+TEST_CASE("runtime coordinate-frame switch converts all authoritative rig data",
+    "[scene-graph][coordinate-frame]")
+{
+    vkkk::Scene scene;
+    ORL::ComponentManager components;
+    REQUIRE(scene.add_object("object", "mesh"));
+    scene.find_object("object")->model =
+        glm::translate(glm::mat4{1.0f}, glm::vec3{1.0f, 2.0f, 3.0f});
+
+    auto root_value = orlviewer::make_identity_joint();
+    root_value.translation[0] = 2.0;
+    root_value.translation[1] = 1.0;
+    const auto root = components.create_joint("root", root_value);
+    auto child_value = orlviewer::make_identity_joint();
+    child_value.parent = 0;
+    child_value.translation[0] = 1.5;
+    const auto child = components.create_joint("child", child_value);
+    const auto locator = components.create_locator(
+        "locator", orlrig::make_locator(glm::vec3{4.0f, 2.0f, 3.0f}));
+    const auto parented_locator = components.create_locator(
+        "parented", orlrig::make_locator(glm::vec3{5.0f, 2.0f, 3.0f}));
+    const auto controller = components.create_controller(
+        "controller", orlrig::make_controller(glm::vec3{3.0f, 2.0f, 1.0f}));
+    REQUIRE(components.bind_transform_parent(
+        parented_locator, root, true, true, true, true));
+    std::string error;
+    REQUIRE(components.attach_controller(controller, root, &error));
+
+    const auto deformer = components.create_deformer("deformer");
+    auto* deformer_data = components.deformer(deformer);
+    REQUIRE(deformer_data != nullptr);
+    REQUIRE(deformer_data->bind_positions.resize(1));
+    auto* bind_point = static_cast<double*>(
+        deformer_data->bind_positions.data());
+    bind_point[0] = 1.0;
+    bind_point[1] = 2.0;
+    bind_point[2] = 3.0;
+    bind_point[3] = 0.0;
+    REQUIRE(deformer_data->inverse_binds.resize(1));
+    auto* inverse_bind = static_cast<double*>(
+        deformer_data->inverse_binds.data());
+    for (int index = 0; index < 16; ++index) {
+        inverse_bind[index] = index % 5 == 0 ? 1.0 : 0.0;
+    }
+    deformer_data->bind_model =
+        glm::translate(glm::mat4{1.0f}, glm::vec3{2.0f, 0.0f, 1.0f});
+
+    const auto before_joints = components.packed_joints();
+    const auto before_root_world = orlviewer::joint_world_matrix(
+        before_joints, components.joint_index(root));
+    const auto before_child_world = orlviewer::joint_world_matrix(
+        before_joints, components.joint_index(child));
+    const auto before_locator = components.locator(locator)->xform;
+    const auto before_parent_offset =
+        components.transform_parent(parented_locator)->local_offset;
+    const auto before_controller =
+        components.controller(controller)->xform;
+    const auto before_controller_input =
+        components.controller(controller)->input_xform;
+    const auto before_attachment =
+        components.controller_attachment(controller)->xform;
+    const auto before_object =
+        scene.find_object("object")->model;
+    const auto before_bind_model = deformer_data->bind_model;
+    glm::mat4 before_inverse_bind{1.0f};
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            before_inverse_bind[column][row] = static_cast<float>(
+                inverse_bind[row * 4 + column]);
+        }
+    }
+    const glm::vec3 before_bind_point{
+        static_cast<float>(bind_point[0]),
+        static_cast<float>(bind_point[1]),
+        static_cast<float>(bind_point[2])};
+
+    ORL::SceneGraphContext context(scene, components, ORL::frame_gl);
+    REQUIRE(context.ensure_hierarchy_plan(&error));
+    REQUIRE(context.ensure_transform_hierarchy_plan(&error));
+    REQUIRE(context.transform_hierarchy_plan().has_value());
+    const auto scene_input_revision = context.scene_input_revision();
+    bool prepared = false;
+    bool refreshed = false;
+    context.set_frame_switch_prepare_callback(
+        [&prepared](std::string*) {
+            prepared = true;
+            return true;
+        });
+    context.set_frame_switch_refresh_callback(
+        [&refreshed](const ORL::Frame& from, const ORL::Frame& to,
+            std::string*) {
+            refreshed = from.same_basis(ORL::frame_gl)
+                && to.same_basis(ORL::frame_dx);
+            return true;
+        });
+    context.set_computed_joints_device(
+        ORL::exec::DeviceBufferView{0x1234, orlrig::kJointStride}, 1);
+    context.set_computed_locators_device(
+        ORL::exec::DeviceBufferView{0x5678, orlrig::kLocatorStride}, 1);
+    context.set_computed_solver_context_device(
+        ORL::exec::DeviceBufferView{0x9abc, orlrig::kSolverContextStride});
+    REQUIRE(context.switch_coordinate_frame(ORL::frame_dx, &error));
+    REQUIRE(prepared);
+    REQUIRE(refreshed);
+    REQUIRE(context.coordinate_frame().same_basis(ORL::frame_dx));
+    REQUIRE(context.scene_input_revision() != scene_input_revision);
+    REQUIRE_FALSE(context.transform_hierarchy_plan().has_value());
+    REQUIRE(context.stage_channels().coordinate_frame_revision()
+        == context.coordinate_frame_revision());
+    REQUIRE_FALSE(context.computed_joints_device().has_value());
+    REQUIRE_FALSE(context.computed_locators_device().has_value());
+    REQUIRE_FALSE(context.computed_solver_context_device().has_value());
+    REQUIRE_FALSE(context.stage_channels().device_view(
+        orlgraph::StableId{std::string{orlrig::kComputedJointsBinding}})
+        .has_value());
+    REQUIRE_FALSE(context.stage_channels().device_view(
+        orlgraph::StableId{"stage.rig.computed_locators"}).has_value());
+    REQUIRE_FALSE(context.stage_channels().device_view(
+        orlgraph::StableId{"stage.rig.solver_context"}).has_value());
+    REQUIRE(context.ensure_transform_hierarchy_plan(&error));
+
+    const auto expected_root = ORL::frame_convert_matrix(
+        ORL::frame_gl, ORL::frame_dx, before_root_world);
+    const auto expected_child = ORL::frame_convert_matrix(
+        ORL::frame_gl, ORL::frame_dx, before_child_world);
+    const auto after_joints = components.packed_joints();
+    REQUIRE(glm::length(glm::vec3{
+        orlviewer::joint_world_matrix(
+            after_joints, components.joint_index(root))[3]
+        - expected_root[3]}) < 1.0e-4f);
+    REQUIRE(glm::length(glm::vec3{
+        orlviewer::joint_world_matrix(
+            after_joints, components.joint_index(child))[3]
+        - expected_child[3]}) < 1.0e-4f);
+    REQUIRE(glm::length(
+        glm::vec3{components.locator(locator)->xform[3]}
+        - glm::vec3{ORL::frame_convert_matrix(
+            ORL::frame_gl, ORL::frame_dx, before_locator)[3]})
+        < 1.0e-4f);
+    REQUIRE(components.controller(controller)->xform
+        == ORL::frame_convert_matrix(
+            ORL::frame_gl, ORL::frame_dx, before_controller));
+    REQUIRE(components.controller(controller)->input_xform
+        == ORL::frame_convert_matrix(
+            ORL::frame_gl, ORL::frame_dx, before_controller_input));
+    REQUIRE(components.controller_attachment(controller)->xform
+        == ORL::frame_convert_matrix(
+            ORL::frame_gl, ORL::frame_dx, before_attachment));
+    REQUIRE(components.transform_parent(parented_locator)->local_offset
+        == ORL::frame_convert_matrix(
+            ORL::frame_gl, ORL::frame_dx, before_parent_offset));
+    REQUIRE(deformer_data->bind_model
+        == ORL::frame_convert_matrix(
+            ORL::frame_gl, ORL::frame_dx, before_bind_model));
+    REQUIRE(scene.find_object("object")->model
+        == ORL::frame_convert_matrix(
+            ORL::frame_gl, ORL::frame_dx, before_object));
+    glm::mat4 after_inverse_bind{1.0f};
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            after_inverse_bind[column][row] = static_cast<float>(
+                inverse_bind[row * 4 + column]);
+        }
+    }
+    REQUIRE(after_inverse_bind
+        == ORL::frame_convert_matrix(
+            ORL::frame_gl, ORL::frame_dx, before_inverse_bind));
+    REQUIRE(glm::length(glm::vec3{
+        static_cast<float>(bind_point[0]),
+        static_cast<float>(bind_point[1]),
+        static_cast<float>(bind_point[2])}
+        - ORL::frame_convert_point(
+            ORL::frame_gl, ORL::frame_dx, before_bind_point))
+        < 1.0e-4f);
+
+    REQUIRE(context.switch_coordinate_frame(ORL::frame_gl, &error));
+    REQUIRE(context.coordinate_frame().same_basis(ORL::frame_gl));
+    REQUIRE(glm::length(glm::vec3{
+        components.locator(locator)->xform[3]
+        - before_locator[3]}) < 1.0e-4f);
+    REQUIRE(components.controller(controller)->xform
+        == before_controller);
+    REQUIRE(deformer_data->bind_model == before_bind_model);
+}
+
+TEST_CASE("coordinate-frame switch rolls back when viewer refresh fails",
+    "[scene-graph][coordinate-frame][rollback]")
+{
+    vkkk::Scene scene;
+    ORL::ComponentManager components;
+    REQUIRE(scene.add_object("object", "mesh"));
+    const glm::mat4 before_object =
+        glm::translate(glm::mat4{1.0f}, glm::vec3{1.0f, 2.0f, 3.0f});
+    scene.find_object("object")->model = before_object;
+    const auto locator = components.create_locator(
+        "locator", orlrig::make_locator(glm::vec3{4.0f, 2.0f, 3.0f}));
+    const glm::mat4 before_locator = components.locator(locator)->xform;
+
+    ORL::SceneGraphContext context(scene, components, ORL::frame_gl);
+    std::size_t refresh_calls = 0;
+    context.set_frame_switch_refresh_callback(
+        [&refresh_calls](const ORL::Frame& from, const ORL::Frame& to,
+            std::string* error) {
+            ++refresh_calls;
+            if (from.same_basis(ORL::frame_gl)
+                && to.same_basis(ORL::frame_dx))
+            {
+                if (error != nullptr) {
+                    *error = "test viewer refresh failure";
+                }
+                return false;
+            }
+            return from.same_basis(ORL::frame_dx)
+                && to.same_basis(ORL::frame_gl);
+        });
+
+    std::string error;
+    REQUIRE_FALSE(context.switch_coordinate_frame(
+        ORL::frame_dx, &error));
+    REQUIRE(error.find("test viewer refresh failure") != std::string::npos);
+    REQUIRE(context.coordinate_frame().same_basis(ORL::frame_gl));
+    REQUIRE(scene.find_object("object")->model == before_object);
+    REQUIRE(components.locator(locator)->xform == before_locator);
+    REQUIRE(refresh_calls == 2);
+}
+
+TEST_CASE("mesh frame conversion updates positions normals and winding",
+    "[scene-graph][coordinate-frame][mesh]")
+{
+    vkkk::Mesh mesh({vkkk::VERTEX, vkkk::NORMAL});
+    mesh.vcnt = 3;
+    mesh.icnt = 1;
+    mesh.vbuf = new float[mesh.vcnt * mesh.comp_size]{
+        1.0f, 2.0f, 3.0f, 0.0f, 0.0f, 1.0f,
+        4.0f, 5.0f, 6.0f, 0.0f, 1.0f, 0.0f,
+        7.0f, 8.0f, 9.0f, 1.0f, 0.0f, 0.0f,
+    };
+    mesh.ibuf = new std::uint32_t[3]{0, 1, 2};
+    mesh.loaded = true;
+
+    REQUIRE(ORL::convert_mesh_to_frame(
+        mesh, ORL::frame_gl, ORL::frame_dx));
+    REQUIRE(mesh.vbuf[2] == Catch::Approx(-3.0f));
+    REQUIRE(mesh.vbuf[5] == Catch::Approx(-1.0f));
+    REQUIRE(mesh.ibuf[0] == 0);
+    REQUIRE(mesh.ibuf[1] == 2);
+    REQUIRE(mesh.ibuf[2] == 1);
+
+    REQUIRE(ORL::convert_mesh_to_frame(
+        mesh, ORL::frame_dx, ORL::frame_gl));
+    REQUIRE(mesh.vbuf[2] == Catch::Approx(3.0f));
+    REQUIRE(mesh.vbuf[5] == Catch::Approx(1.0f));
+    REQUIRE(mesh.ibuf[0] == 0);
+    REQUIRE(mesh.ibuf[1] == 1);
+    REQUIRE(mesh.ibuf[2] == 2);
+}
+
+TEST_CASE("project persistence restores the active coordinate frame",
+    "[scene-graph][project][coordinate-frame]")
+{
+    const auto path = std::filesystem::temp_directory_path()
+        / "orl_coordinate_frame_project_test.json";
+
+    vkkk::Scene source_scene;
+    ORL::ComponentManager source_components;
+    const auto source_weight = source_components.create_weight("weights");
+    const auto source_deformer =
+        source_components.create_deformer("deformer");
+    ORL::SceneGraphContext source_context(
+        source_scene, source_components, ORL::frame_dx);
+    source_context.set_stage_graphs(
+        orlgraph::GraphModule{}, orlgraph::GraphModule{},
+        orlgraph::NodeRegistry{});
+
+    const auto saved = ORL::save_project_json(
+        path.string(), source_context, source_components,
+        source_weight, source_deformer);
+    REQUIRE(saved.ok);
+    REQUIRE(saved.coordinate_frame_present);
+    REQUIRE(saved.coordinate_frame.same_basis(ORL::frame_dx));
+
+    vkkk::Scene loaded_scene;
+    ORL::ComponentManager loaded_components;
+    const auto loaded_weight = loaded_components.create_weight("weights");
+    const auto loaded_deformer =
+        loaded_components.create_deformer("deformer");
+    ORL::SceneGraphContext loaded_context(
+        loaded_scene, loaded_components, ORL::frame_gl);
+    std::string error;
+    const auto loaded = ORL::load_project_json(
+        path.string(), loaded_context, loaded_components,
+        loaded_weight, loaded_deformer);
+    REQUIRE(loaded.ok);
+    REQUIRE(loaded.coordinate_frame_present);
+    REQUIRE(loaded.coordinate_frame.same_basis(ORL::frame_dx));
+    REQUIRE(loaded_context.coordinate_frame().same_basis(ORL::frame_dx));
+
+    std::error_code remove_error;
+    std::filesystem::remove(path, remove_error);
+    REQUIRE_FALSE(remove_error);
+}
+
+TEST_CASE("project load quiesces runtime even when frame is unchanged",
+    "[scene-graph][project][runtime]")
+{
+    const auto path = std::filesystem::temp_directory_path()
+        / "orl_same_frame_project_load_test.json";
+
+    vkkk::Scene source_scene;
+    ORL::ComponentManager source_components;
+    const auto source_weight = source_components.create_weight("weights");
+    const auto source_deformer =
+        source_components.create_deformer("deformer");
+    ORL::SceneGraphContext source_context(
+        source_scene, source_components, ORL::frame_gl);
+    const auto saved = ORL::save_project_json(
+        path.string(), source_context, source_components,
+        source_weight, source_deformer);
+    REQUIRE(saved.ok);
+
+    vkkk::Scene loaded_scene;
+    ORL::ComponentManager loaded_components;
+    const auto loaded_weight = loaded_components.create_weight("weights");
+    const auto loaded_deformer =
+        loaded_components.create_deformer("deformer");
+    ORL::SceneGraphContext loaded_context(
+        loaded_scene, loaded_components, ORL::frame_gl);
+    bool prepared = false;
+    loaded_context.set_frame_switch_prepare_callback(
+        [&prepared](std::string*) {
+            prepared = true;
+            return true;
+        });
+
+    const auto loaded = ORL::load_project_json(
+        path.string(), loaded_context, loaded_components,
+        loaded_weight, loaded_deformer);
+    REQUIRE(loaded.ok);
+    REQUIRE(prepared);
+
+    std::error_code remove_error;
+    std::filesystem::remove(path, remove_error);
+    REQUIRE_FALSE(remove_error);
 }

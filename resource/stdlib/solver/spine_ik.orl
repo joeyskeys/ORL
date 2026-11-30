@@ -2,16 +2,61 @@
 //
 //   use solver/spine_ik;
 //
-// The module uses the existing Catmull-Rom spline sampler, adds approximate
+// The module contains a Catmull-Rom spline sampler, adds approximate
 // arc-length parameterization, optional chain stretch, and a stable world-up
-// frame.  The world_up locator is an authored control/input: its orientation
+// frame. The world_up locator is an authored control/input: its orientation
 // supplies the desired roll frame, while FK/IK mode policy remains graph or
 // viewer behavior.
 
 use rig/handles;
 use joint;
 use locator;
-use solver/spline_ik;
+
+point solver_spine_catmull(
+    point p0, point p1, point p2, point p3, float t) {
+    float t2 = t * t;
+    float t3 = t2 * t;
+    float h1 = 2.0 * t3 - 3.0 * t2 + 1.0;
+    float h2 = t3 - 2.0 * t2 + t;
+    float h3 = -2.0 * t3 + 3.0 * t2;
+    float h4 = t3 - t2;
+    vector m1 = 0.5 * (p2 - p0);
+    vector m2 = 0.5 * (p3 - p1);
+    return h1 * p1 + h2 * m1 + h3 * p2 + h4 * m2;
+}
+
+point solver_spine_sample(
+    point spline[], int point_count, float t) {
+    if (point_count <= 0) {
+        return point(0.0, 0.0, 0.0);
+    }
+    if (point_count == 1) {
+        return spline[0];
+    }
+
+    float clamped = clamp(t, 0.0, 1.0);
+    float scaled = clamped * (point_count - 1);
+    int segment = scaled;
+    float local = scaled - segment;
+    if (segment >= point_count - 1) {
+        segment = point_count - 2;
+        local = 1.0;
+    }
+
+    int p0_index = segment - 1;
+    int p1_index = segment;
+    int p2_index = segment + 1;
+    int p3_index = segment + 2;
+    if (p0_index < 0) {
+        p0_index = 0;
+    }
+    if (p3_index >= point_count) {
+        p3_index = point_count - 1;
+    }
+    return solver_spine_catmull(
+        spline[p0_index], spline[p1_index],
+        spline[p2_index], spline[p3_index], local);
+}
 
 float solver_spine_polyline_length(point spline[], int point_count) {
     float result = 0.0;
@@ -235,9 +280,9 @@ export int solver_spine_ik [[
             spline, point_count, t0);
         float arc1 = solver_spine_arc_parameter(
             spline, point_count, t1);
-        point curve_start = solver_spline_ik_sample(
+        point curve_start = solver_spine_sample(
             spline, point_count, arc0);
-        point curve_end = solver_spline_ik_sample(
+        point curve_end = solver_spine_sample(
             spline, point_count, arc1);
         solver_spine_orient_to_tangent(
             pivot, curve_start, curve_end, up_axis);

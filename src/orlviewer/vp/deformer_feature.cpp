@@ -33,6 +33,12 @@ void DeformerFeature::unbind() {
     runtime.unbind();
 }
 
+bool DeformerFeature::prepare_coordinate_frame_switch(
+    vkkk::Context& context, std::string* error)
+{
+    return runtime.prepare_coordinate_frame_switch(context, error);
+}
+
 void DeformerFeature::on_update(vkkk::Context& context,
     const vkkk::Context::Frame&) {
     runtime.on_update(context);

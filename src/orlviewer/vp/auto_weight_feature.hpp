@@ -28,6 +28,11 @@ public:
 
     void request();
     void cancel_request() { pending = false; }
+    // A pending bind request and any cached mesh-derived state belong to the
+    // old coordinate representation. The actual runner is synchronous, but
+    // cancelling here prevents an event queued before a frame switch from
+    // consuming converted data with stale assumptions.
+    void prepare_coordinate_frame_switch() { cancel_request(); }
     void on_update(ViewerAdapter& adapter, const Rhi::FrameState&);
 
 private:

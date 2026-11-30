@@ -39,6 +39,12 @@ SolverFeature::SolverFeature(SceneGraphContext& graph_context,
     graph_context.ensure_stage_graphs();
 }
 
+bool SolverFeature::prepare_coordinate_frame_switch(
+    vkkk::Context& context, std::string* error)
+{
+    return graph_runtime.prepare_coordinate_frame_switch(context, error);
+}
+
 void SolverFeature::on_update(
     vkkk::Context& context, const vkkk::Context::Frame&)
 {

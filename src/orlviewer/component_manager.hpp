@@ -10,6 +10,7 @@
 
 #include <glm/mat4x4.hpp>
 
+#include "ORL/frame.h"
 #include "../orlexec/orlrig/component_store.hpp"
 #include "comps/controller.hpp"
 #include "comps/joint.hpp"
@@ -187,6 +188,11 @@ public:
         bool maintain_world = true);
     const orlrig::TransformParentRelation* transform_parent(
         ComponentId child) const;
+    // Convert every coordinate-bearing authoring value owned by the rig
+    // store. Stable IDs, parent indices, weights, and topology are preserved.
+    bool convert_coordinate_frame(
+        const Frame& from, const Frame& to,
+        std::string* error = nullptr);
 
     orlrig::ComponentStore& rigging() { return store; }
     const orlrig::ComponentStore& rigging() const { return store; }

@@ -327,8 +327,9 @@ distribution still need to be added around these kernels.
 
 ### 5.3 Maya-style spline spine
 
-`orlrig.solver.spline_ik` is a low-level base, but the spine needs a compound
-module for:
+The old low-level `solver/spline_ik` module is no longer part of the
+stdlib. The spine behavior is now self-contained in
+`resource/stdlib/solver/spine_ik.orl`, which provides the compound module for:
 
 - curve parameterization and arc-length normalization;
 - twist and world-up matrices;

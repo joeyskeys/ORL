@@ -26,6 +26,9 @@ public:
     const OrlBuffer& neighbors() const { return neighbors_; }
     std::optional<DeviceBufferView> offsets_device();
     std::optional<DeviceBufferView> neighbors_device();
+    // Complete any asynchronous device launches before the buffers or their
+    // owning execution are discarded by a runtime reconfiguration.
+    bool synchronize();
     const std::vector<std::string>& errors() const { return errors_; }
 
 private:

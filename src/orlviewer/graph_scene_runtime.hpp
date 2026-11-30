@@ -41,6 +41,11 @@ public:
     void set_mesh(std::string name);
     void request_bind();
     void unbind();
+    // Quiesce backend work before the scene graph changes coordinate basis.
+    // The caller owns the surrounding viewer transaction and will convert
+    // authoritative host data after this returns.
+    bool prepare_coordinate_frame_switch(
+        vkkk::Context& context, std::string* error = nullptr);
     void on_update(vkkk::Context& context);
     bool has_active_graph_content() const;
 

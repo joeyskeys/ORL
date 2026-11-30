@@ -88,6 +88,10 @@ target_link_libraries(orlrig
         orlexec
 )
 
+if(TARGET Eigen3::Eigen)
+    target_link_libraries(orlrig PUBLIC Eigen3::Eigen)
+endif()
+
 if(TARGET TBB::tbb)
     target_link_libraries(orlrig PRIVATE TBB::tbb)
 endif()
