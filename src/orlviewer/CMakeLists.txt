@@ -54,12 +54,18 @@ target_link_libraries(orl_viewer
     PRIVATE
         orl_rhi_selected
         orlviewer_core
+        orlviewer_headless
+        orlviewer_live
         orlexec
         orlrig
         orlgraph_io
         Eigen3::Eigen
         RapidJSON
 )
+if(ORL_BUILD_EMBEDDED_PYTHON)
+    target_link_libraries(orl_viewer PRIVATE orlviewer_embedded_python)
+    target_compile_definitions(orl_viewer PRIVATE ORL_HAS_EMBEDDED_PYTHON=1)
+endif()
 if(WIN32 AND NOT ORL_USE_QT6)
     target_link_libraries(orl_viewer PRIVATE comdlg32)
 endif()

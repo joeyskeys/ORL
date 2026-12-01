@@ -20,10 +20,14 @@ option(ORL_BUILD_HEADLESS
     "Build renderer-independent viewer core and batch session" OFF)
 option(ORL_BUILD_PYTHON_BINDINGS
     "Build orlviewer Python bindings (nanobind)" OFF)
+option(ORL_BUILD_EMBEDDED_PYTHON
+    "Build the optional trusted CPython host for the GUI" OFF)
 option(advanced_gui "Use Qt6 instead of GLFW for the viewer GUI when Qt6 is available" OFF)
 
-# Python is a client of the headless session, never of the GUI executable.
-if(ORL_BUILD_PYTHON_BINDINGS)
+# The GUI and Python are clients of the same renderer-independent session
+# layer. Neither product should create a second logical data implementation.
+if(ORL_BUILD_VIEWER OR ORL_BUILD_PYTHON_BINDINGS
+    OR ORL_BUILD_EMBEDDED_PYTHON)
     set(ORL_BUILD_HEADLESS ON CACHE BOOL
         "Build renderer-independent viewer core and batch session" FORCE)
 endif()
@@ -105,6 +109,7 @@ if(ORL_BUILD_VIEWER OR ORL_BUILD_HEADLESS)
 endif()
 if(ORL_BUILD_HEADLESS)
     add_subdirectory(src/orlviewer/headless)
+    add_subdirectory(src/orlviewer/live)
 endif()
 
 #find_package(cglm CONFIG QUIET)
@@ -197,7 +202,7 @@ elseif(ORL_BUILD_VIEWER AND ORL_RHI_BACKEND_RESOLVED STREQUAL "MT")
         "adapter targets while the viewer feature migration proceeds.")
 endif()
 
-if(ORL_BUILD_PYTHON_BINDINGS)
+if(ORL_BUILD_PYTHON_BINDINGS OR ORL_BUILD_EMBEDDED_PYTHON)
     add_subdirectory(src/orlviewer/python)
 endif()
 

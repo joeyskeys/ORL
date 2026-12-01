@@ -1,10 +1,13 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <charconv>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -22,6 +25,8 @@
 #include "component_manager.hpp"
 #include "concepts/camera.h"
 #include "control_map.hpp"
+#include "headless/headless_session.hpp"
+#include "live/live_control.hpp"
 #include "selection.hpp"
 #include "scene_graph_context.hpp"
 #include "orlrig/graph_resources.hpp"
@@ -57,6 +62,9 @@
 #include "ops/scale_op.hpp"
 #include "ops/select_op.hpp"
 #include "ops/toggle_controller_attachment_op.hpp"
+#if ORL_HAS_EMBEDDED_PYTHON
+#include "python/embedded_python.hpp"
+#endif
 #include "runtime_config.hpp"
 #include "viewer_config.hpp"
 #include "vp/auto_weight_feature.hpp"
@@ -157,6 +165,12 @@ ORL::Rhi::CameraState make_camera_state(const vkkk::Camera& camera) {
 
 struct StartupOptions {
     bool force_recompile = false;
+    bool live_control = false;
+    bool embedded_python = false;
+    std::uint16_t live_control_port = 0;
+    std::string live_control_token;
+    std::filesystem::path live_control_file;
+    std::filesystem::path embedded_python_script;
 };
 
 StartupOptions parse_startup_options(int argc, char** argv) {
@@ -167,6 +181,32 @@ StartupOptions parse_startup_options(int argc, char** argv) {
             || argument == "--recompile-shaders")
         {
             options.force_recompile = true;
+        } else if (argument == "--live-control") {
+            options.live_control = true;
+        } else if (argument == "--embedded-python") {
+            options.embedded_python = true;
+        } else if (argument.starts_with("--python-script=")) {
+            options.embedded_python = true;
+            options.embedded_python_script = std::filesystem::path(
+                argument.substr(
+                    std::string_view{"--python-script="}.size()));
+        } else if (argument.starts_with("--live-control-port=")) {
+            const auto value = argument.substr(
+                std::string_view{"--live-control-port="}.size());
+            unsigned int port = 0;
+            const auto parsed = std::from_chars(
+                value.data(), value.data() + value.size(), port);
+            if (parsed.ec == std::errc{} && port <= 65535) {
+                options.live_control_port =
+                    static_cast<std::uint16_t>(port);
+            }
+        } else if (argument.starts_with("--live-control-token=")) {
+            options.live_control_token = std::string(argument.substr(
+                std::string_view{"--live-control-token="}.size()));
+        } else if (argument.starts_with("--live-control-file=")) {
+            options.live_control_file = std::filesystem::path(
+                argument.substr(
+                    std::string_view{"--live-control-file="}.size()));
         }
     }
     return options;
@@ -333,11 +373,15 @@ int main(int argc, char** argv) {
     vkkk::Scene scene;
     scene.camera = &camera;
     ORL::MeshSourceMap mesh_sources;
-    ORL::viewer_core::AuthoringDocument document;
+    // The GUI is a presentation adapter over the same C++ session façade
+    // used by headless clients. Renderer resources remain in this function;
+    // logical project state is owned by the session.
+    ORL::viewer_headless::Session session("cpu");
+    auto& document = session.document();
     document.set_coordinate_frame(world_frame);
     ORL::ComponentManager components(document);
-    const auto weight_id = components.create_weight("weights");
-    const auto deformer_id = components.create_deformer("deformer");
+    auto weight_id = components.create_weight("weights");
+    auto deformer_id = components.create_deformer("deformer");
     document.set_role("weights", weight_id);
     document.set_role("deformer", deformer_id);
     ORL::SceneGraphContext scene_graph(scene, components, world_frame);
@@ -783,6 +827,59 @@ int main(int argc, char** argv) {
             scene_graph.reset_project_graphs();
         });
 #endif
+    // Core project files may come from a headless session and therefore may
+    // not contain the GUI's runtime buffer roles. Re-establish those roles
+    // after a replacement and rebind the display/runtime adapters to the
+    // newly created logical components.
+    const auto refresh_gui_roles = [&] {
+        const auto ensure_role = [&](std::string_view role_name,
+                                      orlrig::ComponentKind kind,
+                                      std::string base_name) {
+            auto id = document.role(role_name);
+            const auto* current = id ? document.components().find(id) : nullptr;
+            if (current != nullptr && current->kind == kind) {
+                return id;
+            }
+            while (components.contains(base_name)) {
+                base_name += "_";
+            }
+            if (kind == orlrig::ComponentKind::Weight) {
+                id = components.create_weight(std::move(base_name));
+            } else {
+                id = components.create_deformer(std::move(base_name));
+            }
+            if (id) {
+                document.set_role(std::string{role_name}, id);
+            }
+            return id;
+        };
+
+        weight_id = ensure_role(
+            "weights", orlrig::ComponentKind::Weight, "weights");
+        deformer_id = ensure_role(
+            "deformer", orlrig::ComponentKind::Deformer, "deformer");
+        if (auto* auto_weight = viewport.find_feature(auto_weight_handle)) {
+            auto_weight->set_weight_id(weight_id);
+        }
+        if (auto* deformer = viewport.find_feature(deformer_handle)) {
+            deformer->set_component_ids(deformer_id, weight_id);
+        }
+        clear_scene.set_role_ids(weight_id, deformer_id);
+#if ORL_USE_QT6
+        if (node_graph_editor != nullptr) {
+            node_graph_editor->set_project_role_ids(weight_id, deformer_id);
+        }
+#endif
+    };
+    refresh_gui_roles();
+    // Route programmatic project resets through the same display-aware path
+    // used by Ctrl+N. This preserves the GUI's weight/deformer role objects
+    // and clears their renderer-side scene resources without giving the
+    // shared semantic façade any vkkk dependency.
+    session.commands().set_new_project_callback(
+        [&clear_scene] {
+            clear_scene.eval(ORL::InputEvent{});
+        });
     ORL::CameraSwitchOp camera_switch(navigator);
     ORL::DisplayModeSwitch display_mode;
     display_mode.register_mode("phong", [&] {
@@ -1102,11 +1199,96 @@ int main(int argc, char** argv) {
     }
     controls.attach(window_backend);
 
+#if ORL_HAS_EMBEDDED_PYTHON
+    std::unique_ptr<ORL::python::EmbeddedPythonHost> embedded_python;
+    if (startup.embedded_python) {
+        embedded_python = std::make_unique<ORL::python::EmbeddedPythonHost>(
+            session.commands());
+        std::string python_error;
+        if (!embedded_python->initialize(&python_error)) {
+            std::cerr << "Failed to initialize embedded Python: "
+                      << python_error << '\n';
+            controls.detach();
+            return 1;
+        }
+        if (!startup.embedded_python_script.empty()
+            && !embedded_python->run_file(
+                startup.embedded_python_script, &python_error))
+        {
+            std::cerr << "Embedded Python script failed: "
+                      << python_error << '\n';
+            embedded_python->shutdown();
+            controls.detach();
+            return 1;
+        }
+        refresh_gui_roles();
+        components.prune_display_state();
+        scene_graph.refresh_scene_inputs();
+        selection.sync_from_document();
+    }
+#elif !defined(ORL_HAS_EMBEDDED_PYTHON)
+    if (startup.embedded_python) {
+        std::cerr
+            << "This viewer was built without ORL_BUILD_EMBEDDED_PYTHON\n";
+        controls.detach();
+        return 1;
+    }
+#endif
+
+    ORL::viewer_live::LiveControlBridge live_control(session);
+    std::atomic_bool live_wake_requested = false;
+    if (startup.live_control) {
+        live_control.set_wake_callback(
+            [&window_backend, &live_wake_requested] {
+            live_wake_requested.store(true, std::memory_order_release);
+            // Interrupt a blocked native event wait without touching the
+            // session or renderer from the transport thread.
+            window_backend.wake_events();
+        });
+        live_control.set_changed_callback(
+            [&scene_graph, &selection, &components,
+                &refresh_gui_roles, &live_wake_requested] {
+                // Commands are already executing on this GUI thread. Refresh
+                // logical scene inputs and viewport selection after each
+                // semantic mutation before the next frame is built.
+                refresh_gui_roles();
+                components.prune_display_state();
+                scene_graph.refresh_scene_inputs();
+                selection.sync_from_document();
+                live_wake_requested.store(
+                    true, std::memory_order_release);
+            });
+        ORL::viewer_live::LiveControlOptions live_options;
+        live_options.port = startup.live_control_port;
+        live_options.token = startup.live_control_token;
+        live_options.endpoint_file = startup.live_control_file;
+        std::string live_error;
+        if (!live_control.start(live_options, &live_error)) {
+            std::cerr << "Failed to start live control: "
+                      << live_error << '\n';
+            controls.detach();
+            return 1;
+        }
+        std::cout << "ORL_LIVE_CONTROL host="
+                  << live_control.endpoint().host
+                  << " port=" << live_control.endpoint().port
+                  << " token=" << live_control.endpoint().token << '\n'
+                  << std::flush;
+    }
+
     const bool always_hot =
         viewer_config.update_mode == ORL::ViewerUpdateMode::AlwaysHot;
     bool frame_requested = true;
     int exit_code = 0;
     while (!adapter.should_close()) {
+        if (live_wake_requested.exchange(
+                false, std::memory_order_acq_rel))
+        {
+            frame_requested = true;
+        }
+        if (live_control.process_pending() != 0) {
+            frame_requested = true;
+        }
         bool woke_for_event = false;
         if (!always_hot && !frame_requested
             && !controls.has_active_input())
@@ -1119,6 +1301,9 @@ int main(int argc, char** argv) {
         }
         adapter.poll_events();
         controls.poll();
+        if (live_control.process_pending() != 0) {
+            frame_requested = true;
+        }
         const bool active_input = controls.has_active_input();
         if (!always_hot && !frame_requested
             && !woke_for_event && !active_input)
@@ -1198,6 +1383,12 @@ int main(int argc, char** argv) {
         }
     }
 
+    live_control.stop();
+#if ORL_HAS_EMBEDDED_PYTHON
+    if (embedded_python != nullptr) {
+        embedded_python->shutdown();
+    }
+#endif
     if (const auto status = adapter.shutdown(); !status) {
         std::cerr << "Viewer RHI shutdown: " << status.message << '\n';
     }

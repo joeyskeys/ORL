@@ -779,6 +779,19 @@ void GraphSceneRuntime::set_mesh(std::string name) {
     }
 }
 
+void GraphSceneRuntime::set_component_ids(
+    ComponentId new_deformer_id,
+    ComponentId new_weight_id)
+{
+    // Role IDs may change when a shared project is loaded.
+    if (deformer_id == new_deformer_id && weight_id == new_weight_id) {
+        return;
+    }
+    unbind();
+    deformer_id = new_deformer_id;
+    weight_id = new_weight_id;
+}
+
 void GraphSceneRuntime::request_bind()
 {
     graph_context_.request_operation(std::string{kBindOperation});

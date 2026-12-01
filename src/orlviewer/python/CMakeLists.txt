@@ -8,17 +8,21 @@
 #   -DORL_NANOBIND_ROOT=<path>   # alias of ORL_NANOBIND_DIR
 
 # ORL_BUILD_PYTHON_BINDINGS is declared in the root CMakeLists.txt.
-if(NOT ORL_BUILD_PYTHON_BINDINGS)
+if(NOT ORL_BUILD_PYTHON_BINDINGS AND NOT ORL_BUILD_EMBEDDED_PYTHON)
     return()
 endif()
 
 # ---------------------------------------------------------------------------
 # Python
 # ---------------------------------------------------------------------------
-if(CMAKE_VERSION VERSION_LESS 3.18)
-    set(_orl_python_dev_module Development)
+if(ORL_BUILD_PYTHON_BINDINGS)
+    if(CMAKE_VERSION VERSION_LESS 3.18)
+        set(_orl_python_dev_module Development)
+    else()
+        set(_orl_python_dev_module Development.Module)
+    endif()
 else()
-    set(_orl_python_dev_module Development.Module)
+    set(_orl_python_dev_module Development.Embed)
 endif()
 
 # Prefer an explicit Python root (conda env) when provided.
@@ -37,12 +41,32 @@ if(Python_ROOT_DIR OR Python_EXECUTABLE)
     set(Python_FIND_VIRTUALENV ONLY)
 endif()
 
-find_package(Python 3.10 COMPONENTS Interpreter ${_orl_python_dev_module} REQUIRED)
+find_package(Python 3.10 COMPONENTS Interpreter
+    ${_orl_python_dev_module} REQUIRED)
 unset(_orl_python_dev_module)
+
+# Conda environments commonly ship only the release import library even when
+# CMake is generating a multi-config Visual Studio build. Reuse that library
+# for Debug rather than making the optional embedded target require an
+# unavailable python311_d.lib.
+function(_orl_patch_python_debug_import target)
+    if(NOT TARGET ${target})
+        return()
+    endif()
+    get_target_property(_orl_python_release
+        ${target} IMPORTED_IMPLIB_RELEASE)
+    if(_orl_python_release AND EXISTS "${_orl_python_release}")
+        set_property(TARGET ${target} PROPERTY
+            IMPORTED_IMPLIB_DEBUG "${_orl_python_release}")
+    endif()
+endfunction()
+_orl_patch_python_debug_import(Python::Python)
+_orl_patch_python_debug_import(Python::Module)
 
 # ---------------------------------------------------------------------------
 # nanobind discovery
 # ---------------------------------------------------------------------------
+if(ORL_BUILD_PYTHON_BINDINGS)
 # Priority:
 #   1. ORL_NANOBIND_DIR / ORL_NANOBIND_ROOT (user-provided install or source)
 #   2. nanobind_ROOT / nanobind_DIR CMake package vars
@@ -132,6 +156,7 @@ elseif(DEFINED _orl_nanobind_cmake_dir AND _orl_nanobind_cmake_dir)
     message(STATUS "ORL Python bindings: nanobind cmake dir="
         "${_orl_nanobind_cmake_dir}")
 endif()
+endif()
 
 # ---------------------------------------------------------------------------
 # Extension module
@@ -140,6 +165,7 @@ endif()
 # It must remain usable with ORL_BUILD_VIEWER=OFF and without a vkkk target.
 # Native extension is imported as orlviewer._orlviewer; a thin package
 # __init__.py sets Windows DLL search paths before loading it.
+if(ORL_BUILD_PYTHON_BINDINGS)
 nanobind_add_module(_orlviewer NOMINSIZE
     module.cpp
     ops_session.cpp
@@ -167,6 +193,10 @@ file(MAKE_DIRECTORY "${_orl_py_pkg_dir}")
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/package/__init__.py"
     "${_orl_py_pkg_dir}/__init__.py"
+    COPYONLY)
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/package/live.py"
+    "${_orl_py_pkg_dir}/live.py"
     COPYONLY)
 
 set_target_properties(_orlviewer PROPERTIES
@@ -202,5 +232,50 @@ install(TARGETS _orlviewer
     RUNTIME DESTINATION orlviewer)
 install(FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/package/__init__.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/package/live.py"
     "${_orl_dll_dirs_py}"
     DESTINATION orlviewer)
+endif()
+
+if(ORL_BUILD_EMBEDDED_PYTHON)
+    find_package(Python 3.10 COMPONENTS Development.Embed REQUIRED)
+    add_library(orlviewer_embedded_python STATIC
+        embedded_python.cpp
+        embedded_python.hpp
+    )
+    target_include_directories(orlviewer_embedded_python
+        PUBLIC
+            "${CMAKE_CURRENT_SOURCE_DIR}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/.."
+            "${CMAKE_SOURCE_DIR}/src/include"
+            ${Python_INCLUDE_DIRS}
+    )
+    target_compile_features(orlviewer_embedded_python PUBLIC cxx_std_20)
+    target_link_libraries(orlviewer_embedded_python PUBLIC orlviewer_core)
+    if(WIN32)
+        get_target_property(_orl_python_release
+            Python::Python IMPORTED_IMPLIB_RELEASE)
+        if(_orl_python_release)
+            # Use the available conda release import library for every
+            # Visual Studio configuration; conda does not ship _d.lib.
+            target_link_libraries(
+                orlviewer_embedded_python PUBLIC "${_orl_python_release}")
+        else()
+            target_link_libraries(
+                orlviewer_embedded_python PUBLIC Python::Python)
+        endif()
+    else()
+        target_link_libraries(orlviewer_embedded_python
+            PUBLIC Python::Python)
+    endif()
+    if(WIN32)
+        target_compile_definitions(
+            orlviewer_embedded_python PRIVATE
+                NOMINMAX
+                # Keep the regular DLL import declarations while /U_DEBUG
+                # below selects conda's release Python import library.
+                )
+        target_compile_options(orlviewer_embedded_python PRIVATE
+            "$<$<CONFIG:Debug>:/U_DEBUG>")
+    endif()
+endif()

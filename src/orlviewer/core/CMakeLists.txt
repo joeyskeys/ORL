@@ -6,6 +6,8 @@
 add_library(orlviewer_core STATIC
     authoring_document.cpp
     authoring_document.hpp
+    semantic_command_facade.cpp
+    semantic_command_facade.hpp
     project_serialization.cpp
     project_serialization.hpp
     scene_model.cpp

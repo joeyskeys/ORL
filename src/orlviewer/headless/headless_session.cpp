@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <stdexcept>
 #include <utility>
 
@@ -12,6 +13,7 @@ namespace ORL::viewer_headless
 
 Session::Session(std::string backend)
     : backend_(std::move(backend))
+    , commands_(document_)
 {
     for (char& value : backend_) {
         value = static_cast<char>(
@@ -26,40 +28,54 @@ Session::Session(std::string backend)
     }
 }
 
+std::uint64_t Session::revision() const {
+    // Keep this fingerprint independent of renderer/runtime state. The
+    // underlying revisions are monotonic for their respective stores, while
+    // the mixing makes the value useful as a single optimistic-concurrency
+    // token for live clients.
+    std::uint64_t value = 1469598103934665603ull;
+    const auto mix = [&value](std::uint64_t part) {
+        value ^= part + 0x9e3779b97f4a7c15ull + (value << 6)
+            + (value >> 2);
+    };
+    mix(document_.revision());
+    mix(document_.components().topology_revision());
+    mix(document_.components().relation_revision());
+    mix(document_.selection_revision());
+    mix(document_.graph_revision());
+    mix(document_.scene().revision());
+    mix(static_cast<std::uint64_t>(document_.coordinate_frame().flag));
+    return value;
+}
+
 void Session::new_project() {
-    document_.clear();
+    commands_.new_project();
+    ++epoch_;
+}
+
+bool Session::set_coordinate_frame(
+    const Frame& frame,
+    std::string* error)
+{
+    return document_.set_coordinate_frame(frame, error);
 }
 
 bool Session::save(
     const std::filesystem::path& path,
     std::string* error) const
 {
-    const auto result =
-        viewer_core::save_project_json(path, document_);
-    if (result.ok) {
-        return true;
-    }
-    return set_error(
-        error,
-        result.errors.empty()
-            ? "Unable to save project"
-            : result.errors.front());
+    return commands_.save(path, error);
 }
 
 bool Session::load(
     const std::filesystem::path& path,
     std::string* error)
 {
-    const auto result =
-        viewer_core::load_project_json(path, document_);
-    if (result.ok) {
+    if (commands_.load(path, error)) {
+        ++epoch_;
         return true;
     }
-    return set_error(
-        error,
-        result.errors.empty()
-            ? "Unable to load project"
-            : result.errors.front());
+    return false;
 }
 
 Session::ComponentId Session::create_joint(
@@ -68,8 +84,8 @@ Session::ComponentId Session::create_joint(
     std::optional<ComponentId> parent,
     std::string* error)
 {
-    return document_.create_joint(
-        std::move(name), world, parent.value_or(ComponentId{}), error);
+    return commands_.create_joint(
+        std::move(name), world, parent, error);
 }
 
 Session::ComponentId Session::create_locator(
@@ -77,7 +93,7 @@ Session::ComponentId Session::create_locator(
     const glm::vec3& world,
     std::string* error)
 {
-    return document_.create_locator(std::move(name), world, error);
+    return commands_.create_locator(std::move(name), world, error);
 }
 
 Session::ComponentId Session::create_controller(
@@ -86,7 +102,7 @@ Session::ComponentId Session::create_controller(
     std::string shape,
     std::string* error)
 {
-    return document_.create_controller(
+    return commands_.create_controller(
         std::move(name), world, std::move(shape), error);
 }
 
@@ -94,13 +110,7 @@ Session::ComponentId Session::create_ik(
     ComponentId end_joint,
     std::string* error)
 {
-    ComponentId constraint;
-    if (!document_.create_two_bone_ik(
-            end_joint, &constraint, nullptr, nullptr, error))
-    {
-        return {};
-    }
-    return constraint;
+    return commands_.create_ik(end_joint, error);
 }
 
 bool Session::attach_controller(
@@ -108,11 +118,11 @@ bool Session::attach_controller(
     ComponentId target,
     std::string* error)
 {
-    return document_.attach_controller(controller, target, error);
+    return commands_.attach_controller(controller, target, error);
 }
 
 bool Session::detach_controller(ComponentId controller) {
-    return document_.detach_controller(controller);
+    return commands_.detach_controller(controller);
 }
 
 bool Session::set_joint_parent(
@@ -121,8 +131,15 @@ bool Session::set_joint_parent(
     bool maintain_world,
     std::string* error)
 {
-    return document_.set_joint_parent(
-        child, parent.value_or(ComponentId{}), maintain_world, error);
+    return commands_.set_joint_parent(child, parent, maintain_world, error);
+}
+
+bool Session::set_joint_world_translation(
+    ComponentId joint,
+    const glm::vec3& world,
+    std::string* error)
+{
+    return commands_.set_world_translation(joint, world, error);
 }
 
 bool Session::select(
@@ -130,57 +147,25 @@ bool Session::select(
     bool add,
     std::string* error)
 {
-    return document_.select_components(ids, add, error);
+    return commands_.select(ids, add, error);
 }
 
 void Session::clear_selection() {
-    document_.clear_selection();
+    commands_.clear_selection();
 }
 
 bool Session::mirror(
     viewer_core::MirrorAxis axis,
     std::string* error)
 {
-    std::vector<ComponentId> created;
-    if (!document_.mirror_joints(
-            document_.selection(), axis, &created, error))
-    {
-        return false;
-    }
-    document_.clear_selection();
-    return document_.select_components(created, false, error);
+    return commands_.mirror(axis, error);
 }
 
 bool Session::delete_ids(
     const std::vector<ComponentId>& ids,
     std::string* error)
 {
-    bool removed_any = false;
-    for (const auto id : ids) {
-        const auto* component = document_.components().find(id);
-        if (component == nullptr) {
-            return set_error(error, "Cannot delete an unknown component");
-        }
-        const bool removed =
-            component->kind == orlrig::ComponentKind::Joint
-            ? document_.destroy_joint_recursive(id)
-            : document_.destroy(id);
-        if (!removed) {
-            return set_error(error, "Failed to delete component");
-        }
-        removed_any = true;
-    }
-    const auto current_selection = document_.selection();
-    std::vector<ComponentId> surviving;
-    surviving.reserve(current_selection.size());
-    for (const auto id : current_selection) {
-        if (document_.components().find(id) != nullptr) {
-            surviving.push_back(id);
-        }
-    }
-    document_.clear_selection();
-    document_.select_components(surviving);
-    return removed_any;
+    return commands_.delete_ids(ids, error);
 }
 
 bool Session::delete_selection(std::string* error) {
@@ -188,7 +173,7 @@ bool Session::delete_selection(std::string* error) {
         return false;
     }
     const auto ids = document_.selection();
-    document_.clear_selection();
+    commands_.clear_selection();
     return delete_ids(ids, error);
 }
 

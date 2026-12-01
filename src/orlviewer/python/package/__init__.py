@@ -47,5 +47,18 @@ _add_dll_directories()
 
 from ._orlviewer import *  # noqa: E402,F401,F403
 from ._orlviewer import Session, ComponentRef  # noqa: E402
+from .live import (
+    LiveConflictError,
+    LiveControlError,
+    LiveSession,
+    connect,
+)
 
-__all__ = ["Session", "ComponentRef"]
+__all__ = [
+    "Session",
+    "ComponentRef",
+    "LiveSession",
+    "LiveControlError",
+    "LiveConflictError",
+    "connect",
+]

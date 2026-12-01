@@ -119,6 +119,9 @@ public:
 
     bool bind_display(ComponentId id, DisplayLink display);
     bool unbind_display(ComponentId id);
+    // External semantic commands mutate the shared document directly. Drop
+    // any renderer-only links whose logical components no longer exist.
+    void prune_display_state();
 
     const Component* find(ComponentId id) const;
     Component* find(ComponentId id);
@@ -206,10 +209,17 @@ public:
 private:
     bool set_error(std::string* error, std::string message) const;
 
+    // Everything below this boundary is a display adapter cache. It is
+    // intentionally not part of AuthoringDocument and is safe to discard and
+    // rebuild when the renderer or project changes.
+    struct DisplayState {
+        std::unordered_map<std::uint64_t, DisplayLink> links;
+        std::unordered_map<std::uint64_t, CurveLink> curves;
+    };
+
     std::unique_ptr<viewer_core::AuthoringDocument> owned_document_;
     viewer_core::AuthoringDocument* document_ = nullptr;
-    std::unordered_map<std::uint64_t, DisplayLink> display_links_;
-    std::unordered_map<std::uint64_t, CurveLink> curves;
+    DisplayState display_;
 };
 
 } // namespace ORL

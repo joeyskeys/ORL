@@ -18,6 +18,7 @@ public:
     DeformerFeature(SceneGraphContext& graph_context,
         ComponentId deformer_id, ComponentId weight_id, const Selection& selection);
 
+    void set_component_ids(ComponentId deformer_id, ComponentId weight_id);
     bool set_type(std::string_view name);
     std::string_view type() const { return type_name; }
     void set_mesh(std::string name);

@@ -13,6 +13,13 @@ DeformerFeature::DeformerFeature(SceneGraphContext& graph_context,
 {
 }
 
+void DeformerFeature::set_component_ids(
+    ComponentId deformer_id,
+    ComponentId weight_id)
+{
+    runtime.set_component_ids(deformer_id, weight_id);
+}
+
 bool DeformerFeature::set_type(std::string_view name) {
     if (!runtime.set_type(name)) {
         return false;

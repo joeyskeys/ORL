@@ -66,3 +66,31 @@ s.mirror("x")
 s.create_ik("end")
 print(s.list("joint"))
 ```
+
+## Control a running GUI
+
+Start the viewer with the opt-in, loopback-only bridge:
+
+```powershell
+.\orl_viewer.exe --live-control --live-control-file=orl-live.json
+```
+
+The endpoint file contains the per-process token. An external Python process
+can attach without creating a second document:
+
+```python
+import orlviewer
+
+with orlviewer.LiveSession.from_endpoint_file("orl-live.json") as gui:
+    gui.create_joint("root", (0, 1, 0))
+    print(gui.list_components("joint"))
+```
+
+The bridge allowlists semantic operations and dispatches them on the GUI
+thread. It does not expose arbitrary remote Python evaluation.
+
+For trusted in-process DCC-style scripts, configure
+`ORL_BUILD_EMBEDDED_PYTHON=ON` and launch
+`orl_viewer.exe --python-script=script.py`. The script imports
+`orlviewer_live` and uses the same semantic operations. This is intentionally
+separate from the external client and is disabled by default.

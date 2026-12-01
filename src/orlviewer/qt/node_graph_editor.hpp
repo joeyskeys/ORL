@@ -73,6 +73,10 @@ public:
     void set_scene_graph_context(SceneGraphContext* context);
     void set_project_context(ComponentManager* components,
         ComponentId weight_id, ComponentId deformer_id);
+    void set_project_role_ids(ComponentId weight_id, ComponentId deformer_id) {
+        project_weight_id = weight_id;
+        project_deformer_id = deformer_id;
+    }
     void set_project_scene_provider(
         std::function<ProjectSceneData()> provider);
     void set_project_scene_loader(ProjectSceneLoader loader);

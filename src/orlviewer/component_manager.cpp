@@ -99,7 +99,7 @@ ComponentId ComponentManager::create_locator(std::string name,
 ComponentId ComponentManager::create_curve(std::string name, CurveLink curve) {
     const auto id = document_->create_curve(name);
     if (id) {
-        curves.emplace(id.value, std::move(curve));
+        display_.curves.emplace(id.value, std::move(curve));
     }
     return id;
 }
@@ -122,8 +122,8 @@ bool ComponentManager::destroy(ComponentId id) {
     if (!document_->destroy(id)) {
         return false;
     }
-    display_links_.erase(id.value);
-    curves.erase(id.value);
+    display_.links.erase(id.value);
+    display_.curves.erase(id.value);
     return true;
 }
 
@@ -137,20 +137,7 @@ bool ComponentManager::destroy_joint_recursive(ComponentId root) {
     if (!destroyed) {
         return false;
     }
-    for (auto it = display_links_.begin(); it != display_links_.end();) {
-        if (document_->components().find(ComponentId{it->first}) == nullptr) {
-            it = display_links_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    for (auto it = curves.begin(); it != curves.end();) {
-        if (document_->components().find(ComponentId{it->first}) == nullptr) {
-            it = curves.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    prune_display_state();
     return true;
 }
 
@@ -175,12 +162,29 @@ bool ComponentManager::bind_display(ComponentId id, DisplayLink display) {
     if (meta == nullptr) {
         return false;
     }
-    display_links_[id.value] = std::move(display);
+    display_.links[id.value] = std::move(display);
     return true;
 }
 
 bool ComponentManager::unbind_display(ComponentId id) {
     return bind_display(id, {});
+}
+
+void ComponentManager::prune_display_state() {
+    for (auto it = display_.links.begin(); it != display_.links.end();) {
+        if (document_->components().find(ComponentId{it->first}) == nullptr) {
+            it = display_.links.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = display_.curves.begin(); it != display_.curves.end();) {
+        if (document_->components().find(ComponentId{it->first}) == nullptr) {
+            it = display_.curves.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 const Component* ComponentManager::find(ComponentId id) const {
@@ -238,13 +242,13 @@ bool ComponentManager::set_controller_shape(
 }
 
 CurveLink* ComponentManager::curve(ComponentId id) {
-    const auto found = curves.find(id.value);
-    return found == curves.end() ? nullptr : &found->second;
+    const auto found = display_.curves.find(id.value);
+    return found == display_.curves.end() ? nullptr : &found->second;
 }
 
 const CurveLink* ComponentManager::curve(ComponentId id) const {
-    const auto found = curves.find(id.value);
-    return found == curves.end() ? nullptr : &found->second;
+    const auto found = display_.curves.find(id.value);
+    return found == display_.curves.end() ? nullptr : &found->second;
 }
 
 WeightData* ComponentManager::weight(ComponentId id) {

@@ -39,6 +39,9 @@ public:
 
     bool set_type(std::string_view name);
     void set_mesh(std::string name);
+    // Project loads can replace role components while preserving the runtime
+    // object. Rebind the runtime to the newly loaded shared data.
+    void set_component_ids(ComponentId deformer_id, ComponentId weight_id);
     void request_bind();
     void unbind();
     // Quiesce backend work before the scene graph changes coordinate basis.

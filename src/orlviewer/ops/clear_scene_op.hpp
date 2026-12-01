@@ -41,6 +41,10 @@ public:
     void set_move(MoveOp& op) { move = &op; }
     void set_rotate(RotateOp& op) { rotate = &op; }
     void set_scale(ScaleOp& op) { scale = &op; }
+    void set_role_ids(ComponentId new_weight_id, ComponentId new_deformer_id) {
+        weight_id = new_weight_id;
+        deformer_id = new_deformer_id;
+    }
     // Ctrl+N is a new-project action in the viewer. The callback resets
     // graph/editor state after the viewport scene has been cleared.
     void set_new_project_reset(std::function<void()> callback) {

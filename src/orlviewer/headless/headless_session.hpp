@@ -10,6 +10,7 @@
 #include <glm/vec3.hpp>
 
 #include "../core/authoring_document.hpp"
+#include "../core/semantic_command_facade.hpp"
 
 namespace ORL::viewer_headless
 {
@@ -23,7 +24,23 @@ public:
     explicit Session(std::string backend = "cpu");
 
     const std::string& backend() const { return backend_; }
+    // A session epoch identifies the current logical project instance. It
+    // changes when a project is reset or loaded, so external clients can
+    // reject stale component references after those operations.
+    std::uint64_t epoch() const { return epoch_; }
+    // This is a deterministic logical-state fingerprint, not a renderer
+    // frame counter. It is used by live clients for optimistic concurrency.
+    std::uint64_t revision() const;
+
+    viewer_core::SemanticCommandFacade& commands() { return commands_; }
+    const viewer_core::SemanticCommandFacade& commands() const {
+        return commands_;
+    }
+
     void new_project();
+    bool set_coordinate_frame(
+        const Frame& frame,
+        std::string* error = nullptr);
     bool save(
         const std::filesystem::path& path,
         std::string* error = nullptr) const;
@@ -59,6 +76,10 @@ public:
         std::optional<ComponentId> parent = std::nullopt,
         bool maintain_world = true,
         std::string* error = nullptr);
+    bool set_joint_world_translation(
+        ComponentId joint,
+        const glm::vec3& world,
+        std::string* error = nullptr);
 
     bool select(
         const std::vector<ComponentId>& ids,
@@ -88,6 +109,8 @@ private:
 
     std::string backend_;
     viewer_core::AuthoringDocument document_;
+    viewer_core::SemanticCommandFacade commands_;
+    std::uint64_t epoch_ = 1;
 };
 
 bool parse_mirror_axis(

@@ -40,6 +40,9 @@ build*
 # CMake user cache
 CMakeLists.txt.user*
 
+# Python bytecode caches
+__pycache__/
+
 # orlviewer runtime shader/driver caches
 /.orlviewer_spirv_cache/
 /orlviewer.pipeline.cache

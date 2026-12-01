@@ -51,6 +51,9 @@ public:
     AuthoringDocument() = default;
 
     void clear();
+    // Monotonic logical-state revision. It covers semantic mutations,
+    // including payload edits that do not change ComponentStore topology.
+    std::uint64_t revision() const { return revision_; }
 
     ComponentId create_joint(
         std::string name,
@@ -94,6 +97,10 @@ public:
         ComponentId child,
         ComponentId parent = {},
         bool maintain_world = true,
+        std::string* error = nullptr);
+    bool set_joint_world_translation(
+        ComponentId joint,
+        const glm::vec3& world,
         std::string* error = nullptr);
 
     bool attach_controller(
@@ -174,7 +181,10 @@ public:
     orlgraph::GraphModule& stage_graph(orlgraph::GraphStage stage);
     const orlgraph::GraphModule& stage_graph(
         orlgraph::GraphStage stage) const;
-    void touch_graph() { ++graph_revision_; }
+    void touch_graph() {
+        ++graph_revision_;
+        touch_revision();
+    }
     std::uint64_t graph_revision() const { return graph_revision_; }
     bool map_input(
         const orlgraph::StableId& graph_input,
@@ -184,7 +194,12 @@ public:
         std::string_view graph_binding,
         std::string scene_binding,
         std::string* error = nullptr);
-    void clear_input_mappings() { input_mappings_.clear(); }
+    void clear_input_mappings() {
+        if (!input_mappings_.empty()) {
+            input_mappings_.clear();
+            touch_revision();
+        }
+    }
     const std::map<orlgraph::StableId, orlgraph::StableId>&
     input_mappings() const { return input_mappings_; }
 
@@ -199,7 +214,12 @@ public:
     const std::unordered_map<std::string, ComponentId>& roles() const {
         return roles_;
     }
-    void clear_roles() { roles_.clear(); }
+    void clear_roles() {
+        if (!roles_.empty()) {
+            roles_.clear();
+            touch_revision();
+        }
+    }
 
     bool select_components(
         const std::vector<ComponentId>& ids,
@@ -235,6 +255,7 @@ public:
         std::string* error = nullptr);
 
 private:
+    void touch_revision() { ++revision_; }
     bool set_error(std::string* error, std::string message) const;
     bool target_world_xform(ComponentId target, glm::mat4& world) const;
     bool set_locator_world_xform_internal(
@@ -266,6 +287,7 @@ private:
     std::vector<ComponentId> selected_components_;
     std::uint64_t graph_revision_ = 1;
     std::uint64_t selection_revision_ = 1;
+    std::uint64_t revision_ = 1;
 };
 
 } // namespace ORL::viewer_core

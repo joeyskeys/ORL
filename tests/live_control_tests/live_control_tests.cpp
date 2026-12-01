@@ -1,0 +1,261 @@
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <thread>
+
+#include <catch2/catch_test_macros.hpp>
+#include <rapidjson/document.h>
+
+#include "live_control.hpp"
+#include "live_protocol.hpp"
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+using TestSocket = SOCKET;
+constexpr TestSocket invalid_test_socket = INVALID_SOCKET;
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+using TestSocket = int;
+constexpr TestSocket invalid_test_socket = -1;
+#endif
+
+namespace
+{
+
+void close_socket(TestSocket socket) {
+    if (socket == invalid_test_socket) {
+        return;
+    }
+#ifdef _WIN32
+    closesocket(socket);
+#else
+    close(socket);
+#endif
+}
+
+bool send_all(TestSocket socket, std::string_view data) {
+    while (!data.empty()) {
+#ifdef _WIN32
+        const int written = ::send(
+            socket, data.data(), static_cast<int>(data.size()), 0);
+#else
+        const auto written = ::send(socket, data.data(), data.size(), 0);
+#endif
+        if (written <= 0) {
+            return false;
+        }
+        data.remove_prefix(static_cast<std::size_t>(written));
+    }
+    return true;
+}
+
+bool receive_exact(TestSocket socket, char* data, std::size_t size) {
+    while (size != 0) {
+#ifdef _WIN32
+        const int received = ::recv(
+            socket, data, static_cast<int>(size), 0);
+#else
+        const auto received = ::recv(socket, data, size, 0);
+#endif
+        if (received <= 0) {
+            return false;
+        }
+        data += received;
+        size -= static_cast<std::size_t>(received);
+    }
+    return true;
+}
+
+std::string request(
+    const ORL::viewer_live::LiveControlEndpoint& endpoint,
+    std::string_view token,
+    std::uint64_t id,
+    std::string_view method,
+    std::string_view params = "{}",
+    std::uint64_t expected_revision = 0)
+{
+    std::string payload = "{\"id\":" + std::to_string(id)
+        + ",\"token\":\"" + std::string{token}
+        + "\",\"method\":\"" + std::string{method}
+        + "\",\"params\":" + std::string{params};
+    if (expected_revision != 0) {
+        payload += ",\"expected_revision\":"
+            + std::to_string(expected_revision);
+    }
+    payload += "}";
+
+    TestSocket socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (socket == invalid_test_socket) {
+        return {};
+    }
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(endpoint.port);
+    inet_pton(AF_INET, endpoint.host.c_str(), &address.sin_addr);
+    if (::connect(
+            socket, reinterpret_cast<const sockaddr*>(&address),
+            sizeof(address)) != 0)
+    {
+        close_socket(socket);
+        return {};
+    }
+    std::string framed;
+    if (!ORL::viewer_live::encode_message(payload, framed)
+        || !send_all(socket, framed))
+    {
+        close_socket(socket);
+        return {};
+    }
+    char header[4]{};
+    if (!receive_exact(socket, header, sizeof(header))) {
+        close_socket(socket);
+        return {};
+    }
+    std::string response;
+    // Decode by reading one byte at a time after the fixed header. This test
+    // intentionally uses the public codec rather than duplicating byte order.
+    std::string frame(header, sizeof(header));
+    frame.reserve(4 + 1024);
+    std::uint32_t size =
+        (static_cast<std::uint32_t>(
+             static_cast<unsigned char>(header[0])) << 24)
+        | (static_cast<std::uint32_t>(
+             static_cast<unsigned char>(header[1])) << 16)
+        | (static_cast<std::uint32_t>(
+             static_cast<unsigned char>(header[2])) << 8)
+        | static_cast<std::uint32_t>(
+             static_cast<unsigned char>(header[3]));
+    if (size == 0 || size > ORL::viewer_live::kLiveMaxMessageSize) {
+        close_socket(socket);
+        return {};
+    }
+    frame.resize(4 + size);
+    if (!receive_exact(socket, frame.data() + 4, size)
+        || !ORL::viewer_live::decode_message(frame, response))
+    {
+        close_socket(socket);
+        return {};
+    }
+    close_socket(socket);
+    return response;
+}
+
+rapidjson::Document parse_response(const std::string& text) {
+    rapidjson::Document result;
+    result.Parse(text.data(), text.size());
+    return result;
+}
+
+} // namespace
+
+TEST_CASE("live protocol round trips bounded length frames", "[live][protocol]") {
+    std::string framed;
+    REQUIRE(ORL::viewer_live::encode_message("{}", framed));
+    std::string payload;
+    REQUIRE(ORL::viewer_live::decode_message(framed, payload));
+    REQUIRE(payload == "{}");
+
+    std::string error;
+    REQUIRE_FALSE(ORL::viewer_live::decode_message("\0\0\0\0", payload, &error));
+    REQUIRE_FALSE(error.empty());
+}
+
+TEST_CASE("live bridge dispatches on the owner thread and checks revisions",
+    "[live][bridge][conflict]")
+{
+    ORL::viewer_headless::Session session;
+    ORL::viewer_live::LiveControlBridge bridge(session);
+    ORL::viewer_live::LiveControlOptions options;
+    options.token = "test-token";
+    options.max_pending_requests = 4;
+    std::string error;
+    REQUIRE(bridge.start(options, &error));
+
+    const auto dispatch = [&](std::string_view token,
+                              std::uint64_t id,
+                              std::string_view method,
+                              std::string_view params = "{}",
+                              std::uint64_t expected_revision = 0) {
+        std::string response;
+        std::thread client([&] {
+            response = request(
+                bridge.endpoint(), token, id, method,
+                params, expected_revision);
+        });
+        for (int attempt = 0; attempt < 1000
+            && bridge.pending_requests() == 0; ++attempt)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        REQUIRE(bridge.process_pending() == 1);
+        client.join();
+        return parse_response(response);
+    };
+
+    auto info = dispatch("test-token", 1, "get_session_info");
+    REQUIRE(info.IsObject());
+    if (!info["ok"].GetBool()) {
+        UNSCOPED_INFO(info["error"]["code"].GetString());
+        UNSCOPED_INFO(info["error"]["message"].GetString());
+    }
+    REQUIRE(info["ok"].GetBool());
+    const auto revision = info["revision"].GetUint64();
+
+    auto unauthorized = dispatch("wrong-token", 2, "create_joint",
+        R"({"name":"blocked","translation":[0,0,0]})");
+    REQUIRE_FALSE(unauthorized["ok"].GetBool());
+    REQUIRE(unauthorized["error"]["code"].GetString()
+        == std::string{"unauthorized"});
+
+    auto created = dispatch("test-token", 3, "create_joint",
+        R"({"name":"root","translation":[0,0,0]})", revision);
+    REQUIRE(created["ok"].GetBool());
+
+    auto conflict = dispatch("test-token", 4, "create_joint",
+        R"({"name":"stale","translation":[0,1,0]})", revision);
+    REQUIRE_FALSE(conflict["ok"].GetBool());
+    REQUIRE(conflict["error"]["code"].GetString()
+        == std::string{"conflict"});
+
+    bridge.stop();
+    REQUIRE_FALSE(bridge.running());
+}
+
+TEST_CASE("live bridge publishes escaped endpoint metadata and cleans up",
+    "[live][lifecycle]")
+{
+    ORL::viewer_headless::Session session;
+    ORL::viewer_live::LiveControlBridge bridge(session);
+    ORL::viewer_live::LiveControlOptions options;
+    options.token = "token-with-quote-\"-and-slash-\\";
+    options.endpoint_file =
+        std::filesystem::temp_directory_path() / "orl_live_endpoint_test.json";
+    std::filesystem::remove(options.endpoint_file);
+
+    std::string error;
+    REQUIRE(bridge.start(options, &error));
+    REQUIRE(std::filesystem::exists(options.endpoint_file));
+
+    std::ifstream endpoint_file(options.endpoint_file);
+    std::string endpoint_text(
+        std::istreambuf_iterator<char>{endpoint_file}, {});
+    rapidjson::Document endpoint;
+    endpoint.Parse(endpoint_text.data(), endpoint_text.size());
+    REQUIRE(endpoint.IsObject());
+    REQUIRE(endpoint["host"].GetString() == std::string{"127.0.0.1"});
+    REQUIRE(endpoint["port"].GetUint() == bridge.endpoint().port);
+    REQUIRE(endpoint["token"].GetString() == options.token);
+
+    endpoint_file.close();
+    bridge.stop();
+    REQUIRE_FALSE(std::filesystem::exists(options.endpoint_file));
+}

@@ -20,6 +20,7 @@ public:
     AutoWeightFeature(vkkk::Scene& scene, ComponentManager& components, ComponentId weight_id,
         const Selection& selection);
 
+    void set_weight_id(ComponentId id) { weight_id = id; }
     void set_csr(MeshCsrFeature& feature);
     bool set_algorithm(std::string_view name);
     bool cycle_algorithm();

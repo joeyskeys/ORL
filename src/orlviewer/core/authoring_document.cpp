@@ -70,6 +70,7 @@ void AuthoringDocument::clear() {
     ++graph_revision_;
     ++selection_revision_;
     coordinate_frame_ = frame_gl;
+    touch_revision();
 }
 
 AuthoringDocument::ComponentId AuthoringDocument::create_joint(
@@ -109,6 +110,8 @@ AuthoringDocument::ComponentId AuthoringDocument::create_joint(
     const auto id = components_.create_joint(std::move(name), joint);
     if (!id) {
         set_error(error, "A component with that name already exists");
+    } else {
+        touch_revision();
     }
     return id;
 }
@@ -117,7 +120,11 @@ AuthoringDocument::ComponentId AuthoringDocument::create_joint(
     std::string name,
     const orlrig::Joint& joint)
 {
-    return components_.create_joint(std::move(name), joint);
+    const auto id = components_.create_joint(std::move(name), joint);
+    if (id) {
+        touch_revision();
+    }
+    return id;
 }
 
 AuthoringDocument::ComponentId AuthoringDocument::create_locator(
@@ -133,6 +140,8 @@ AuthoringDocument::ComponentId AuthoringDocument::create_locator(
         std::move(name), orlrig::make_locator(world));
     if (!id) {
         set_error(error, "A component with that name already exists");
+    } else {
+        touch_revision();
     }
     return id;
 }
@@ -141,7 +150,11 @@ AuthoringDocument::ComponentId AuthoringDocument::create_locator(
     std::string name,
     const orlrig::Locator& locator)
 {
-    return components_.create_locator(std::move(name), locator);
+    const auto id = components_.create_locator(std::move(name), locator);
+    if (id) {
+        touch_revision();
+    }
+    return id;
 }
 
 AuthoringDocument::ComponentId AuthoringDocument::create_controller(
@@ -169,6 +182,7 @@ AuthoringDocument::ComponentId AuthoringDocument::create_controller(
         return {};
     }
     controller_shapes_.emplace(id.value, std::move(shape));
+    touch_revision();
     return id;
 }
 
@@ -194,36 +208,54 @@ AuthoringDocument::ComponentId AuthoringDocument::create_controller(
         return {};
     }
     controller_shapes_[id.value] = std::move(shape);
+    touch_revision();
     return id;
 }
 
 AuthoringDocument::ComponentId AuthoringDocument::create_curve(
     std::string name)
 {
-    return components_.create_curve(std::move(name));
+    const auto id = components_.create_curve(std::move(name));
+    if (id) {
+        touch_revision();
+    }
+    return id;
 }
 
 AuthoringDocument::ComponentId AuthoringDocument::create_weight(
     std::string name,
     orlrig::WeightData weight)
 {
-    return components_.create_weight(std::move(name), std::move(weight));
+    const auto id = components_.create_weight(
+        std::move(name), std::move(weight));
+    if (id) {
+        touch_revision();
+    }
+    return id;
 }
 
 AuthoringDocument::ComponentId AuthoringDocument::create_constraint(
     std::string name,
     orlrig::ConstraintData constraint)
 {
-    return components_.create_constraint(
+    const auto id = components_.create_constraint(
         std::move(name), std::move(constraint));
+    if (id) {
+        touch_revision();
+    }
+    return id;
 }
 
 AuthoringDocument::ComponentId AuthoringDocument::create_deformer(
     std::string name,
     orlrig::DeformerData deformer)
 {
-    return components_.create_deformer(
+    const auto id = components_.create_deformer(
         std::move(name), std::move(deformer));
+    if (id) {
+        touch_revision();
+    }
+    return id;
 }
 
 bool AuthoringDocument::destroy(ComponentId id) {
@@ -309,6 +341,7 @@ bool AuthoringDocument::destroy(ComponentId id) {
     if (selected_components_.size() != old_selection_size) {
         ++selection_revision_;
     }
+    touch_revision();
     return true;
 }
 
@@ -439,6 +472,35 @@ bool AuthoringDocument::set_joint_parent(
     }
     updated.parent = parent_index;
     *child_value = updated;
+    touch_revision();
+    return true;
+}
+
+bool AuthoringDocument::set_joint_world_translation(
+    ComponentId joint,
+    const glm::vec3& world,
+    std::string* error)
+{
+    const auto* meta = components_.find(joint);
+    if (meta == nullptr || meta->kind != orlrig::ComponentKind::Joint) {
+        return set_error(error, "Transform target must be a joint");
+    }
+    const auto index = components_.joint_index(joint);
+    const auto packed = components_.packed_joints();
+    auto* value = components_.joint(joint);
+    if (value == nullptr || index < 0
+        || static_cast<std::size_t>(index) >= packed.size())
+    {
+        return set_error(error, "Joint transform is unavailable");
+    }
+    auto world_matrix = orlrig::joint_world_matrix(packed, index);
+    world_matrix[3] = glm::vec4{world, 1.0f};
+    if (!orlrig::write_joint_world_matrix(
+            packed, index, world_matrix, *value))
+    {
+        return set_error(error, "Joint world transform cannot be decomposed");
+    }
+    touch_revision();
     return true;
 }
 
@@ -486,6 +548,7 @@ bool AuthoringDocument::attach_controller(
         value->xform = controller_world;
         value->input_xform = glm::mat4{1.0f};
     }
+    touch_revision();
     return true;
 }
 
@@ -506,6 +569,7 @@ bool AuthoringDocument::detach_controller(ComponentId controller) {
         target_controllers_.erase(target_controller);
     }
     controller_attachments_.erase(found);
+    touch_revision();
     return true;
 }
 
@@ -602,11 +666,13 @@ bool AuthoringDocument::set_controller_world_xform(
     }
     if (controller_attachment(controller) == nullptr) {
         value->input_xform = glm::inverse(value->xform) * world;
+        touch_revision();
         return true;
     }
     value->input_xform = glm::inverse(value->xform) * world;
     auto* attachment = &controller_attachments_.at(controller.value);
     attachment->input_drives_target = true;
+    touch_revision();
     return true;
 }
 
@@ -631,6 +697,7 @@ bool AuthoringDocument::set_controller_setup_world_xform(
     value->xform = world;
     value->input_xform = glm::mat4{1.0f};
     attachment->input_drives_target = false;
+    touch_revision();
     return true;
 }
 
@@ -655,6 +722,7 @@ bool AuthoringDocument::apply_controller_inputs(std::string* error) {
             return false;
         }
     }
+    touch_revision();
     return true;
 }
 
@@ -722,8 +790,12 @@ bool AuthoringDocument::bind_transform_parent(
         ? glm::inverse(inherited_parent) * child_value->xform
         : glm::mat4{1.0f};
     relation.enabled = true;
-    return components_.set_transform_parent(
+    const bool result = components_.set_transform_parent(
         std::move(relation), error);
+    if (result) {
+        touch_revision();
+    }
+    return result;
 }
 
 bool AuthoringDocument::clear_transform_parent(
@@ -760,6 +832,7 @@ bool AuthoringDocument::clear_transform_parent(
     if (maintain_world) {
         child_value->xform = world;
     }
+    touch_revision();
     return true;
 }
 
@@ -913,6 +986,7 @@ bool AuthoringDocument::mirror_joints(
     if (created != nullptr) {
         *created = std::move(created_ids);
     }
+    touch_revision();
     return true;
 }
 
@@ -1018,6 +1092,7 @@ bool AuthoringDocument::create_two_bone_ik(
     if (pole_controller != nullptr) {
         *pole_controller = pole;
     }
+    touch_revision();
     return true;
 }
 
@@ -1038,6 +1113,7 @@ bool AuthoringDocument::convert_coordinate_frame(
         attachment.xform = frame_convert_matrix(from, to, attachment.xform);
     }
     coordinate_frame_ = to;
+    touch_revision();
     return true;
 }
 
@@ -1047,6 +1123,7 @@ void AuthoringDocument::set_graph(orlgraph::GraphModule module) {
     staged_graphs_ = false;
     input_mappings_.clear();
     ++graph_revision_;
+    touch_revision();
 }
 
 void AuthoringDocument::set_stage_graphs(
@@ -1058,6 +1135,7 @@ void AuthoringDocument::set_stage_graphs(
     staged_graphs_ = true;
     input_mappings_.clear();
     ++graph_revision_;
+    touch_revision();
 }
 
 void AuthoringDocument::ensure_stage_graphs() {
@@ -1071,6 +1149,7 @@ void AuthoringDocument::ensure_stage_graphs() {
     solver_graph_.logical_abi_version = deformer_graph_.logical_abi_version;
     staged_graphs_ = true;
     ++graph_revision_;
+    touch_revision();
 }
 
 void AuthoringDocument::reset_project_graphs() {
@@ -1114,6 +1193,7 @@ bool AuthoringDocument::map_input(
             error, "Unknown graph input: " + graph_input.value);
     }
     input_mappings_[graph_input] = scene_input;
+    touch_revision();
     return true;
 }
 
@@ -1153,9 +1233,11 @@ void AuthoringDocument::set_role(std::string role_name, ComponentId id) {
     }
     if (!id) {
         roles_.erase(role_name);
+        touch_revision();
         return;
     }
     roles_[std::move(role_name)] = id;
+    touch_revision();
 }
 
 AuthoringDocument::ComponentId AuthoringDocument::role(
@@ -1188,6 +1270,7 @@ bool AuthoringDocument::select_components(
     }
     if (selected_components_ != previous) {
         ++selection_revision_;
+        touch_revision();
     }
     return true;
 }
@@ -1198,6 +1281,7 @@ void AuthoringDocument::clear_selection() {
     }
     selected_components_.clear();
     ++selection_revision_;
+    touch_revision();
 }
 
 bool AuthoringDocument::is_component_selected(ComponentId id) const {
@@ -1222,6 +1306,7 @@ bool AuthoringDocument::set_controller_shape(
         return set_error(error, "Unknown controller shape '" + shape + "'");
     }
     controller_shapes_[id.value] = std::move(shape);
+    touch_revision();
     return true;
 }
 
@@ -1233,6 +1318,7 @@ bool AuthoringDocument::adopt_coordinate_frame(
         return set_error(error, "Coordinate frame is invalid");
     }
     coordinate_frame_ = frame;
+    touch_revision();
     return true;
 }
 
@@ -1361,6 +1447,7 @@ bool AuthoringDocument::set_locator_world_xform_internal(
         }
     }
     value->xform = world;
+    touch_revision();
     return true;
 }
 
