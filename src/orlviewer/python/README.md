@@ -69,7 +69,7 @@ print(s.list("joint"))
 
 ## Control a running GUI
 
-Start the viewer with the opt-in, loopback-only bridge:
+Start the viewer with the optional, loopback-only bridge:
 
 ```powershell
 .\orl_viewer.exe --live-control --live-control-file=orl-live.json
@@ -89,8 +89,31 @@ with orlviewer.LiveSession.from_endpoint_file("orl-live.json") as gui:
 The bridge allowlists semantic operations and dispatches them on the GUI
 thread. It does not expose arbitrary remote Python evaluation.
 
+The bridge is off by default. In a Qt viewer with embedded Python, it can
+instead be started explicitly from the Script Editor:
+
+```python
+info = orl.start_live_control(
+    endpoint_file="orl-live.json",
+    # port=0 selects an available local port
+)
+print(info)
+```
+
+Use `orl.stop_live_control()` to stop it. `start_live_control()` returns the
+host, selected port, and authentication token; the optional endpoint file
+contains the same information for an external `LiveSession`.
+
 For trusted in-process DCC-style scripts, configure
 `ORL_BUILD_EMBEDDED_PYTHON=ON` and launch
 `orl_viewer.exe --python-script=script.py`. The script imports
 `orlviewer_live` and uses the same semantic operations. This is intentionally
 separate from the external client and is disabled by default.
+
+When the Qt viewer is built with `ORL_BUILD_EMBEDDED_PYTHON=ON`, the
+`Window > Script Editor` menu opens a standalone editor window. Its script
+editor and persistent REPL run on the GUI thread against the current viewer
+session, and display captured stdout/stderr in the output pane. Opening the
+window lazily starts the embedded interpreter when the viewer was not started
+with `--embedded-python`; the REPL starts with `orlviewer_live` available as
+`orl`.

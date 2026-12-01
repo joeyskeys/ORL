@@ -46,6 +46,9 @@
 #include "qt/hierarchy_outliner.hpp"
 #include "qt/node_graph_editor.hpp"
 #include "qt/property_editor.hpp"
+#if ORL_HAS_EMBEDDED_PYTHON
+#include "qt/script_editor_window.hpp"
+#endif
 #endif
 #include "ops/camera_switch_op.hpp"
 #include "ops/clear_scene_op.hpp"
@@ -165,7 +168,7 @@ ORL::Rhi::CameraState make_camera_state(const vkkk::Camera& camera) {
 
 struct StartupOptions {
     bool force_recompile = false;
-    bool live_control = false;
+    bool live_control = false; // The network listener is always opt-in.
     bool embedded_python = false;
     std::uint16_t live_control_port = 0;
     std::string live_control_token;
@@ -1199,8 +1202,64 @@ int main(int argc, char** argv) {
     }
     controls.attach(window_backend);
 
+    ORL::viewer_live::LiveControlBridge live_control(session);
+    std::atomic_bool live_wake_requested = false;
+    live_control.set_wake_callback(
+        [&window_backend, &live_wake_requested] {
+        live_wake_requested.store(true, std::memory_order_release);
+        // Interrupt a blocked native event wait without touching the
+        // session or renderer from the transport thread.
+        window_backend.wake_events();
+    });
+    live_control.set_changed_callback(
+        [&scene_graph, &selection, &components,
+            &refresh_gui_roles, &live_wake_requested] {
+            // Commands are already executing on this GUI thread. Refresh
+            // logical scene inputs and viewport selection after each
+            // semantic mutation before the next frame is built.
+            refresh_gui_roles();
+            components.prune_display_state();
+            scene_graph.refresh_scene_inputs();
+            selection.sync_from_document();
+            live_wake_requested.store(
+                true, std::memory_order_release);
+        });
+
 #if ORL_HAS_EMBEDDED_PYTHON
     std::unique_ptr<ORL::python::EmbeddedPythonHost> embedded_python;
+    const auto attach_embedded_live_control = [&] {
+        if (embedded_python == nullptr) {
+            return;
+        }
+        ORL::python::EmbeddedLiveControlCallbacks callbacks;
+        callbacks.start = [&live_control](
+            std::uint16_t port,
+            const std::string& token,
+            const std::filesystem::path& endpoint_file,
+            std::string* error) {
+            ORL::viewer_live::LiveControlOptions options;
+            options.port = port;
+            options.token = token;
+            options.endpoint_file = endpoint_file;
+            return live_control.start(options, error);
+        };
+        callbacks.stop = [&live_control] {
+            live_control.stop();
+        };
+        callbacks.running = [&live_control] {
+            return live_control.running();
+        };
+        callbacks.endpoint = [&live_control] {
+            const auto& endpoint = live_control.endpoint();
+            ORL::python::EmbeddedLiveControlEndpoint result;
+            result.host = endpoint.host;
+            result.port = endpoint.port;
+            result.token = endpoint.token;
+            return result;
+        };
+        embedded_python->set_live_control_callbacks(
+            std::move(callbacks));
+    };
     if (startup.embedded_python) {
         embedded_python = std::make_unique<ORL::python::EmbeddedPythonHost>(
             session.commands());
@@ -1211,6 +1270,7 @@ int main(int argc, char** argv) {
             controls.detach();
             return 1;
         }
+        attach_embedded_live_control();
         if (!startup.embedded_python_script.empty()
             && !embedded_python->run_file(
                 startup.embedded_python_script, &python_error))
@@ -1235,29 +1295,11 @@ int main(int argc, char** argv) {
     }
 #endif
 
-    ORL::viewer_live::LiveControlBridge live_control(session);
-    std::atomic_bool live_wake_requested = false;
+#if ORL_USE_QT6 && ORL_HAS_EMBEDDED_PYTHON
+    std::unique_ptr<ORL::ScriptEditorWindow> script_editor;
+#endif
+
     if (startup.live_control) {
-        live_control.set_wake_callback(
-            [&window_backend, &live_wake_requested] {
-            live_wake_requested.store(true, std::memory_order_release);
-            // Interrupt a blocked native event wait without touching the
-            // session or renderer from the transport thread.
-            window_backend.wake_events();
-        });
-        live_control.set_changed_callback(
-            [&scene_graph, &selection, &components,
-                &refresh_gui_roles, &live_wake_requested] {
-                // Commands are already executing on this GUI thread. Refresh
-                // logical scene inputs and viewport selection after each
-                // semantic mutation before the next frame is built.
-                refresh_gui_roles();
-                components.prune_display_state();
-                scene_graph.refresh_scene_inputs();
-                selection.sync_from_document();
-                live_wake_requested.store(
-                    true, std::memory_order_release);
-            });
         ORL::viewer_live::LiveControlOptions live_options;
         live_options.port = startup.live_control_port;
         live_options.token = startup.live_control_token;
@@ -1279,6 +1321,51 @@ int main(int argc, char** argv) {
     const bool always_hot =
         viewer_config.update_mode == ORL::ViewerUpdateMode::AlwaysHot;
     bool frame_requested = true;
+#if ORL_USE_QT6
+    window_backend.add_menu_action(
+        "Window", "Script Editor",
+        [&] {
+#if ORL_HAS_EMBEDDED_PYTHON
+            if (embedded_python == nullptr) {
+                embedded_python =
+                    std::make_unique<ORL::python::EmbeddedPythonHost>(
+                        session.commands());
+                std::string python_error;
+                if (!embedded_python->initialize(&python_error)) {
+                    QMessageBox::critical(
+                        window_backend.main_window(),
+                        QStringLiteral("Embedded Python"),
+                        QStringLiteral("Unable to start embedded Python:\n")
+                            + QString::fromStdString(python_error));
+                    embedded_python.reset();
+                    return;
+                }
+                attach_embedded_live_control();
+            }
+            if (script_editor == nullptr) {
+                script_editor = std::make_unique<ORL::ScriptEditorWindow>(
+                    *embedded_python,
+                    [&] {
+                        refresh_gui_roles();
+                        components.prune_display_state();
+                        scene_graph.refresh_scene_inputs();
+                        selection.sync_from_document();
+                        frame_requested = true;
+                    },
+                    window_backend.main_window());
+            }
+            script_editor->show_and_focus();
+            frame_requested = true;
+#else
+            QMessageBox::information(
+                window_backend.main_window(),
+                QStringLiteral("Embedded Python"),
+                QStringLiteral(
+                    "This viewer was built without "
+                    "ORL_BUILD_EMBEDDED_PYTHON."));
+#endif
+        });
+#endif
     int exit_code = 0;
     while (!adapter.should_close()) {
         if (live_wake_requested.exchange(

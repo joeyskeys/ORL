@@ -99,6 +99,12 @@ if(ORL_USE_QT6)
         node_graph/node_ops.cpp
         node_graph/node_ops.hpp
     )
+    if(ORL_BUILD_EMBEDDED_PYTHON)
+        target_sources(orl_viewer PRIVATE
+            qt/script_editor_window.cpp
+            qt/script_editor_window.hpp
+        )
+    endif()
     target_compile_definitions(orl_viewer PRIVATE ORL_USE_QT6=1)
     if(NOT TARGET Qt6::Widgets)
         find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
