@@ -377,4 +377,60 @@ std::array<double, 3> OpsSession::locator_translation(
     return {world.x, world.y, world.z};
 }
 
+viewer_core::SceneQuerySnapshot OpsSession::scene_snapshot(
+    bool include_data) const
+{
+    return session_.scene_snapshot(
+        viewer_core::SceneQueryOptions{include_data});
+}
+
+std::vector<viewer_core::QueryComponent> OpsSession::query_components(
+    const std::string& kind,
+    bool include_data) const
+{
+    return session_.list_components(
+        kind, viewer_core::SceneQueryOptions{include_data});
+}
+
+std::optional<viewer_core::QueryComponent> OpsSession::query_component(
+    const std::string& selector,
+    bool include_data) const
+{
+    return session_.get_component(
+        selector, viewer_core::SceneQueryOptions{include_data});
+}
+
+std::vector<viewer_core::QueryRef> OpsSession::query_selection() const {
+    return session_.get_selection();
+}
+
+std::vector<viewer_core::QueryRole> OpsSession::query_roles() const {
+    return session_.get_roles();
+}
+
+std::vector<viewer_core::QuerySceneMesh> OpsSession::query_scene_meshes(
+    bool include_data) const
+{
+    return session_.get_scene_meshes(
+        viewer_core::SceneQueryOptions{include_data});
+}
+
+std::vector<viewer_core::QuerySceneObject>
+OpsSession::query_scene_objects() const
+{
+    return session_.get_scene_objects();
+}
+
+std::vector<viewer_core::QueryGraph> OpsSession::query_graph(
+    const std::string& stage) const
+{
+    return session_.get_graph(stage);
+}
+
+std::vector<viewer_core::QueryInputMapping>
+OpsSession::query_input_mappings() const
+{
+    return session_.get_input_mappings();
+}
+
 } // namespace ORL::python

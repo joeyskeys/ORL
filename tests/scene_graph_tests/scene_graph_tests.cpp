@@ -511,6 +511,11 @@ TEST_CASE("control map separates window and panel bindings",
     controls.dispatch_event(event);
     REQUIRE(window_calls == 3);
     REQUIRE(graph_calls == 1);
+
+    controls.set_active_panel(std::string{ORL::kScriptEditorPanel});
+    controls.dispatch_event(event);
+    REQUIRE(window_calls == 3);
+    REQUIRE(graph_calls == 1);
 }
 
 TEST_CASE("control map keeps camera navigation live during modal ops",

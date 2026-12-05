@@ -10,6 +10,7 @@
 
 #include "convert.hpp"
 #include "ops_session.hpp"
+#include "scene_query_python.hpp"
 
 namespace nb = nanobind;
 using namespace ORL::python;
@@ -261,5 +262,121 @@ NB_MODULE(_orlviewer, m) {
             "Return (x, y, z) world translation for a joint.")
         .def("locator_translation",
             &OpsSession::locator_translation, nb::arg("name"),
-            "Return (x, y, z) world translation for a locator.");
+            "Return (x, y, z) world translation for a locator.")
+
+    // Canonical scene-query surface. These methods intentionally return only
+    // Python-native dictionaries/lists; the C++ DTOs and matrix convention
+    // stay private to the binding/core boundary.
+        .def("get_session_info",
+            [](const OpsSession& self) {
+                return query_value_to_python(
+                    ORL::viewer_core::to_session_info_value(
+                        self.scene_snapshot()));
+            },
+            "Return canonical session metadata, including epoch and revision.")
+        .def("get_scene_snapshot",
+            [](const OpsSession& self, bool include_data) {
+                return query_value_to_python(
+                    ORL::viewer_core::to_query_value(
+                        self.scene_snapshot(include_data)));
+            },
+            nb::arg("include_data") = false,
+            "Return the complete renderer-independent scene snapshot.")
+        .def("list_components",
+            [](const OpsSession& self,
+                const std::string& kind,
+                bool include_data) {
+                nb::list result;
+                for (const auto& component :
+                    self.query_components(kind, include_data))
+                {
+                    result.append(query_value_to_python(
+                        ORL::viewer_core::to_query_value(component)));
+                }
+                return result;
+            },
+            nb::arg("kind") = "",
+            nb::arg("include_data") = false,
+            "List rich component payloads in deterministic name/ID order.")
+        .def("get_component",
+            [](const OpsSession& self,
+                const std::string& selector,
+                bool include_data) -> nb::object {
+                const auto component =
+                    self.query_component(selector, include_data);
+                if (!component.has_value()) {
+                    return nb::none();
+                }
+                return query_value_to_python(
+                    ORL::viewer_core::to_query_value(*component));
+            },
+            nb::arg("selector"),
+            nb::arg("include_data") = false,
+            "Get a rich component by name or stable numeric ID.")
+        .def("get_selection",
+            [](const OpsSession& self) {
+                nb::list result;
+                for (const auto& ref : self.query_selection()) {
+                    result.append(query_value_to_python(
+                        ORL::viewer_core::to_query_value(ref)));
+                }
+                return result;
+            },
+            "Return the current selection as resolved component references.")
+        .def("get_roles",
+            [](const OpsSession& self) {
+                nb::list result;
+                for (const auto& role : self.query_roles()) {
+                    result.append(query_value_to_python(
+                        ORL::viewer_core::to_query_value(role)));
+                }
+                return result;
+            },
+            "Return named component roles in deterministic order.")
+        .def("get_scene_meshes",
+            [](const OpsSession& self, bool include_data) {
+                nb::list result;
+                for (const auto& mesh :
+                    self.query_scene_meshes(include_data))
+                {
+                    result.append(query_value_to_python(
+                        ORL::viewer_core::to_query_value(mesh)));
+                }
+                return result;
+            },
+            nb::arg("include_data") = false,
+            "Return scene mesh metadata and optional mesh arrays.")
+        .def("get_scene_objects",
+            [](const OpsSession& self) {
+                nb::list result;
+                for (const auto& object : self.query_scene_objects()) {
+                    result.append(query_value_to_python(
+                        ORL::viewer_core::to_query_value(object)));
+                }
+                return result;
+            },
+            "Return logical scene objects and model matrices.")
+        .def("get_graph",
+            [](const OpsSession& self, const std::string& stage) {
+                nb::list result;
+                for (const auto& graph : self.query_graph(stage)) {
+                    result.append(query_value_to_python(
+                        ORL::viewer_core::to_query_value(graph)));
+                }
+                return result;
+            },
+            nb::arg("stage") = "",
+            "Return authored solver/deformer graph metadata.")
+        .def("get_input_mappings",
+            [](const OpsSession& self) {
+                nb::list result;
+                for (const auto& mapping :
+                    self.query_input_mappings())
+                {
+                    result.append(query_value_to_python(
+                        ORL::viewer_core::to_query_value(mapping)));
+                }
+                return result;
+            },
+            "Return authored graph-to-scene input mappings.");
 }

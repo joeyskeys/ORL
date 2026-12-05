@@ -318,7 +318,9 @@ protected:
             return QObject::eventFilter(watched, event);
         }
         if (event->type() == QEvent::ApplicationDeactivate
-            || event->type() == QEvent::WindowDeactivate)
+            || event->type() == QEvent::WindowDeactivate
+            || event->type() == QEvent::FocusIn
+            || event->type() == QEvent::FocusOut)
         {
             owner_->reset_qt_key_state();
             return QObject::eventFilter(watched, event);
@@ -326,6 +328,12 @@ protected:
         if (event->type() != QEvent::KeyPress
             && event->type() != QEvent::KeyRelease)
         {
+            return QObject::eventFilter(watched, event);
+        }
+        if (owner_->active_panel() == kScriptEditorPanel) {
+            // Let the focused editor consume the event, but keep it out of
+            // the viewer's global shortcut and key-state machinery.
+            owner_->reset_qt_key_state();
             return QObject::eventFilter(watched, event);
         }
         if (QApplication::activeModalWidget() != nullptr) {
@@ -883,6 +891,9 @@ void ControlMap::dispatch_event(const InputEvent& event) {
 }
 
 bool ControlMap::dispatch(const InputEvent& event) {
+    if (active_panel() == kScriptEditorPanel) {
+        return false;
+    }
     if (auto* current = find_op(modal, &event)) {
         if (current->active && !current->active()) {
             if (modal_scope_active_) {

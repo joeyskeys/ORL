@@ -73,6 +73,24 @@ public:
     std::array<double, 3> locator_translation(
         const std::string& name) const;
 
+    viewer_core::SceneQuerySnapshot scene_snapshot(
+        bool include_data = false) const;
+    std::vector<viewer_core::QueryComponent> query_components(
+        const std::string& kind = {},
+        bool include_data = false) const;
+    std::optional<viewer_core::QueryComponent> query_component(
+        const std::string& selector,
+        bool include_data = false) const;
+    std::vector<viewer_core::QueryRef> query_selection() const;
+    std::vector<viewer_core::QueryRole> query_roles() const;
+    std::vector<viewer_core::QuerySceneMesh> query_scene_meshes(
+        bool include_data = false) const;
+    std::vector<viewer_core::QuerySceneObject> query_scene_objects() const;
+    std::vector<viewer_core::QueryGraph> query_graph(
+        const std::string& stage = {}) const;
+    std::vector<viewer_core::QueryInputMapping>
+    query_input_mappings() const;
+
     viewer_core::AuthoringDocument& document() {
         return session_.document();
     }

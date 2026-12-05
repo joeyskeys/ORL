@@ -208,6 +208,8 @@ TEST_CASE("live bridge dispatches on the owner thread and checks revisions",
         UNSCOPED_INFO(info["error"]["message"].GetString());
     }
     REQUIRE(info["ok"].GetBool());
+    REQUIRE(info["schema_version"].GetUint()
+        == ORL::viewer_core::kSceneQuerySchemaVersion);
     const auto revision = info["revision"].GetUint64();
 
     auto unauthorized = dispatch("wrong-token", 2, "create_joint",
@@ -219,6 +221,39 @@ TEST_CASE("live bridge dispatches on the owner thread and checks revisions",
     auto created = dispatch("test-token", 3, "create_joint",
         R"({"name":"root","translation":[0,0,0]})", revision);
     REQUIRE(created["ok"].GetBool());
+
+    auto info_after_create =
+        dispatch("test-token", 5, "get_session_info");
+    REQUIRE(info_after_create["ok"].GetBool());
+    REQUIRE(info_after_create["result"]["schema_version"].GetUint()
+        == ORL::viewer_core::kSceneQuerySchemaVersion);
+    REQUIRE(info_after_create["result"]["epoch"].GetUint64()
+        == session.epoch());
+
+    auto listed = dispatch("test-token", 6, "list_components",
+        R"({"kind":"joint"})");
+    REQUIRE(listed["ok"].GetBool());
+    REQUIRE(listed["result"]["components"].Size() == 1);
+    REQUIRE(listed["result"]["components"][0]["kind"].GetString()
+        == std::string{"joint"});
+    REQUIRE(listed["result"]["components"][0]["translation_available"]
+        .GetBool());
+    REQUIRE(listed["result"]["components"][0]["joint"]["world_matrix"]
+        .IsArray());
+
+    auto component = dispatch("test-token", 7, "get_component",
+        R"({"name":"root"})");
+    REQUIRE(component["ok"].GetBool());
+    REQUIRE(component["result"]["id"].GetUint64()
+        == created["result"]["id"].GetUint64());
+
+    auto selection = dispatch("test-token", 8, "get_selection");
+    REQUIRE(selection["ok"].GetBool());
+    REQUIRE(selection["result"]["selection"].IsArray());
+
+    auto snapshot = dispatch("test-token", 9, "get_scene_snapshot");
+    REQUIRE(snapshot["ok"].GetBool());
+    REQUIRE(snapshot["result"]["components"].IsArray());
 
     auto conflict = dispatch("test-token", 4, "create_joint",
         R"({"name":"stale","translation":[0,1,0]})", revision);

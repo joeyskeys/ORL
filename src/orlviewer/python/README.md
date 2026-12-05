@@ -67,6 +67,46 @@ s.create_ik("end")
 print(s.list("joint"))
 ```
 
+## Unified scene queries
+
+The headless binding, the embedded `orlviewer_live` module, and
+`LiveSession` use the same read-only query schema:
+
+```python
+print(s.get_session_info())
+print(s.get_component("mid"))
+print(s.get_selection())
+print(s.get_roles())
+print(s.get_scene_meshes())
+print(s.get_scene_objects())
+print(s.get_graph())
+print(s.get_input_mappings())
+snapshot = s.get_scene_snapshot()
+```
+
+Component results always contain `id`, `name`, `kind`, `selected`,
+`translation`, `translation_available`, and `parent`. Typed payloads are
+available under `joint`, `locator`, `controller`, `constraint`, `weight`, or
+`deformer`. References contain both stable `id` and resolved `name`.
+Components, roles, meshes, objects, and graph lists are deterministic.
+
+Matrices are normalized to nested 4x4 lists in row-major order:
+`matrix[row][column]`. This avoids exposing GLM's column-major storage
+layout. `schema_version`, `epoch`, and `revision` identify the schema and
+logical session state.
+
+Large arrays are metadata-only by default. Request mesh, weight, or deformer
+contents explicitly with `include_data=True`:
+
+```python
+mesh_metadata = s.get_scene_meshes()
+mesh_with_vertices = s.get_scene_meshes(include_data=True)
+component_with_weights = s.get_component("weights", include_data=True)
+```
+
+The live client exposes the same methods and fields; it only unwraps the
+named response arrays from the authenticated wire protocol.
+
 ## Control a running GUI
 
 Start the viewer with the optional, loopback-only bridge:

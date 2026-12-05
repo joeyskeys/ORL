@@ -42,6 +42,7 @@ class LiveSession:
         self.port = int(port)
         self.token = token
         self.timeout = timeout
+        self.schema_version: int | None = None
         self.epoch: int | None = None
         self.revision: int | None = None
         self._next_id = 1
@@ -117,6 +118,7 @@ class LiveSession:
         response = json.loads(
             _receive_exact(connection, size).decode("utf-8")
         )
+        self.schema_version = response.get("schema_version")
         self.epoch = response.get("epoch")
         self.revision = response.get("revision")
         if not response.get("ok", False):
@@ -141,14 +143,64 @@ class LiveSession:
     def get_session_info(self) -> dict[str, Any]:
         return self.command("get_session_info")
 
-    def list_components(self, kind: str = "") -> list[dict[str, Any]]:
-        result = self.command(
-            "list_components", {"kind": kind} if kind else {}
-        )
+    def get_scene_snapshot(self, *, include_data: bool = False) -> dict[str, Any]:
+        return dict(self.command(
+            "get_scene_snapshot", {"include_data": include_data}
+        ))
+
+    def list_components(
+        self,
+        kind: str = "",
+        *,
+        include_data: bool = False,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"include_data": include_data}
+        if kind:
+            params["kind"] = kind
+        result = self.command("list_components", params)
         return list(result.get("components", []))
 
-    def get_component(self, name: str) -> dict[str, Any]:
-        return dict(self.command("get_component", {"name": name}))
+    def get_component(
+        self,
+        name: str,
+        *,
+        include_data: bool = False,
+    ) -> dict[str, Any]:
+        return dict(self.command(
+            "get_component",
+            {"name": name, "include_data": include_data},
+        ))
+
+    def get_selection(self) -> list[dict[str, Any]]:
+        result = self.command("get_selection")
+        return list(result.get("selection", []))
+
+    def get_roles(self) -> list[dict[str, Any]]:
+        result = self.command("get_roles")
+        return list(result.get("roles", []))
+
+    def get_scene_meshes(
+        self,
+        *,
+        include_data: bool = False,
+    ) -> list[dict[str, Any]]:
+        result = self.command(
+            "get_scene_meshes", {"include_data": include_data}
+        )
+        return list(result.get("meshes", []))
+
+    def get_scene_objects(self) -> list[dict[str, Any]]:
+        result = self.command("get_scene_objects")
+        return list(result.get("objects", []))
+
+    def get_graph(self, stage: str = "") -> list[dict[str, Any]]:
+        params = {"stage": stage} if stage else {}
+        result = self.command("get_graph", params)
+        return list(result.get("graphs", []))
+
+    def get_input_mappings(self) -> list[dict[str, Any]]:
+        result = self.command("get_input_mappings")
+        return list(result.get("mappings", []))
 
     def new_project(self) -> None:
         self._mutate("new_project")

@@ -11,6 +11,7 @@
 
 #include "../core/authoring_document.hpp"
 #include "../core/semantic_command_facade.hpp"
+#include "../core/scene_query.hpp"
 
 namespace ORL::viewer_headless
 {
@@ -89,6 +90,23 @@ public:
     const std::vector<ComponentId>& selection() const {
         return document_.selection();
     }
+
+    viewer_core::SceneQuerySnapshot scene_snapshot(
+        viewer_core::SceneQueryOptions options = {}) const;
+    std::vector<viewer_core::QueryComponent> list_components(
+        std::string_view kind = {},
+        viewer_core::SceneQueryOptions options = {}) const;
+    std::optional<viewer_core::QueryComponent> get_component(
+        std::string_view selector,
+        viewer_core::SceneQueryOptions options = {}) const;
+    std::vector<viewer_core::QueryRef> get_selection() const;
+    std::vector<viewer_core::QueryRole> get_roles() const;
+    std::vector<viewer_core::QuerySceneMesh> get_scene_meshes(
+        viewer_core::SceneQueryOptions options = {}) const;
+    std::vector<viewer_core::QuerySceneObject> get_scene_objects() const;
+    std::vector<viewer_core::QueryGraph> get_graph(
+        std::string_view stage = {}) const;
+    std::vector<viewer_core::QueryInputMapping> get_input_mappings() const;
 
     bool mirror(
         viewer_core::MirrorAxis axis,

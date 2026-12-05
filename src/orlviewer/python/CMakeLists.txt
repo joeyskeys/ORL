@@ -169,6 +169,7 @@ if(ORL_BUILD_PYTHON_BINDINGS)
 nanobind_add_module(_orlviewer NOMINSIZE
     module.cpp
     ops_session.cpp
+    scene_query_python.cpp
 )
 
 target_include_directories(_orlviewer
@@ -251,7 +252,7 @@ if(ORL_BUILD_EMBEDDED_PYTHON)
             ${Python_INCLUDE_DIRS}
     )
     target_compile_features(orlviewer_embedded_python PUBLIC cxx_std_20)
-    target_link_libraries(orlviewer_embedded_python PUBLIC orlviewer_core)
+    target_link_libraries(orlviewer_embedded_python PUBLIC orlviewer_headless)
     if(WIN32)
         get_target_property(_orl_python_release
             Python::Python IMPORTED_IMPLIB_RELEASE)

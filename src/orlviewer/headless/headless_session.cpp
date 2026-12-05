@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdint>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include "../core/project_serialization.hpp"
@@ -46,6 +47,86 @@ std::uint64_t Session::revision() const {
     mix(document_.scene().revision());
     mix(static_cast<std::uint64_t>(document_.coordinate_frame().flag));
     return value;
+}
+
+viewer_core::SceneQuerySnapshot Session::scene_snapshot(
+    viewer_core::SceneQueryOptions options) const
+{
+    return viewer_core::build_scene_snapshot(
+        document_, backend_, epoch_, revision(), options);
+}
+
+std::vector<viewer_core::QueryComponent> Session::list_components(
+    std::string_view kind,
+    viewer_core::SceneQueryOptions options) const
+{
+    auto snapshot = scene_snapshot(options);
+    std::string filter{kind};
+    for (char& character : filter) {
+        character = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(character)));
+    }
+    if (filter.empty()) {
+        return std::move(snapshot.components);
+    }
+    std::vector<viewer_core::QueryComponent> result;
+    for (auto& component : snapshot.components) {
+        if (component.kind == filter) {
+            result.push_back(std::move(component));
+        }
+    }
+    return result;
+}
+
+std::optional<viewer_core::QueryComponent> Session::get_component(
+    std::string_view selector,
+    viewer_core::SceneQueryOptions options) const
+{
+    return viewer_core::find_component_query(
+        scene_snapshot(options), selector);
+}
+
+std::vector<viewer_core::QueryRef> Session::get_selection() const {
+    return scene_snapshot().selection;
+}
+
+std::vector<viewer_core::QueryRole> Session::get_roles() const {
+    return scene_snapshot().roles;
+}
+
+std::vector<viewer_core::QuerySceneMesh> Session::get_scene_meshes(
+    viewer_core::SceneQueryOptions options) const
+{
+    return scene_snapshot(options).scene_meshes;
+}
+
+std::vector<viewer_core::QuerySceneObject> Session::get_scene_objects() const {
+    return scene_snapshot().scene_objects;
+}
+
+std::vector<viewer_core::QueryGraph> Session::get_graph(
+    std::string_view stage) const
+{
+    auto graphs = scene_snapshot().graphs;
+    if (stage.empty()) {
+        return graphs;
+    }
+    std::string filter{stage};
+    for (char& character : filter) {
+        character = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(character)));
+    }
+    std::erase_if(graphs,
+        [&filter](const viewer_core::QueryGraph& graph) {
+            return graph.stage != filter;
+        });
+    return graphs;
+}
+
+std::vector<viewer_core::QueryInputMapping>
+Session::get_input_mappings() const
+{
+    return scene_snapshot().input_mappings;
 }
 
 void Session::new_project() {

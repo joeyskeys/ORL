@@ -6,6 +6,7 @@
 #include <string>
 #include <thread>
 
+#include "../headless/headless_session.hpp"
 #include "../core/semantic_command_facade.hpp"
 
 namespace ORL::python
@@ -39,6 +40,8 @@ struct EmbeddedLiveControlCallbacks {
 class EmbeddedPythonHost {
 public:
     explicit EmbeddedPythonHost(
+        viewer_headless::Session& session);
+    explicit EmbeddedPythonHost(
         viewer_core::SemanticCommandFacade& commands);
     ~EmbeddedPythonHost();
 
@@ -66,6 +69,7 @@ public:
 
 private:
     viewer_core::SemanticCommandFacade& commands_;
+    viewer_headless::Session* session_ = nullptr;
     void* main_thread_state_ = nullptr;
     std::thread::id owner_thread_;
     EmbeddedLiveControlCallbacks live_control_callbacks_;

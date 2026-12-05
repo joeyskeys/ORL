@@ -1,9 +1,11 @@
 #include "embedded_python.hpp"
 
 #include <array>
+#include <cctype>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 // The conda environment ships python311.lib but not python311_d.lib. The
@@ -20,6 +22,8 @@
 #undef ORL_PYTHON_DEBUG_WAS_DEFINED
 #endif
 
+#include "../core/scene_query.hpp"
+
 namespace ORL::python
 {
 namespace
@@ -29,11 +33,13 @@ using Commands = viewer_core::SemanticCommandFacade;
 using ComponentId = Commands::ComponentId;
 
 Commands* g_commands = nullptr;
+viewer_headless::Session* g_session = nullptr;
 bool g_module_registered = false;
 EmbeddedLiveControlCallbacks* g_live_control_callbacks = nullptr;
 
 struct ModuleState {
     Commands* commands = nullptr;
+    viewer_headless::Session* session = nullptr;
 };
 
 ModuleState* module_state(PyObject* self) {
@@ -48,6 +54,108 @@ Commands* commands_from_module(PyObject* self) {
 PyObject* runtime_error(const std::string& message) {
     PyErr_SetString(PyExc_RuntimeError, message.c_str());
     return nullptr;
+}
+
+PyObject* query_value_to_python(
+    const viewer_core::QueryValue& value)
+{
+    return std::visit(
+        [](const auto& current) -> PyObject* {
+            using ValueType = std::decay_t<decltype(current)>;
+            if constexpr (std::is_same_v<ValueType, std::monostate>) {
+                Py_INCREF(Py_None);
+                return Py_None;
+            } else if constexpr (std::is_same_v<ValueType, bool>) {
+                return PyBool_FromLong(current ? 1 : 0);
+            } else if constexpr (std::is_same_v<ValueType, std::int64_t>) {
+                return PyLong_FromLongLong(
+                    static_cast<long long>(current));
+            } else if constexpr (std::is_same_v<ValueType, std::uint64_t>) {
+                return PyLong_FromUnsignedLongLong(
+                    static_cast<unsigned long long>(current));
+            } else if constexpr (std::is_same_v<ValueType, double>) {
+                return PyFloat_FromDouble(current);
+            } else if constexpr (std::is_same_v<ValueType, std::string>) {
+                return PyUnicode_FromStringAndSize(
+                    current.data(),
+                    static_cast<Py_ssize_t>(current.size()));
+            } else if constexpr (
+                std::is_same_v<ValueType, viewer_core::QueryValue::Array>)
+            {
+                PyObject* result = PyList_New(0);
+                if (result == nullptr) {
+                    return nullptr;
+                }
+                for (const auto& item : current) {
+                    PyObject* converted = query_value_to_python(item);
+                    if (converted == nullptr
+                        || PyList_Append(result, converted) != 0)
+                    {
+                        Py_XDECREF(converted);
+                        Py_DECREF(result);
+                        return nullptr;
+                    }
+                    Py_DECREF(converted);
+                }
+                return result;
+            } else if constexpr (
+                std::is_same_v<ValueType, viewer_core::QueryValue::Object>)
+            {
+                PyObject* result = PyDict_New();
+                if (result == nullptr) {
+                    return nullptr;
+                }
+                for (const auto& [key, item] : current) {
+                    PyObject* converted = query_value_to_python(item);
+                    if (converted == nullptr
+                        || PyDict_SetItemString(
+                            result, key.c_str(), converted) != 0)
+                    {
+                        Py_XDECREF(converted);
+                        Py_DECREF(result);
+                        return nullptr;
+                    }
+                    Py_DECREF(converted);
+                }
+                return result;
+            } else {
+                Py_INCREF(Py_None);
+                return Py_None;
+            }
+        },
+        value.value);
+}
+
+bool query_value_add(
+    PyObject* result,
+    const char* key,
+    const viewer_core::QueryValue& value)
+{
+    PyObject* converted = query_value_to_python(value);
+    if (converted == nullptr) {
+        return false;
+    }
+    const int status = PyDict_SetItemString(result, key, converted);
+    Py_DECREF(converted);
+    return status == 0;
+}
+
+viewer_core::SceneQuerySnapshot module_scene_snapshot(
+    PyObject* self,
+    bool include_data)
+{
+    auto* state = module_state(self);
+    if (state == nullptr || state->commands == nullptr) {
+        return {};
+    }
+    if (state->session != nullptr) {
+        return state->session->scene_snapshot(
+            viewer_core::SceneQueryOptions{include_data});
+    }
+    return viewer_core::build_scene_snapshot(
+        state->commands->document(), "cpu", 1,
+        state->commands->revision(),
+        viewer_core::SceneQueryOptions{include_data});
 }
 
 PyObject* live_endpoint_dict(
@@ -421,10 +529,11 @@ PyObject* py_list_components(
     PyObject* kwargs)
 {
     const char* kind = "";
-    static const char* keywords[] = {"kind", nullptr};
+    int include_data = 0;
+    static const char* keywords[] = {"kind", "include_data", nullptr};
     if (!PyArg_ParseTupleAndKeywords(
-            args, kwargs, "|s:list_components",
-            const_cast<char**>(keywords), &kind))
+            args, kwargs, "|sp:list_components",
+            const_cast<char**>(keywords), &kind, &include_data))
     {
         return nullptr;
     }
@@ -432,36 +541,28 @@ PyObject* py_list_components(
     if (commands == nullptr) {
         return nullptr;
     }
+    const auto snapshot = module_scene_snapshot(self, include_data != 0);
+    std::string filter{kind};
+    for (char& character : filter) {
+        character = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(character)));
+    }
     PyObject* result = PyList_New(0);
     if (result == nullptr) {
         return nullptr;
     }
-    commands->document().components().for_each(
-        [&](const orlrig::Component& component) {
-            // Keep filtering in Python-friendly terms without exposing the
-            // C++ enum.
-            const char* component_kind =
-                component.kind == orlrig::ComponentKind::Joint ? "joint"
-                : component.kind == orlrig::ComponentKind::Locator ? "locator"
-                : component.kind == orlrig::ComponentKind::Controller
-                    ? "controller"
-                : component.kind == orlrig::ComponentKind::Constraint
-                    ? "constraint"
-                : component.kind == orlrig::ComponentKind::Curve ? "curve"
-                : component.kind == orlrig::ComponentKind::Weight ? "weight"
-                : "deformer";
-            if (*kind != '\0' && std::string{kind} != component_kind) {
-                return;
-            }
-            PyObject* value = component_dict(*commands, component.id);
-            if (value != nullptr) {
-                PyList_Append(result, value);
-                Py_DECREF(value);
-            }
-        });
-    if (PyErr_Occurred()) {
-        Py_DECREF(result);
-        return nullptr;
+    for (const auto& component : snapshot.components) {
+        if (!filter.empty() && component.kind != filter) {
+            continue;
+        }
+        PyObject* value = query_value_to_python(
+            viewer_core::to_query_value(component));
+        if (value == nullptr || PyList_Append(result, value) != 0) {
+            Py_XDECREF(value);
+            Py_DECREF(result);
+            return nullptr;
+        }
+        Py_DECREF(value);
     }
     return result;
 }
@@ -471,19 +572,220 @@ PyObject* py_get_session_info(PyObject* self, PyObject*) {
     if (commands == nullptr) {
         return nullptr;
     }
-    PyObject* result = PyDict_New();
+    return query_value_to_python(
+        viewer_core::to_session_info_value(
+            module_scene_snapshot(self, false)));
+}
+
+PyObject* py_get_scene_snapshot(
+    PyObject* self,
+    PyObject* args,
+    PyObject* kwargs)
+{
+    int include_data = 0;
+    static const char* keywords[] = {"include_data", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "|p:get_scene_snapshot",
+            const_cast<char**>(keywords), &include_data))
+    {
+        return nullptr;
+    }
+    if (require_commands(self) == nullptr) {
+        return nullptr;
+    }
+    return query_value_to_python(
+        viewer_core::to_query_value(
+            module_scene_snapshot(self, include_data != 0)));
+}
+
+PyObject* py_get_component(
+    PyObject* self,
+    PyObject* args,
+    PyObject* kwargs)
+{
+    const char* selector = nullptr;
+    int include_data = 0;
+    static const char* keywords[] = {
+        "selector", "include_data", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "s|p:get_component",
+            const_cast<char**>(keywords), &selector, &include_data))
+    {
+        return nullptr;
+    }
+    if (require_commands(self) == nullptr) {
+        return nullptr;
+    }
+    const auto snapshot = module_scene_snapshot(self, include_data != 0);
+    const auto component =
+        viewer_core::find_component_query(snapshot, selector);
+    if (!component.has_value()) {
+        Py_RETURN_NONE;
+    }
+    return query_value_to_python(
+        viewer_core::to_query_value(*component));
+}
+
+PyObject* py_get_selection(PyObject* self, PyObject*) {
+    if (require_commands(self) == nullptr) {
+        return nullptr;
+    }
+    const auto snapshot = module_scene_snapshot(self, false);
+    PyObject* result = PyList_New(0);
     if (result == nullptr) {
         return nullptr;
     }
-    if (PyDict_SetItemString(
-            result, "revision",
-            PyLong_FromUnsignedLongLong(commands->revision())) != 0
-        || PyDict_SetItemString(
-            result, "component_count",
-            PyLong_FromSize_t(commands->document().components().size())) != 0)
-    {
-        Py_DECREF(result);
+    for (const auto& ref : snapshot.selection) {
+        PyObject* value = query_value_to_python(
+            viewer_core::to_query_value(ref));
+        if (value == nullptr || PyList_Append(result, value) != 0) {
+            Py_XDECREF(value);
+            Py_DECREF(result);
+            return nullptr;
+        }
+        Py_DECREF(value);
+    }
+    return result;
+}
+
+PyObject* py_get_roles(PyObject* self, PyObject*) {
+    if (require_commands(self) == nullptr) {
         return nullptr;
+    }
+    const auto snapshot = module_scene_snapshot(self, false);
+    PyObject* result = PyList_New(0);
+    if (result == nullptr) {
+        return nullptr;
+    }
+    for (const auto& role : snapshot.roles) {
+        PyObject* value = query_value_to_python(
+            viewer_core::to_query_value(role));
+        if (value == nullptr || PyList_Append(result, value) != 0) {
+            Py_XDECREF(value);
+            Py_DECREF(result);
+            return nullptr;
+        }
+        Py_DECREF(value);
+    }
+    return result;
+}
+
+PyObject* py_get_scene_meshes(
+    PyObject* self,
+    PyObject* args,
+    PyObject* kwargs)
+{
+    int include_data = 0;
+    static const char* keywords[] = {"include_data", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "|p:get_scene_meshes",
+            const_cast<char**>(keywords), &include_data))
+    {
+        return nullptr;
+    }
+    if (require_commands(self) == nullptr) {
+        return nullptr;
+    }
+    const auto snapshot = module_scene_snapshot(self, include_data != 0);
+    PyObject* result = PyList_New(0);
+    if (result == nullptr) {
+        return nullptr;
+    }
+    for (const auto& mesh : snapshot.scene_meshes) {
+        PyObject* value = query_value_to_python(
+            viewer_core::to_query_value(mesh));
+        if (value == nullptr || PyList_Append(result, value) != 0) {
+            Py_XDECREF(value);
+            Py_DECREF(result);
+            return nullptr;
+        }
+        Py_DECREF(value);
+    }
+    return result;
+}
+
+PyObject* py_get_scene_objects(PyObject* self, PyObject*) {
+    if (require_commands(self) == nullptr) {
+        return nullptr;
+    }
+    const auto snapshot = module_scene_snapshot(self, false);
+    PyObject* result = PyList_New(0);
+    if (result == nullptr) {
+        return nullptr;
+    }
+    for (const auto& object : snapshot.scene_objects) {
+        PyObject* value = query_value_to_python(
+            viewer_core::to_query_value(object));
+        if (value == nullptr || PyList_Append(result, value) != 0) {
+            Py_XDECREF(value);
+            Py_DECREF(result);
+            return nullptr;
+        }
+        Py_DECREF(value);
+    }
+    return result;
+}
+
+PyObject* py_get_graph(
+    PyObject* self,
+    PyObject* args,
+    PyObject* kwargs)
+{
+    const char* stage = "";
+    static const char* keywords[] = {"stage", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "|s:get_graph",
+            const_cast<char**>(keywords), &stage))
+    {
+        return nullptr;
+    }
+    if (require_commands(self) == nullptr) {
+        return nullptr;
+    }
+    auto snapshot = module_scene_snapshot(self, false);
+    std::string filter{stage};
+    for (char& character : filter) {
+        character = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(character)));
+    }
+    PyObject* result = PyList_New(0);
+    if (result == nullptr) {
+        return nullptr;
+    }
+    for (const auto& graph : snapshot.graphs) {
+        if (!filter.empty() && graph.stage != filter) {
+            continue;
+        }
+        PyObject* value = query_value_to_python(
+            viewer_core::to_query_value(graph));
+        if (value == nullptr || PyList_Append(result, value) != 0) {
+            Py_XDECREF(value);
+            Py_DECREF(result);
+            return nullptr;
+        }
+        Py_DECREF(value);
+    }
+    return result;
+}
+
+PyObject* py_get_input_mappings(PyObject* self, PyObject*) {
+    if (require_commands(self) == nullptr) {
+        return nullptr;
+    }
+    const auto snapshot = module_scene_snapshot(self, false);
+    PyObject* result = PyList_New(0);
+    if (result == nullptr) {
+        return nullptr;
+    }
+    for (const auto& mapping : snapshot.input_mappings) {
+        PyObject* value = query_value_to_python(
+            viewer_core::to_query_value(mapping));
+        if (value == nullptr || PyList_Append(result, value) != 0) {
+            Py_XDECREF(value);
+            Py_DECREF(result);
+            return nullptr;
+        }
+        Py_DECREF(value);
     }
     return result;
 }
@@ -616,6 +918,30 @@ PyMethodDef module_methods[] = {
         METH_VARARGS | METH_KEYWORDS, "List shared components."},
     {"get_session_info", py_get_session_info, METH_NOARGS,
         "Return shared session metadata."},
+    {"get_scene_snapshot",
+        reinterpret_cast<PyCFunction>(py_get_scene_snapshot),
+        METH_VARARGS | METH_KEYWORDS,
+        "Return the complete shared scene snapshot."},
+    {"get_component",
+        reinterpret_cast<PyCFunction>(py_get_component),
+        METH_VARARGS | METH_KEYWORDS,
+        "Return a rich component by name or numeric ID."},
+    {"get_selection", py_get_selection, METH_NOARGS,
+        "Return the current selection as component references."},
+    {"get_roles", py_get_roles, METH_NOARGS,
+        "Return named component roles."},
+    {"get_scene_meshes",
+        reinterpret_cast<PyCFunction>(py_get_scene_meshes),
+        METH_VARARGS | METH_KEYWORDS,
+        "Return scene meshes and optional mesh arrays."},
+    {"get_scene_objects", py_get_scene_objects, METH_NOARGS,
+        "Return scene objects and model matrices."},
+    {"get_graph",
+        reinterpret_cast<PyCFunction>(py_get_graph),
+        METH_VARARGS | METH_KEYWORDS,
+        "Return authored graph metadata."},
+    {"get_input_mappings", py_get_input_mappings, METH_NOARGS,
+        "Return authored graph input mappings."},
     {nullptr, nullptr, 0, nullptr},
 };
 
@@ -635,6 +961,7 @@ PyMODINIT_FUNC PyInit_orlviewer_live() {
     PyObject* module = PyModule_Create(&module_definition);
     if (module != nullptr) {
         module_state(module)->commands = g_commands;
+        module_state(module)->session = g_session;
     }
     return module;
 }
@@ -807,6 +1134,14 @@ bool run_python_code(
 } // namespace
 
 EmbeddedPythonHost::EmbeddedPythonHost(
+    viewer_headless::Session& session)
+    : commands_(session.commands())
+    , session_(&session)
+    , owner_thread_(std::this_thread::get_id())
+{
+}
+
+EmbeddedPythonHost::EmbeddedPythonHost(
     viewer_core::SemanticCommandFacade& commands)
     : commands_(commands)
     , owner_thread_(std::this_thread::get_id())
@@ -834,12 +1169,14 @@ bool EmbeddedPythonHost::initialize(std::string* error) {
         return false;
     }
     g_commands = &commands_;
+    g_session = session_;
     g_live_control_callbacks = &live_control_callbacks_;
     if (!g_module_registered) {
         if (PyImport_AppendInittab(
                 "orlviewer_live", &PyInit_orlviewer_live) == -1)
         {
             g_commands = nullptr;
+            g_session = nullptr;
             g_live_control_callbacks = nullptr;
             if (error != nullptr) {
                 *error = "Unable to register the embedded ORL Python module";
@@ -851,6 +1188,7 @@ bool EmbeddedPythonHost::initialize(std::string* error) {
     Py_Initialize();
     if (!Py_IsInitialized()) {
         g_commands = nullptr;
+        g_session = nullptr;
         g_live_control_callbacks = nullptr;
         if (error != nullptr) {
             *error = "Unable to initialize CPython";
@@ -959,6 +1297,7 @@ void EmbeddedPythonHost::shutdown() {
     main_thread_state_ = nullptr;
     initialized_ = false;
     g_commands = nullptr;
+    g_session = nullptr;
     if (g_live_control_callbacks == &live_control_callbacks_) {
         g_live_control_callbacks = nullptr;
     }

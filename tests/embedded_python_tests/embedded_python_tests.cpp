@@ -19,6 +19,12 @@ TEST_CASE("embedded Python uses the shared semantic document",
         "root = orl.create_joint('root', (0, 1, 0))\n"
         "assert root['name'] == 'root'\n"
         "assert orl.get_session_info()['component_count'] == 1\n"
+        "snapshot = orl.get_scene_snapshot()\n"
+        "assert snapshot['schema_version'] == 1\n"
+        "assert snapshot['components'][0]['joint']['world_translation'] == [0.0, 1.0, 0.0]\n"
+        "assert orl.get_component('root')['kind'] == 'joint'\n"
+        "assert orl.get_selection() == []\n"
+        "assert orl.get_roles() == []\n"
         "assert not orl.live_control_status()['available']\n",
         &error));
     REQUIRE(document.components().find("root") != nullptr);

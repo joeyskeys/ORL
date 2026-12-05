@@ -9,7 +9,10 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QShortcut>
 #include <QSplitter>
+#include <QTextCursor>
+#include <QTextDocumentFragment>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -43,9 +46,15 @@ ScriptEditorWindow::ScriptEditorWindow(
 
     auto* script_toolbar = new QHBoxLayout();
     auto* run_button = new QPushButton(QStringLiteral("Run Script"), central);
+    auto* run_selection_button =
+        new QPushButton(QStringLiteral("Run Selection"), central);
     auto* clear_button = new QPushButton(QStringLiteral("Clear Output"), central);
+    run_selection_button->setToolTip(
+        QStringLiteral("Run the selected script (Ctrl+Enter)"));
+    run_selection_button->setEnabled(false);
     status_label_ = new QLabel(QStringLiteral("Ready"), central);
     script_toolbar->addWidget(run_button);
+    script_toolbar->addWidget(run_selection_button);
     script_toolbar->addWidget(clear_button);
     script_toolbar->addStretch();
     script_toolbar->addWidget(status_label_);
@@ -57,6 +66,24 @@ ScriptEditorWindow::ScriptEditorWindow(
         QStringLiteral("Write Python using the current ORL session..."));
     script_editor_->setPlainText(
         QStringLiteral("import orlviewer_live as orl\n\n"));
+
+    const auto add_run_selection_shortcut = [this](Qt::Key key) {
+        auto* shortcut = new QShortcut(
+            QKeySequence(Qt::CTRL | key), script_editor_);
+        // Keep Ctrl+Enter local to the script text editor. In particular, it
+        // must not become another application-wide viewer shortcut.
+        shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(shortcut, &QShortcut::activated,
+            this, &ScriptEditorWindow::run_selected_script);
+    };
+    add_run_selection_shortcut(Qt::Key_Return);
+    add_run_selection_shortcut(Qt::Key_Enter);
+
+    connect(script_editor_, &QPlainTextEdit::selectionChanged,
+        this, [this, run_selection_button] {
+            run_selection_button->setEnabled(
+                script_editor_->textCursor().hasSelection());
+        });
 
     output_view_ = new QPlainTextEdit(splitter);
     output_view_->setReadOnly(true);
@@ -82,6 +109,8 @@ ScriptEditorWindow::ScriptEditorWindow(
 
     connect(run_button, &QPushButton::clicked,
         this, &ScriptEditorWindow::run_script);
+    connect(run_selection_button, &QPushButton::clicked,
+        this, &ScriptEditorWindow::run_selected_script);
     connect(clear_button, &QPushButton::clicked,
         this, &ScriptEditorWindow::clear_output);
     connect(repl_button, &QPushButton::clicked,
@@ -110,16 +139,34 @@ void ScriptEditorWindow::show_and_focus() {
 
 void ScriptEditorWindow::run_script() {
     const auto script = script_editor_->toPlainText().toUtf8();
+    run_source(
+        std::string(script.constData(), static_cast<std::size_t>(script.size())),
+        "Script");
+}
+
+void ScriptEditorWindow::run_selected_script() {
+    const auto cursor = script_editor_->textCursor();
+    if (!cursor.hasSelection()) {
+        status_label_->setText(QStringLiteral("No script selected"));
+        return;
+    }
+    const auto script = cursor.selection().toPlainText().toUtf8();
+    run_source(
+        std::string(script.constData(), static_cast<std::size_t>(script.size())),
+        "Selection");
+}
+
+void ScriptEditorWindow::run_source(
+    const std::string& source, const char* label)
+{
     std::string error;
     std::string output;
-    const bool ok = python_.run_string(
-        std::string(script.constData(), static_cast<std::size_t>(script.size())),
-        &error,
-        &output);
+    const bool ok = python_.run_string(source, &error, &output);
     append_output(output, error);
+    const auto status_prefix = QString::fromUtf8(label);
     status_label_->setText(
-        ok ? QStringLiteral("Script completed")
-           : QStringLiteral("Script failed"));
+        ok ? status_prefix + QStringLiteral(" completed")
+           : status_prefix + QStringLiteral(" failed"));
     if (refresh_callback_) {
         refresh_callback_();
     }

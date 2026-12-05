@@ -904,9 +904,13 @@ int main(int argc, char** argv) {
         return panel != nullptr && focused != nullptr
             && (focused == panel || panel->isAncestorOf(focused));
     };
+    QWidget* script_editor_focus_root = nullptr;
     controls.set_active_panel_provider(
         [node_graph_editor, hierarchy_outliner, property_editor,
-            panel_has_focus] {
+            panel_has_focus, &script_editor_focus_root] {
+            if (panel_has_focus(script_editor_focus_root)) {
+                return std::string{ORL::kScriptEditorPanel};
+            }
             if (panel_has_focus(node_graph_editor)) {
                 return std::string{"node_graph"};
             }
@@ -1262,7 +1266,7 @@ int main(int argc, char** argv) {
     };
     if (startup.embedded_python) {
         embedded_python = std::make_unique<ORL::python::EmbeddedPythonHost>(
-            session.commands());
+            session);
         std::string python_error;
         if (!embedded_python->initialize(&python_error)) {
             std::cerr << "Failed to initialize embedded Python: "
@@ -1329,7 +1333,7 @@ int main(int argc, char** argv) {
             if (embedded_python == nullptr) {
                 embedded_python =
                     std::make_unique<ORL::python::EmbeddedPythonHost>(
-                        session.commands());
+                        session);
                 std::string python_error;
                 if (!embedded_python->initialize(&python_error)) {
                     QMessageBox::critical(
@@ -1353,6 +1357,7 @@ int main(int argc, char** argv) {
                         frame_requested = true;
                     },
                     window_backend.main_window());
+                script_editor_focus_root = script_editor.get();
             }
             script_editor->show_and_focus();
             frame_requested = true;

@@ -30,6 +30,8 @@ public:
 
 private:
     void run_script();
+    void run_selected_script();
+    void run_source(const std::string& source, const char* label);
     void run_repl_command();
     void clear_output();
     void append_output(

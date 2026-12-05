@@ -26,6 +26,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -199,6 +200,11 @@ std::string response(
     auto& allocator = document.GetAllocator();
     document.AddMember("id", id, allocator);
     document.AddMember("ok", ok, allocator);
+    document.AddMember(
+        "schema_version",
+        static_cast<std::uint64_t>(
+            viewer_core::kSceneQuerySchemaVersion),
+        allocator);
     document.AddMember("epoch", epoch, allocator);
     document.AddMember("revision", revision, allocator);
     if (ok) {
@@ -324,6 +330,52 @@ std::string kind_name(orlrig::ComponentKind kind) {
     return "unknown";
 }
 
+Json query_value_json(
+    const viewer_core::QueryValue& value,
+    Allocator& allocator)
+{
+    return std::visit(
+        [&allocator](const auto& current) -> Json {
+            using ValueType = std::decay_t<decltype(current)>;
+            if constexpr (std::is_same_v<ValueType, std::monostate>) {
+                return Json{};
+            } else if constexpr (std::is_same_v<ValueType, bool>) {
+                return Json{current};
+            } else if constexpr (std::is_same_v<ValueType, std::int64_t>) {
+                return Json{current};
+            } else if constexpr (std::is_same_v<ValueType, std::uint64_t>) {
+                return Json{current};
+            } else if constexpr (std::is_same_v<ValueType, double>) {
+                return Json{current};
+            } else if constexpr (std::is_same_v<ValueType, std::string>) {
+                return json_string(current, allocator);
+            } else if constexpr (
+                std::is_same_v<ValueType, viewer_core::QueryValue::Array>)
+            {
+                Json result(rapidjson::kArrayType);
+                for (const auto& item : current) {
+                    result.PushBack(
+                        query_value_json(item, allocator), allocator);
+                }
+                return result;
+            } else if constexpr (
+                std::is_same_v<ValueType, viewer_core::QueryValue::Object>)
+            {
+                Json result(rapidjson::kObjectType);
+                for (const auto& [key, item] : current) {
+                    result.AddMember(
+                        json_string(key, allocator),
+                        query_value_json(item, allocator),
+                        allocator);
+                }
+                return result;
+            } else {
+                return Json{};
+            }
+        },
+        value.value);
+}
+
 const orlrig::Component* find_component(
     const viewer_headless::Session& session,
     const Json* object,
@@ -369,44 +421,19 @@ std::string unique_name(
 Json component_value(
     const viewer_headless::Session& session,
     const orlrig::Component& component,
-    Allocator& allocator)
+    Allocator& allocator,
+    viewer_core::SceneQueryOptions options = {})
 {
-    Json result(rapidjson::kObjectType);
-    result.AddMember("id", component.id.value, allocator);
-    result.AddMember(
-        "name", json_string(component.name, allocator), allocator);
-    const auto kind = kind_name(component.kind);
-    result.AddMember("kind", json_string(kind, allocator), allocator);
-
-    std::array<double, 3> translation{};
-    if (component.kind == orlrig::ComponentKind::Joint) {
-        const auto index =
-            session.document().components().joint_index(component.id);
-        const auto packed = session.document().components().packed_joints();
-        if (index >= 0 && static_cast<std::size_t>(index) < packed.size()) {
-            const auto world = glm::vec3{
-                orlrig::joint_world_matrix(packed, index)[3]};
-            translation = {world.x, world.y, world.z};
+    const auto snapshot = viewer_core::build_scene_snapshot(
+        session.document(), session.backend(), session.epoch(),
+        session.revision(), options);
+    for (const auto& value : snapshot.components) {
+        if (value.id == component.id.value) {
+            return query_value_json(
+                viewer_core::to_query_value(value), allocator);
         }
-    } else if (component.kind == orlrig::ComponentKind::Locator) {
-        if (const auto* locator =
-                session.document().components().locator(component.id);
-            locator != nullptr)
-        {
-            const auto world = glm::vec3{orlrig::locator_origin(*locator)};
-            translation = {world.x, world.y, world.z};
-        }
-    } else if (component.kind == orlrig::ComponentKind::Controller) {
-        const auto world = glm::vec3{
-            session.document().controller_world_xform(component.id)[3]};
-        translation = {world.x, world.y, world.z};
     }
-    Json position(rapidjson::kArrayType);
-    for (const auto value : translation) {
-        position.PushBack(value, allocator);
-    }
-    result.AddMember("translation", std::move(position), allocator);
-    return result;
+    return Json{rapidjson::kObjectType};
 }
 
 struct CommandResult {
@@ -493,27 +520,18 @@ CommandResult execute_command(
     const auto require_component = [&](const char* key) {
         return resolve_id(session, arguments, key);
     };
+    const auto include_data = [&]() {
+        const auto* value = member(arguments, "include_data");
+        return value != nullptr && value->IsBool() && value->GetBool();
+    };
 
     if (method == "get_session_info") {
-        result.AddMember(
-            "backend", json_string(session.backend(), allocator),
+        result = query_value_json(
+            viewer_core::to_session_info_value(
+                viewer_core::build_scene_snapshot(
+                    session.document(), session.backend(),
+                    session.epoch(), session.revision())),
             allocator);
-        result.AddMember(
-            "component_count",
-            static_cast<std::uint64_t>(session.document().components().size()),
-            allocator);
-        Json selected(rapidjson::kArrayType);
-        for (const auto id : session.document().selection()) {
-            if (const auto* component =
-                    session.document().components().find(id);
-                component != nullptr)
-            {
-                selected.PushBack(
-                    json_string(component->name, allocator),
-                    allocator);
-            }
-        }
-        result.AddMember("selection", std::move(selected), allocator);
         return success();
     }
 
@@ -524,17 +542,24 @@ CommandResult execute_command(
         {
             filter = value->GetString();
         }
-        Json components(rapidjson::kArrayType);
-        session.document().components().for_each(
-            [&](const orlrig::Component& component) {
-                if (!filter.empty() && kind_name(component.kind) != filter) {
-                    return;
-                }
-                components.PushBack(
-                    component_value(session, component,
-                                    allocator),
-                    allocator);
+        std::transform(filter.begin(), filter.end(), filter.begin(),
+            [](unsigned char character) {
+                return static_cast<char>(std::tolower(character));
             });
+        const auto snapshot = viewer_core::build_scene_snapshot(
+            session.document(), session.backend(), session.epoch(),
+            session.revision(),
+            viewer_core::SceneQueryOptions{include_data()});
+        Json components(rapidjson::kArrayType);
+        for (const auto& component : snapshot.components) {
+            if (!filter.empty() && component.kind != filter) {
+                continue;
+            }
+            components.PushBack(
+                query_value_json(
+                    viewer_core::to_query_value(component), allocator),
+                allocator);
+        }
         result.AddMember("components", std::move(components), allocator);
         return success();
     }
@@ -542,10 +567,136 @@ CommandResult execute_command(
     if (method == "get_component") {
         const auto* component = find_component(session, arguments);
         if (component == nullptr) {
+            if (const auto* selector = member(arguments, "selector");
+                selector != nullptr && selector->IsString())
+            {
+                component = session.document().components().find(
+                    selector->GetString());
+            }
+        }
+        if (component == nullptr) {
             return failure("not_found", "Component was not found");
         }
         result = component_value(session, *component,
-                                 allocator);
+                                 allocator,
+                                 viewer_core::SceneQueryOptions{
+                                     include_data()});
+        return success();
+    }
+
+    if (method == "get_scene_snapshot") {
+        result = query_value_json(
+            viewer_core::to_query_value(
+                viewer_core::build_scene_snapshot(
+                    session.document(), session.backend(),
+                    session.epoch(), session.revision(),
+                    viewer_core::SceneQueryOptions{include_data()})),
+            allocator);
+        return success();
+    }
+
+    if (method == "get_selection") {
+        const auto snapshot = viewer_core::build_scene_snapshot(
+            session.document(), session.backend(), session.epoch(),
+            session.revision());
+        Json values(rapidjson::kArrayType);
+        for (const auto& value : snapshot.selection) {
+            values.PushBack(
+                query_value_json(
+                    viewer_core::to_query_value(value), allocator),
+                allocator);
+        }
+        result.AddMember("selection", std::move(values), allocator);
+        return success();
+    }
+
+    if (method == "get_roles") {
+        const auto snapshot = viewer_core::build_scene_snapshot(
+            session.document(), session.backend(), session.epoch(),
+            session.revision());
+        Json values(rapidjson::kArrayType);
+        for (const auto& value : snapshot.roles) {
+            values.PushBack(
+                query_value_json(
+                    viewer_core::to_query_value(value), allocator),
+                allocator);
+        }
+        result.AddMember("roles", std::move(values), allocator);
+        return success();
+    }
+
+    if (method == "get_scene_meshes") {
+        const auto snapshot = viewer_core::build_scene_snapshot(
+            session.document(), session.backend(), session.epoch(),
+            session.revision(),
+            viewer_core::SceneQueryOptions{include_data()});
+        Json values(rapidjson::kArrayType);
+        for (const auto& value : snapshot.scene_meshes) {
+            values.PushBack(
+                query_value_json(
+                    viewer_core::to_query_value(value), allocator),
+                allocator);
+        }
+        result.AddMember("meshes", std::move(values), allocator);
+        return success();
+    }
+
+    if (method == "get_scene_objects") {
+        const auto snapshot = viewer_core::build_scene_snapshot(
+            session.document(), session.backend(), session.epoch(),
+            session.revision());
+        Json values(rapidjson::kArrayType);
+        for (const auto& value : snapshot.scene_objects) {
+            values.PushBack(
+                query_value_json(
+                    viewer_core::to_query_value(value), allocator),
+                allocator);
+        }
+        result.AddMember("objects", std::move(values), allocator);
+        return success();
+    }
+
+    if (method == "get_graph") {
+        std::string filter;
+        if (const auto* value = member(arguments, "stage");
+            value != nullptr && value->IsString())
+        {
+            filter = value->GetString();
+            std::transform(filter.begin(), filter.end(), filter.begin(),
+                [](unsigned char character) {
+                    return static_cast<char>(
+                        std::tolower(character));
+                });
+        }
+        const auto snapshot = viewer_core::build_scene_snapshot(
+            session.document(), session.backend(), session.epoch(),
+            session.revision());
+        Json values(rapidjson::kArrayType);
+        for (const auto& value : snapshot.graphs) {
+            if (!filter.empty() && value.stage != filter) {
+                continue;
+            }
+            values.PushBack(
+                query_value_json(
+                    viewer_core::to_query_value(value), allocator),
+                allocator);
+        }
+        result.AddMember("graphs", std::move(values), allocator);
+        return success();
+    }
+
+    if (method == "get_input_mappings") {
+        const auto snapshot = viewer_core::build_scene_snapshot(
+            session.document(), session.backend(), session.epoch(),
+            session.revision());
+        Json values(rapidjson::kArrayType);
+        for (const auto& value : snapshot.input_mappings) {
+            values.PushBack(
+                query_value_json(
+                    viewer_core::to_query_value(value), allocator),
+                allocator);
+        }
+        result.AddMember("mappings", std::move(values), allocator);
         return success();
     }
 

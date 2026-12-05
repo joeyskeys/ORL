@@ -46,6 +46,8 @@ enum class BindingScope {
     Panel,
 };
 
+inline constexpr std::string_view kScriptEditorPanel = "script_editor";
+
 struct ControlBinding {
     InputSpec input;
     std::vector<std::string> ops;

@@ -10,6 +10,8 @@ add_library(orlviewer_core STATIC
     semantic_command_facade.hpp
     project_serialization.cpp
     project_serialization.hpp
+    scene_query.cpp
+    scene_query.hpp
     scene_model.cpp
     scene_model.hpp
 )

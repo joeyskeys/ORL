@@ -1,5 +1,7 @@
 #include <filesystem>
 #include <string>
+#include <tuple>
+#include <utility>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -129,6 +131,154 @@ TEST_CASE("headless session isolates graph, frame, scene, and selection state",
     REQUIRE(second.document().selection().empty());
     REQUIRE(second.document().scene().find_mesh("body") == nullptr);
     REQUIRE(second.document().scene().find_object("body_object") == nullptr);
+}
+
+TEST_CASE("scene query snapshot covers authored data and gates large buffers",
+    "[headless][query]")
+{
+    Session session;
+    const auto root = session.create_joint(
+        "root", glm::vec3{1.0f, 2.0f, 3.0f});
+    const auto child = session.create_joint(
+        "child", glm::vec3{1.0f, 4.0f, 3.0f}, root);
+    const auto locator = session.create_locator(
+        "target", glm::vec3{5.0f, 0.0f, 0.0f});
+    const auto controller = session.create_controller(
+        "ctrl", glm::vec3{5.0f, 0.0f, 0.0f}, "diamond");
+    const auto curve = session.document().create_curve("curve");
+    REQUIRE(root);
+    REQUIRE(child);
+    REQUIRE(locator);
+    REQUIRE(controller);
+    REQUIRE(curve);
+    REQUIRE(session.attach_controller(controller, locator));
+    REQUIRE(session.document().bind_transform_parent(
+        locator, root, true, true, true, true));
+
+    orlrig::ConstraintData constraint_data;
+    constraint_data.type = "test_constraint";
+    constraint_data.root = root;
+    constraint_data.end = child;
+    constraint_data.target = locator;
+    constraint_data.bound = true;
+    const auto constraint = session.document().create_constraint(
+        "constraint", std::move(constraint_data));
+    REQUIRE(constraint);
+
+    orlrig::WeightData weights;
+    REQUIRE(weights.weights.resize(1));
+    orlrig::Weight weight_value{0.75, 0};
+    REQUIRE(weights.weights.write(0, weight_value));
+    weights.weight_cnt = 1;
+    const auto weight = session.document().create_weight(
+        "weights", std::move(weights));
+
+    orlrig::DeformerData deformer;
+    deformer.type = "lbs";
+    deformer.mesh_name = "body";
+    REQUIRE(deformer.bind_positions.resize(1));
+    REQUIRE(deformer.inverse_binds.resize(1));
+    const double position[4] = {1.0, 2.0, 3.0, 0.0};
+    const double identity[16] = {
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0};
+    REQUIRE(deformer.bind_positions.write(0, position, sizeof(position)));
+    REQUIRE(deformer.inverse_binds.write(
+        0, identity, sizeof(identity)));
+    deformer.bound = true;
+    const auto deformer_id = session.document().create_deformer(
+        "deformer", std::move(deformer));
+    REQUIRE(weight);
+    REQUIRE(deformer_id);
+
+    ORL::viewer_core::MeshAsset body_mesh;
+    body_mesh.name = "body";
+    body_mesh.source_path = std::filesystem::path{"body.obj"};
+    body_mesh.data.positions = {
+        {0.0f, 0.0f, 0.0f},
+        {1.0f, 0.0f, 0.0f},
+        {0.0f, 1.0f, 0.0f}};
+    body_mesh.data.indices = {0, 1, 2};
+    REQUIRE(session.document().scene().add_mesh(std::move(body_mesh)));
+    REQUIRE(session.document().scene().add_object(
+        "body_object", "body") != 0);
+    session.document().set_role("root", root);
+    REQUIRE(session.select({child, controller}));
+
+    orlgraph::GraphModule graph;
+    graph.module_id = "test.graph";
+    orlgraph::InterfacePort input;
+    input.id = orlgraph::StableId{"input"};
+    input.name = "input";
+    input.binding = "scene.input";
+    input.type = orlgraph::LogicalType::float64();
+    REQUIRE(graph.add_input(std::move(input)));
+    session.document().set_graph(std::move(graph));
+    std::string map_error;
+    REQUIRE(session.document().map_input(
+        orlgraph::StableId{"input"},
+        orlgraph::StableId{"scene.value"},
+        &map_error));
+
+    const auto metadata = session.scene_snapshot();
+    REQUIRE(metadata.schema_version
+        == ORL::viewer_core::kSceneQuerySchemaVersion);
+    REQUIRE(metadata.epoch == session.epoch());
+    REQUIRE(metadata.revision == session.revision());
+    REQUIRE(metadata.components.size() == 8);
+    REQUIRE(metadata.scene_meshes.size() == 1);
+    REQUIRE(metadata.scene_meshes[0].vertex_count == 3);
+    REQUIRE_FALSE(metadata.scene_meshes[0].data_included);
+    REQUIRE(metadata.scene_meshes[0].positions.empty());
+    REQUIRE(metadata.scene_objects.size() == 1);
+    REQUIRE(metadata.roles.size() == 1);
+    REQUIRE(metadata.selection.size() == 2);
+    REQUIRE(metadata.graphs.size() == 1);
+    REQUIRE(metadata.input_mappings.size() == 1);
+
+    for (std::size_t index = 1; index < metadata.components.size();
+        ++index)
+    {
+        REQUIRE(std::tie(
+            metadata.components[index - 1].name,
+            metadata.components[index - 1].id)
+            <= std::tie(
+                metadata.components[index].name,
+                metadata.components[index].id));
+    }
+    const auto child_query =
+        ORL::viewer_core::find_component_query(metadata, "child");
+    REQUIRE(child_query.has_value());
+    REQUIRE(child_query->joint.has_value());
+    REQUIRE(child_query->joint->parent.has_value());
+    REQUIRE(child_query->joint->parent->name == "root");
+    REQUIRE(child_query->translation_available);
+    REQUIRE(child_query->translation.values[0] == Catch::Approx(1.0));
+    REQUIRE(child_query->translation.values[1] == Catch::Approx(4.0));
+
+    const auto metadata_weight =
+        ORL::viewer_core::find_component_query(metadata, "weights");
+    REQUIRE(metadata_weight.has_value());
+    REQUIRE(metadata_weight->weight.has_value());
+    REQUIRE_FALSE(metadata_weight->weight->weights.data_included);
+    REQUIRE(metadata_weight->weight->values.empty());
+
+    const auto full = session.scene_snapshot(
+        ORL::viewer_core::SceneQueryOptions{true});
+    REQUIRE(full.scene_meshes[0].data_included);
+    REQUIRE(full.scene_meshes[0].positions.size() == 3);
+    const auto full_weight =
+        ORL::viewer_core::find_component_query(full, "weights");
+    REQUIRE(full_weight.has_value());
+    REQUIRE(full_weight->weight->weights.data_included);
+    REQUIRE(full_weight->weight->values.size() == 1);
+    const auto full_deformer =
+        ORL::viewer_core::find_component_query(full, "deformer");
+    REQUIRE(full_deformer.has_value());
+    REQUIRE(full_deformer->deformer->bind_position_values.size() == 1);
+    REQUIRE(full_deformer->deformer->inverse_bind_values.size() == 1);
 }
 
 TEST_CASE("headless joint operations preserve world transforms",
