@@ -401,10 +401,34 @@ public:
     bool add_input(InterfacePort input, std::string* error = nullptr);
     bool add_output(InterfacePort output, std::string* error = nullptr);
     bool add_resource(Resource resource, std::string* error = nullptr);
+    bool remove_node(const StableId& id, std::string* error = nullptr);
     bool remove_input(const StableId& id, std::string* error = nullptr);
     bool remove_output(const StableId& id, std::string* error = nullptr);
+    bool remove_resource(const StableId& id, std::string* error = nullptr);
+    bool remove_connection(
+        std::size_t index, std::string* error = nullptr);
+    bool set_node_parameter(
+        const StableId& node,
+        std::string parameter,
+        ConstantValue value,
+        std::string* error = nullptr);
+    bool remove_node_parameter(
+        const StableId& node,
+        std::string_view parameter,
+        std::string* error = nullptr);
+    bool set_node_parameter_mapping(
+        const StableId& node,
+        ParameterMapping mapping,
+        std::string* error = nullptr);
+    bool remove_node_parameter_mapping(
+        const StableId& node,
+        std::string_view parameter,
+        std::string* error = nullptr);
+    bool clear_node_parameter_mappings(
+        const StableId& node, std::string* error = nullptr);
 
     const NodeInstance* node(const StableId& id) const;
+    NodeInstance* node(const StableId& id);
     const InterfacePort* input(const StableId& id) const;
     const InterfacePort* output(const StableId& id) const;
     const Resource* resource(const StableId& id) const;
@@ -415,6 +439,9 @@ public:
     const std::map<StableId, InterfacePort>& outputs() const { return outputs_; }
     const std::map<StableId, Resource>& resources() const { return resources_; }
     std::map<StableId, NodeInstance>& mutable_nodes() { return nodes_; }
+    std::map<StableId, InterfacePort>& mutable_inputs() { return inputs_; }
+    std::map<StableId, InterfacePort>& mutable_outputs() { return outputs_; }
+    std::map<StableId, Resource>& mutable_resources() { return resources_; }
     std::vector<Connection>& mutable_connections() { return connections_; }
 
 private:

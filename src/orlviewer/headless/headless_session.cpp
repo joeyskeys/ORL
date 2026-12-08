@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "../core/project_serialization.hpp"
+#include "orlrig/graph_resources.hpp"
 
 namespace ORL::viewer_headless
 {
@@ -26,6 +27,15 @@ Session::Session(std::string backend)
     if (backend_ != "cpu") {
         throw std::invalid_argument(
             "Headless sessions currently support only the 'cpu' backend");
+    }
+    std::string registry_error;
+    if (!orlrig::register_rig_node_definitions(
+            graph_registry_, &registry_error))
+    {
+        throw std::runtime_error(
+            registry_error.empty()
+                ? "Unable to initialize rig graph definitions"
+                : registry_error);
     }
 }
 
@@ -121,6 +131,14 @@ std::vector<viewer_core::QueryGraph> Session::get_graph(
             return graph.stage != filter;
         });
     return graphs;
+}
+
+std::vector<viewer_core::QueryGraphDefinition>
+Session::get_graph_definitions(
+    std::string_view stage, bool include_hidden) const
+{
+    return viewer_core::query_graph_definitions(
+        graph_registry_, stage, include_hidden);
 }
 
 std::vector<viewer_core::QueryInputMapping>

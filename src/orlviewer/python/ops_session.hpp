@@ -23,6 +23,13 @@ struct ComponentRef {
     std::string kind;
 };
 
+struct GraphNodeRef {
+    std::string stage;
+    std::string id;
+    std::string definition;
+    std::string name;
+};
+
 // Script-facing facade over the viewer component store. Interactive ops stay
 // in the viewport; this session exposes the same authoring actions with
 // Python-native arguments and without requiring a live window.
@@ -88,8 +95,72 @@ public:
     std::vector<viewer_core::QuerySceneObject> query_scene_objects() const;
     std::vector<viewer_core::QueryGraph> query_graph(
         const std::string& stage = {}) const;
+    std::vector<viewer_core::QueryGraphDefinition>
+    query_graph_definitions(
+        const std::string& stage = {},
+        bool include_hidden = false) const;
     std::vector<viewer_core::QueryInputMapping>
     query_input_mappings() const;
+
+    void reset_graph(
+        const std::string& stage,
+        const std::optional<std::string>& module_id = std::nullopt);
+    bool set_graph_metadata(
+        const std::string& stage,
+        const std::optional<std::string>& module_id,
+        const std::optional<std::string>& language_version,
+        const std::optional<std::string>& logical_abi_version);
+    GraphNodeRef create_graph_node(
+        const std::string& stage,
+        const std::string& definition,
+        const std::optional<std::string>& name,
+        const viewer_core::QueryValue& parameters,
+        const std::optional<std::int64_t>& execution_order);
+    bool delete_graph_node(
+        const std::string& stage, const std::string& node);
+    bool create_graph_input(
+        const std::string& stage, const viewer_core::QueryValue& spec);
+    bool create_graph_output(
+        const std::string& stage, const viewer_core::QueryValue& spec);
+    bool create_graph_resource(
+        const std::string& stage, const viewer_core::QueryValue& spec);
+    bool delete_graph_input(
+        const std::string& stage, const std::string& input);
+    bool delete_graph_output(
+        const std::string& stage, const std::string& output);
+    bool delete_graph_resource(
+        const std::string& stage, const std::string& resource);
+    bool connect_graph(
+        const std::string& stage, const viewer_core::QueryValue& spec);
+    bool disconnect_graph(
+        const std::string& stage, std::size_t connection_index);
+    bool set_graph_node_parameter(
+        const std::string& stage,
+        const std::string& node,
+        const std::string& parameter,
+        const viewer_core::QueryValue& value);
+    bool delete_graph_node_parameter(
+        const std::string& stage,
+        const std::string& node,
+        const std::string& parameter);
+    bool set_graph_parameter_mapping(
+        const std::string& stage,
+        const std::string& node,
+        const viewer_core::QueryValue& spec);
+    bool delete_graph_parameter_mapping(
+        const std::string& stage,
+        const std::string& node,
+        const std::string& parameter);
+    bool clear_graph_parameter_mappings(
+        const std::string& stage, const std::string& node);
+    bool map_graph_input(
+        const std::string& graph_input,
+        const std::string& scene_input);
+    bool map_graph_input_by_binding(
+        const std::string& graph_binding,
+        const std::string& scene_binding);
+    bool unmap_graph_input(const std::string& graph_input);
+    void clear_graph_input_mappings();
 
     viewer_core::AuthoringDocument& document() {
         return session_.document();
@@ -105,6 +176,11 @@ private:
     ComponentId resolve_component(const std::string& name) const;
     ComponentRef make_ref(ComponentId id) const;
     static std::string kind_name(ComponentKind kind);
+    static orlgraph::GraphStage require_stage(
+        const std::string& stage);
+    static std::optional<std::string> optional_string(
+        const viewer_core::QueryValue& value,
+        std::string_view key);
 
     viewer_headless::Session session_;
 };

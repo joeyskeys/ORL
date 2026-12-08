@@ -35,6 +35,8 @@ SceneGraphContext::SceneGraphContext(vkkk::Scene& scene,
     scene_inputs_.set_coordinate_frame_revision(
         coordinate_frame_revision_);
     stage_channels_.seed_builtins();
+    observed_document_graph_revision_ =
+        components_.document().graph_revision();
     observed_topology_signature_ = hierarchy_signature();
     observed_scene_input_revision_ = scene_inputs_.revision();
     update_change_set();
@@ -302,6 +304,8 @@ void SceneGraphContext::set_graph(orlgraph::GraphModule module,
     orlgraph::NodeRegistry registry)
 {
     components_.document().set_graph(std::move(module));
+    observed_document_graph_revision_ =
+        components_.document().graph_revision();
     registry_ = std::move(registry);
     scene_inputs_.clear_computed_joints_device();
     scene_inputs_.clear_computed_locators_device();
@@ -310,6 +314,8 @@ void SceneGraphContext::set_graph(orlgraph::GraphModule module,
     stage_transaction_plan_.reset();
     stage_transaction_graph_revision_ = 0;
     components_.document().clear_input_mappings();
+    observed_document_graph_revision_ =
+        components_.document().graph_revision();
     pending_operations_.clear();
     ++graph_revision_;
     ++graph_edit_revision_;
@@ -328,6 +334,8 @@ void SceneGraphContext::set_stage_graphs(
 {
     components_.document().set_stage_graphs(
         std::move(solver), std::move(deformer));
+    observed_document_graph_revision_ =
+        components_.document().graph_revision();
     registry_ = std::move(registry);
     scene_inputs_.clear_computed_joints_device();
     scene_inputs_.clear_computed_locators_device();
@@ -336,6 +344,8 @@ void SceneGraphContext::set_stage_graphs(
     stage_transaction_plan_.reset();
     stage_transaction_graph_revision_ = 0;
     components_.document().clear_input_mappings();
+    observed_document_graph_revision_ =
+        components_.document().graph_revision();
     pending_operations_.clear();
     ++graph_revision_;
     ++graph_edit_revision_;
@@ -360,6 +370,8 @@ void SceneGraphContext::reset_project_graphs()
     components_.document().set_stage_graphs(
         std::move(solver), std::move(deformer));
     components_.document().clear_input_mappings();
+    observed_document_graph_revision_ =
+        components_.document().graph_revision();
     ++graph_revision_;
     ++graph_edit_revision_;
     ++evaluation_revision_;
@@ -377,6 +389,22 @@ void SceneGraphContext::ensure_stage_graphs()
         return;
     }
     components_.document().ensure_stage_graphs();
+    observed_document_graph_revision_ =
+        components_.document().graph_revision();
+    ++graph_revision_;
+    ++graph_edit_revision_;
+    ++evaluation_revision_;
+    mark_plan_invalidated();
+}
+
+void SceneGraphContext::sync_graph_revision()
+{
+    const auto document_revision =
+        components_.document().graph_revision();
+    if (document_revision == observed_document_graph_revision_) {
+        return;
+    }
+    observed_document_graph_revision_ = document_revision;
     ++graph_revision_;
     ++graph_edit_revision_;
     ++evaluation_revision_;

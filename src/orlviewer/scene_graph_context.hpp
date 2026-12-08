@@ -107,11 +107,16 @@ public:
     // runtimes can invalidate their compiled plans.
     void touch_graph() {
         components_.document().touch_graph();
+        observed_document_graph_revision_ =
+            components_.document().graph_revision();
         ++graph_revision_;
         ++graph_edit_revision_;
         ++evaluation_revision_;
         mark_plan_invalidated();
     }
+    // Detect graph edits made through the shared semantic document by a
+    // headless/live/embedded client and invalidate GUI runtime plans.
+    void sync_graph_revision();
     // Request evaluation without changing the graph. This is used when
     // kernels are re-enabled after authoring edits were made while disabled.
     void request_evaluation() {
@@ -308,6 +313,7 @@ private:
     std::size_t graph_revision_ = 0;
     std::size_t graph_edit_revision_ = 0;
     std::size_t evaluation_revision_ = 0;
+    std::uint64_t observed_document_graph_revision_ = 0;
     std::optional<orlrig::HierarchyPlan> compiled_hierarchy_plan;
     std::size_t compiled_hierarchy_signature = 0;
     std::optional<orlrig::TransformHierarchyPlan>

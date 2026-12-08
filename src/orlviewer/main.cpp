@@ -390,17 +390,8 @@ int main(int argc, char** argv) {
     ORL::SceneGraphContext scene_graph(scene, components, world_frame);
     orlgraph::GraphModule empty_graph;
     empty_graph.module_id = "orlrig.scene";
-    orlgraph::NodeRegistry node_registry;
-    std::string registry_error;
-    if (!orlrig::register_rig_node_definitions(
-            node_registry, &registry_error))
-    {
-        std::cerr << "Failed to register rig graph nodes: "
-            << registry_error << '\n';
-        return 1;
-    }
     scene_graph.set_graph(
-        std::move(empty_graph), std::move(node_registry));
+        std::move(empty_graph), session.graph_registry());
 #if ORL_USE_QT6
     std::string node_color_theme_error;
     auto node_color_theme = ORL::NodeColorTheme::from_file(
@@ -1223,6 +1214,7 @@ int main(int argc, char** argv) {
             // semantic mutation before the next frame is built.
             refresh_gui_roles();
             components.prune_display_state();
+            scene_graph.sync_graph_revision();
             scene_graph.refresh_scene_inputs();
             selection.sync_from_document();
             live_wake_requested.store(
@@ -1287,6 +1279,7 @@ int main(int argc, char** argv) {
         }
         refresh_gui_roles();
         components.prune_display_state();
+        scene_graph.sync_graph_revision();
         scene_graph.refresh_scene_inputs();
         selection.sync_from_document();
     }
@@ -1352,6 +1345,7 @@ int main(int argc, char** argv) {
                     [&] {
                         refresh_gui_roles();
                         components.prune_display_state();
+                        scene_graph.sync_graph_revision();
                         scene_graph.refresh_scene_inputs();
                         selection.sync_from_document();
                         frame_requested = true;

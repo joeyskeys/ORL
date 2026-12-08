@@ -58,6 +58,8 @@ struct LogicalType {
     static LogicalType array(LogicalType element, std::size_t extent);
     static LogicalType buffer(LogicalType element);
     static LogicalType from_orl_name(std::string_view name);
+    static std::optional<LogicalType> from_canonical_name(
+        std::string_view name);
 
     bool is_scalar() const;
     bool is_sequence() const;
@@ -119,6 +121,8 @@ struct Domain {
     static Domain instance();
     static Domain buffer();
     static Domain custom(std::string name);
+    static std::optional<Domain> from_canonical_name(
+        std::string_view name);
 
     std::string canonical_name() const;
 
@@ -147,6 +151,8 @@ struct Shape {
 
     static Shape scalar();
     static Shape one(std::string symbol);
+    static std::optional<Shape> from_canonical_name(
+        std::string_view name);
     bool is_scalar() const { return dimensions.empty(); }
     std::string canonical_name() const;
 

@@ -104,6 +104,49 @@ mesh_with_vertices = s.get_scene_meshes(include_data=True)
 component_with_weights = s.get_component("weights", include_data=True)
 ```
 
+## Graph queries and authoring
+
+`Session` and `LiveSession` expose the same graph API. Use
+`get_graph_definitions(stage)` to discover registered node definitions and
+their typed ports before authoring a solver or deformer graph:
+
+```python
+stage = "solver"
+s.reset_graph(stage, module_id="example.solver")
+s.create_graph_input(stage, {
+    "id": "joints",
+    "type": "buffer<handle:orlrig::joint_handle>",
+    "domain": "joint",
+    "shape": "joint_count",
+    "binding": "scene.rig.joints",
+})
+node_name = "arm_ik"
+s.create_graph_node(
+    stage,
+    "orlrig.solver.ik_two_bone",
+    name=node_name,
+)
+s.create_graph_output(stage, {
+    "id": "status",
+    "type": "int64",
+})
+s.connect_graph(stage, {
+    "source": {"kind": "graph_input", "owner": "joints"},
+    "destination": {
+        "kind": "node_port", "owner": node_name, "port": "root",
+    },
+})
+print(s.get_graph(stage))
+```
+
+Graph specs use Python-native dictionaries, lists, strings, numbers, and
+booleans. The authoring methods include graph metadata, nodes, inputs,
+outputs, resources, typed connections, node constants, parameter mappings,
+and graph-input mappings. Deleting a node or interface also removes authored
+connections that reference it. `get_graph(stage)` returns the canonical
+serialized graph state, so the same script can be used locally or against a
+running GUI through `LiveSession`.
+
 The live client exposes the same methods and fields; it only unwraps the
 named response arrays from the authenticated wire protocol.
 

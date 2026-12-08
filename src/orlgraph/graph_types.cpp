@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <sstream>
 #include <utility>
 
@@ -140,6 +141,120 @@ LogicalType LogicalType::from_orl_name(std::string_view type_name) {
         return {};
     }
     return struct_type(std::string{type_name});
+}
+
+std::optional<LogicalType> LogicalType::from_canonical_name(
+    std::string_view type_name)
+{
+    if (type_name == "void"
+        || type_name == "bool"
+        || type_name == "int64"
+        || type_name == "float64"
+        || type_name == "string"
+        || type_name == "vector"
+        || type_name == "point"
+        || type_name == "normal"
+        || type_name == "vec4"
+        || type_name == "quat"
+        || type_name == "matrix")
+    {
+        return from_orl_name(type_name);
+    }
+
+    constexpr std::string_view struct_prefix = "struct:";
+    if (type_name.starts_with(struct_prefix)
+        && type_name.size() > struct_prefix.size())
+    {
+        return struct_type(
+            std::string{type_name.substr(struct_prefix.size())});
+    }
+
+    constexpr std::string_view handle_prefix = "handle:";
+    if (type_name == "handle:any") {
+        return handle_union("handle", {}, true);
+    }
+    if (type_name.starts_with(handle_prefix)
+        && type_name.size() > handle_prefix.size())
+    {
+        return handle(std::string{type_name.substr(handle_prefix.size())});
+    }
+
+    constexpr std::string_view union_prefix = "handle_union:";
+    if (type_name.starts_with(union_prefix)) {
+        const auto open = type_name.find('<', union_prefix.size());
+        if (open == std::string_view::npos
+            || type_name.back() != '>'
+            || open == union_prefix.size()
+            || open + 2 > type_name.size())
+        {
+            return std::nullopt;
+        }
+        const auto name = type_name.substr(
+            union_prefix.size(), open - union_prefix.size());
+        const auto members = type_name.substr(
+            open + 1, type_name.size() - open - 2);
+        if (members.empty()) {
+            return std::nullopt;
+        }
+        std::vector<std::string> accepted;
+        std::size_t start = 0;
+        while (start <= members.size()) {
+            const auto separator = members.find('|', start);
+            const auto end = separator == std::string_view::npos
+                ? members.size() : separator;
+            if (end == start) {
+                return std::nullopt;
+            }
+            accepted.emplace_back(members.substr(start, end - start));
+            if (separator == std::string_view::npos) {
+                break;
+            }
+            start = separator + 1;
+        }
+        return handle_union(std::string{name}, std::move(accepted));
+    }
+
+    constexpr std::string_view buffer_prefix = "buffer<";
+    if (type_name.starts_with(buffer_prefix)
+        && type_name.back() == '>'
+        && type_name.size() > buffer_prefix.size() + 1)
+    {
+        const auto element = from_canonical_name(type_name.substr(
+            buffer_prefix.size(), type_name.size() - buffer_prefix.size() - 1));
+        return element.has_value()
+            ? std::optional<LogicalType>{buffer(std::move(*element))}
+            : std::nullopt;
+    }
+
+    constexpr std::string_view array_prefix = "array[";
+    if (type_name.starts_with(array_prefix)) {
+        const auto close = type_name.find(']', array_prefix.size());
+        if (close == std::string_view::npos
+            || close + 2 > type_name.size()
+            || type_name[close + 1] != '<'
+            || type_name.back() != '>')
+        {
+            return std::nullopt;
+        }
+        std::size_t extent = 0;
+        const auto extent_text = type_name.substr(
+            array_prefix.size(), close - array_prefix.size());
+        const auto parsed = std::from_chars(
+            extent_text.data(), extent_text.data() + extent_text.size(),
+            extent);
+        if (parsed.ec != std::errc{} || parsed.ptr
+            != extent_text.data() + extent_text.size())
+        {
+            return std::nullopt;
+        }
+        const auto element = from_canonical_name(type_name.substr(
+            close + 2, type_name.size() - close - 3));
+        return element.has_value()
+            ? std::optional<LogicalType>{array(std::move(*element), extent)}
+            : std::nullopt;
+    }
+
+    return std::nullopt;
 }
 
 bool LogicalType::is_scalar() const {
@@ -322,6 +437,42 @@ Domain Domain::custom(std::string domain_name) {
     return Domain{DomainKind::Custom, std::move(domain_name)};
 }
 
+std::optional<Domain> Domain::from_canonical_name(
+    std::string_view domain_name)
+{
+    if (domain_name == "constant") {
+        return constant();
+    }
+    if (domain_name == "rig") {
+        return rig();
+    }
+    if (domain_name == "joint") {
+        return joint();
+    }
+    if (domain_name == "vertex") {
+        return vertex();
+    }
+    if (domain_name == "edge") {
+        return edge();
+    }
+    if (domain_name == "face") {
+        return face();
+    }
+    if (domain_name == "instance") {
+        return instance();
+    }
+    if (domain_name == "buffer") {
+        return buffer();
+    }
+    constexpr std::string_view prefix = "custom:";
+    if (domain_name.starts_with(prefix)
+        && domain_name.size() > prefix.size())
+    {
+        return custom(std::string{domain_name.substr(prefix.size())});
+    }
+    return std::nullopt;
+}
+
 std::string Domain::canonical_name() const {
     switch (kind) {
     case DomainKind::Constant: return "constant";
@@ -365,6 +516,45 @@ Shape Shape::one(std::string symbol) {
     Shape shape;
     shape.dimensions.push_back(ShapeDimension::symbol_ref(std::move(symbol)));
     return shape;
+}
+
+std::optional<Shape> Shape::from_canonical_name(
+    std::string_view shape_name)
+{
+    if (shape_name == "scalar") {
+        return scalar();
+    }
+    if (shape_name.empty()) {
+        return std::nullopt;
+    }
+
+    Shape result;
+    std::size_t start = 0;
+    while (start <= shape_name.size()) {
+        const auto separator = shape_name.find('x', start);
+        const auto end = separator == std::string_view::npos
+            ? shape_name.size() : separator;
+        if (end == start) {
+            return std::nullopt;
+        }
+        const auto dimension = shape_name.substr(start, end - start);
+        std::uint64_t constant = 0;
+        const auto parsed = std::from_chars(
+            dimension.data(), dimension.data() + dimension.size(), constant);
+        if (parsed.ec == std::errc{}
+            && parsed.ptr == dimension.data() + dimension.size())
+        {
+            result.dimensions.push_back(ShapeDimension::value(constant));
+        } else {
+            result.dimensions.push_back(
+                ShapeDimension::symbol_ref(std::string{dimension}));
+        }
+        if (separator == std::string_view::npos) {
+            break;
+        }
+        start = separator + 1;
+    }
+    return result;
 }
 
 std::string Shape::canonical_name() const {

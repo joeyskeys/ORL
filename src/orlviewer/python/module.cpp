@@ -15,6 +15,55 @@
 namespace nb = nanobind;
 using namespace ORL::python;
 
+namespace
+{
+
+ORL::viewer_core::QueryValue python_to_query_value(const nb::handle& value) {
+    if (value.is_none()) {
+        return ORL::viewer_core::QueryValue{nullptr};
+    }
+    if (nb::isinstance<nb::bool_>(value)) {
+        return ORL::viewer_core::QueryValue{nb::cast<bool>(value)};
+    }
+    if (nb::isinstance<nb::int_>(value)) {
+        return ORL::viewer_core::QueryValue{
+            static_cast<std::int64_t>(nb::cast<long long>(value))};
+    }
+    if (nb::isinstance<nb::float_>(value)) {
+        return ORL::viewer_core::QueryValue{
+            static_cast<double>(nb::cast<double>(value))};
+    }
+    if (nb::isinstance<nb::str>(value)) {
+        return ORL::viewer_core::QueryValue{
+            nb::cast<std::string>(value)};
+    }
+    if (nb::isinstance<nb::dict>(value)) {
+        ORL::viewer_core::QueryValue::Object result;
+        const nb::dict dictionary = nb::borrow<nb::dict>(value);
+        for (auto item : dictionary) {
+            result.emplace(
+                nb::cast<std::string>(item.first),
+                python_to_query_value(item.second));
+        }
+        return ORL::viewer_core::QueryValue{std::move(result)};
+    }
+    if (nb::isinstance<nb::list>(value)
+        || nb::isinstance<nb::tuple>(value))
+    {
+        ORL::viewer_core::QueryValue::Array result;
+        const nb::sequence sequence = nb::borrow<nb::sequence>(value);
+        result.reserve(static_cast<std::size_t>(nb::len(sequence)));
+        for (const auto item : sequence) {
+            result.emplace_back(python_to_query_value(item));
+        }
+        return ORL::viewer_core::QueryValue{std::move(result)};
+    }
+    throw nb::type_error(
+        "Expected a Python scalar, list, tuple, or dictionary");
+}
+
+} // namespace
+
 NB_MODULE(_orlviewer, m) {
     m.doc() = "ORL viewer ops bindings. Core ORL types stay internal; "
               "scripts pass Python floats, lists, and tuples.";
@@ -27,6 +76,17 @@ NB_MODULE(_orlviewer, m) {
             return "ComponentRef(id=" + std::to_string(value.id)
                 + ", name='" + value.name
                 + "', kind='" + value.kind + "')";
+        });
+
+    nb::class_<GraphNodeRef>(m, "GraphNodeRef")
+        .def_ro("stage", &GraphNodeRef::stage)
+        .def_ro("id", &GraphNodeRef::id)
+        .def_ro("definition", &GraphNodeRef::definition)
+        .def_ro("name", &GraphNodeRef::name)
+        .def("__repr__", [](const GraphNodeRef& value) {
+            return "GraphNodeRef(stage='" + value.stage
+                + "', id='" + value.id
+                + "', definition='" + value.definition + "')";
         });
 
     nb::class_<OpsSession>(m, "Session")
@@ -367,6 +427,22 @@ NB_MODULE(_orlviewer, m) {
             },
             nb::arg("stage") = "",
             "Return authored solver/deformer graph metadata.")
+        .def("get_graph_definitions",
+            [](const OpsSession& self,
+                const std::string& stage,
+                bool include_hidden) {
+                nb::list result;
+                for (const auto& definition :
+                    self.query_graph_definitions(stage, include_hidden))
+                {
+                    result.append(query_value_to_python(
+                        ORL::viewer_core::to_query_value(definition)));
+                }
+                return result;
+            },
+            nb::arg("stage") = "",
+            nb::arg("include_hidden") = false,
+            "Return registered graph node definitions and ports.")
         .def("get_input_mappings",
             [](const OpsSession& self) {
                 nb::list result;
@@ -378,5 +454,124 @@ NB_MODULE(_orlviewer, m) {
                 }
                 return result;
             },
-            "Return authored graph-to-scene input mappings.");
+            "Return authored graph-to-scene input mappings.")
+        .def("reset_graph",
+            &OpsSession::reset_graph,
+            nb::arg("stage"),
+            nb::arg("module_id") = nb::none(),
+            "Reset one authored graph stage.")
+        .def("set_graph_metadata",
+            &OpsSession::set_graph_metadata,
+            nb::arg("stage"),
+            nb::arg("module_id") = nb::none(),
+            nb::arg("language_version") = nb::none(),
+            nb::arg("logical_abi_version") = nb::none(),
+            "Update authored graph metadata.")
+        .def("create_graph_node",
+            [](OpsSession& self,
+                const std::string& stage,
+                const std::string& definition,
+                const std::optional<std::string>& name,
+                const std::optional<nb::object>& parameters,
+                const std::optional<std::int64_t>& execution_order) {
+                const auto values = parameters.has_value()
+                    ? python_to_query_value(*parameters)
+                    : ORL::viewer_core::QueryValue{
+                        ORL::viewer_core::QueryValue::Object{}};
+                return self.create_graph_node(
+                    stage, definition, name, values, execution_order);
+            },
+            nb::arg("stage"),
+            nb::arg("definition"),
+            nb::arg("name") = nb::none(),
+            nb::arg("parameters") = nb::none(),
+            nb::arg("execution_order") = nb::none(),
+            "Create a graph node from Python-native parameter values.")
+        .def("delete_graph_node",
+            &OpsSession::delete_graph_node,
+            nb::arg("stage"), nb::arg("node"))
+        .def("create_graph_input",
+            [](OpsSession& self,
+                const std::string& stage, const nb::object& spec) {
+                return self.create_graph_input(
+                    stage, python_to_query_value(spec));
+            },
+            nb::arg("stage"), nb::arg("spec"))
+        .def("create_graph_output",
+            [](OpsSession& self,
+                const std::string& stage, const nb::object& spec) {
+                return self.create_graph_output(
+                    stage, python_to_query_value(spec));
+            },
+            nb::arg("stage"), nb::arg("spec"))
+        .def("create_graph_resource",
+            [](OpsSession& self,
+                const std::string& stage, const nb::object& spec) {
+                return self.create_graph_resource(
+                    stage, python_to_query_value(spec));
+            },
+            nb::arg("stage"), nb::arg("spec"))
+        .def("delete_graph_input",
+            &OpsSession::delete_graph_input,
+            nb::arg("stage"), nb::arg("input"))
+        .def("delete_graph_output",
+            &OpsSession::delete_graph_output,
+            nb::arg("stage"), nb::arg("output"))
+        .def("delete_graph_resource",
+            &OpsSession::delete_graph_resource,
+            nb::arg("stage"), nb::arg("resource"))
+        .def("connect_graph",
+            [](OpsSession& self,
+                const std::string& stage, const nb::object& spec) {
+                return self.connect_graph(
+                    stage, python_to_query_value(spec));
+            },
+            nb::arg("stage"), nb::arg("spec"),
+            "Add a typed graph connection.")
+        .def("disconnect_graph",
+            &OpsSession::disconnect_graph,
+            nb::arg("stage"), nb::arg("connection_index"))
+        .def("set_graph_node_parameter",
+            [](OpsSession& self,
+                const std::string& stage,
+                const std::string& node,
+                const std::string& parameter,
+                const nb::object& value) {
+                return self.set_graph_node_parameter(
+                    stage, node, parameter,
+                    python_to_query_value(value));
+            },
+            nb::arg("stage"), nb::arg("node"),
+            nb::arg("parameter"), nb::arg("value"))
+        .def("delete_graph_node_parameter",
+            &OpsSession::delete_graph_node_parameter,
+            nb::arg("stage"), nb::arg("node"),
+            nb::arg("parameter"))
+        .def("set_graph_parameter_mapping",
+            [](OpsSession& self,
+                const std::string& stage,
+                const std::string& node,
+                const nb::object& spec) {
+                return self.set_graph_parameter_mapping(
+                    stage, node, python_to_query_value(spec));
+            },
+            nb::arg("stage"), nb::arg("node"), nb::arg("spec"))
+        .def("delete_graph_parameter_mapping",
+            &OpsSession::delete_graph_parameter_mapping,
+            nb::arg("stage"), nb::arg("node"),
+            nb::arg("parameter"))
+        .def("clear_graph_parameter_mappings",
+            &OpsSession::clear_graph_parameter_mappings,
+            nb::arg("stage"), nb::arg("node"))
+        .def("map_graph_input",
+            &OpsSession::map_graph_input,
+            nb::arg("graph_input"), nb::arg("scene_input"))
+        .def("map_graph_input_by_binding",
+            &OpsSession::map_graph_input_by_binding,
+            nb::arg("graph_binding"), nb::arg("scene_binding"))
+        .def("unmap_graph_input",
+            &OpsSession::unmap_graph_input,
+            nb::arg("graph_input"))
+        .def("clear_graph_input_mappings",
+            &OpsSession::clear_graph_input_mappings);
 }

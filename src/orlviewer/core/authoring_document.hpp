@@ -194,10 +194,13 @@ public:
         std::string_view graph_binding,
         std::string scene_binding,
         std::string* error = nullptr);
+    bool unmap_input(
+        const orlgraph::StableId& graph_input,
+        std::string* error = nullptr);
     void clear_input_mappings() {
         if (!input_mappings_.empty()) {
             input_mappings_.clear();
-            touch_revision();
+            touch_graph();
         }
     }
     const std::map<orlgraph::StableId, orlgraph::StableId>&

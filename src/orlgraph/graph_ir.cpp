@@ -203,6 +203,14 @@ bool GraphModule::add_node(NodeInstance node_value, std::string* error) {
     if (nodes_.contains(node_value.id)) {
         return set_error(error, "Duplicate graph node: " + node_value.id.value);
     }
+    if (inputs_.contains(node_value.id)
+        || outputs_.contains(node_value.id)
+        || resources_.contains(node_value.id))
+    {
+        return set_error(
+            error, "Graph ID is already used by another graph item: "
+                + node_value.id.value);
+    }
     nodes_.emplace(node_value.id, std::move(node_value));
     return true;
 }
@@ -210,6 +218,35 @@ bool GraphModule::add_node(NodeInstance node_value, std::string* error) {
 bool GraphModule::add_connection(Connection connection, std::string* error) {
     if (connection.source.owner.empty() || connection.destination.owner.empty()) {
         return set_error(error, "Graph connection endpoint is empty");
+    }
+    const auto valid_endpoint = [this, &connection](
+                                    const Endpoint& endpoint,
+                                    bool source) {
+        switch (endpoint.kind) {
+        case EndpointKind::NodePort:
+            return node(endpoint.owner) != nullptr
+                && (source || connection.sequence
+                    || !endpoint.port.empty());
+        case EndpointKind::GraphInput:
+            return source && input(endpoint.owner) != nullptr;
+        case EndpointKind::GraphOutput:
+            return !source && output(endpoint.owner) != nullptr;
+        }
+        return false;
+    };
+    if (!valid_endpoint(connection.source, true)
+        || !valid_endpoint(connection.destination, false))
+    {
+        return set_error(error, "Graph connection endpoint is unavailable");
+    }
+    const auto duplicate = std::find_if(
+        connections_.begin(), connections_.end(),
+        [&connection](const Connection& existing) {
+            return existing.source == connection.source
+                && existing.destination == connection.destination;
+        });
+    if (duplicate != connections_.end()) {
+        return set_error(error, "Duplicate graph connection");
     }
     connections_.push_back(std::move(connection));
     return true;
@@ -222,7 +259,11 @@ bool GraphModule::add_input(InterfacePort input_value, std::string* error) {
     if (input_value.direction != PortDirection::Input) {
         return set_error(error, "Graph input must have input direction");
     }
-    if (inputs_.contains(input_value.id)) {
+    if (inputs_.contains(input_value.id)
+        || nodes_.contains(input_value.id)
+        || outputs_.contains(input_value.id)
+        || resources_.contains(input_value.id))
+    {
         return set_error(error, "Duplicate graph input: " + input_value.id.value);
     }
     inputs_.emplace(input_value.id, std::move(input_value));
@@ -236,7 +277,11 @@ bool GraphModule::add_output(InterfacePort output_value, std::string* error) {
     if (output_value.direction != PortDirection::Output) {
         return set_error(error, "Graph output must have output direction");
     }
-    if (outputs_.contains(output_value.id)) {
+    if (outputs_.contains(output_value.id)
+        || nodes_.contains(output_value.id)
+        || inputs_.contains(output_value.id)
+        || resources_.contains(output_value.id))
+    {
         return set_error(error, "Duplicate graph output: " + output_value.id.value);
     }
     outputs_.emplace(output_value.id, std::move(output_value));
@@ -247,10 +292,43 @@ bool GraphModule::add_resource(Resource resource_value, std::string* error) {
     if (resource_value.id.empty()) {
         return set_error(error, "Graph resource ID is empty");
     }
-    if (resources_.contains(resource_value.id)) {
+    if (resources_.contains(resource_value.id)
+        || nodes_.contains(resource_value.id)
+        || inputs_.contains(resource_value.id)
+        || outputs_.contains(resource_value.id))
+    {
         return set_error(error, "Duplicate graph resource: " + resource_value.id.value);
     }
     resources_.emplace(resource_value.id, std::move(resource_value));
+    return true;
+}
+
+bool GraphModule::remove_node(const StableId& id, std::string* error) {
+    if (!nodes_.contains(id)) {
+        return set_error(error, "Unknown graph node: " + id.value);
+    }
+    connections_.erase(
+        std::remove_if(
+            connections_.begin(), connections_.end(),
+            [&id](const Connection& connection) {
+                return (connection.source.kind == EndpointKind::NodePort
+                        && connection.source.owner == id)
+                    || (connection.destination.kind == EndpointKind::NodePort
+                        && connection.destination.owner == id);
+            }),
+        connections_.end());
+    for (auto& [_, node] : nodes_) {
+        node.parameter_mappings.erase(
+            std::remove_if(
+                node.parameter_mappings.begin(),
+                node.parameter_mappings.end(),
+                [&id](const ParameterMapping& mapping) {
+                    return mapping.source.kind == EndpointKind::NodePort
+                        && mapping.source.owner == id;
+                }),
+            node.parameter_mappings.end());
+    }
+    nodes_.erase(id);
     return true;
 }
 
@@ -290,7 +368,135 @@ bool GraphModule::remove_output(const StableId& id, std::string* error) {
     return true;
 }
 
+bool GraphModule::remove_resource(const StableId& id, std::string* error) {
+    if (!resources_.contains(id)) {
+        return set_error(error, "Unknown graph resource: " + id.value);
+    }
+    for (auto& [_, node] : nodes_) {
+        node.parameter_mappings.erase(
+            std::remove_if(
+                node.parameter_mappings.begin(),
+                node.parameter_mappings.end(),
+                [&id](const ParameterMapping& mapping) {
+                    return mapping.source_kind
+                            == ParameterSourceKind::ResourceAttribute
+                        && mapping.source.owner == id;
+                }),
+            node.parameter_mappings.end());
+    }
+    resources_.erase(id);
+    return true;
+}
+
+bool GraphModule::remove_connection(
+    std::size_t index, std::string* error)
+{
+    if (index >= connections_.size()) {
+        return set_error(error, "Graph connection index is out of range");
+    }
+    connections_.erase(connections_.begin()
+        + static_cast<std::ptrdiff_t>(index));
+    return true;
+}
+
+bool GraphModule::set_node_parameter(
+    const StableId& node,
+    std::string parameter,
+    ConstantValue value,
+    std::string* error)
+{
+    auto* instance = this->node(node);
+    if (instance == nullptr) {
+        return set_error(error, "Unknown graph node: " + node.value);
+    }
+    if (parameter.empty()) {
+        return set_error(error, "Graph node parameter name is empty");
+    }
+    instance->parameter_values[std::move(parameter)] = std::move(value);
+    return true;
+}
+
+bool GraphModule::remove_node_parameter(
+    const StableId& node,
+    std::string_view parameter,
+    std::string* error)
+{
+    auto* instance = this->node(node);
+    if (instance == nullptr) {
+        return set_error(error, "Unknown graph node: " + node.value);
+    }
+    if (instance->parameter_values.erase(std::string{parameter}) == 0) {
+        return set_error(
+            error, "Unknown graph node parameter: " + std::string{parameter});
+    }
+    return true;
+}
+
+bool GraphModule::set_node_parameter_mapping(
+    const StableId& node,
+    ParameterMapping mapping,
+    std::string* error)
+{
+    auto* instance = this->node(node);
+    if (instance == nullptr) {
+        return set_error(error, "Unknown graph node: " + node.value);
+    }
+    if (mapping.parameter.empty()) {
+        return set_error(error, "Graph parameter mapping name is empty");
+    }
+    auto found = std::find_if(
+        instance->parameter_mappings.begin(),
+        instance->parameter_mappings.end(),
+        [&mapping](const ParameterMapping& existing) {
+            return existing.parameter == mapping.parameter;
+        });
+    if (found == instance->parameter_mappings.end()) {
+        instance->parameter_mappings.push_back(std::move(mapping));
+    } else {
+        *found = std::move(mapping);
+    }
+    return true;
+}
+
+bool GraphModule::remove_node_parameter_mapping(
+    const StableId& node,
+    std::string_view parameter,
+    std::string* error)
+{
+    auto* instance = this->node(node);
+    if (instance == nullptr) {
+        return set_error(error, "Unknown graph node: " + node.value);
+    }
+    const auto removed = std::erase_if(
+        instance->parameter_mappings,
+        [parameter](const ParameterMapping& mapping) {
+            return mapping.parameter == parameter;
+        });
+    if (removed == 0) {
+        return set_error(
+            error, "Unknown graph parameter mapping: "
+                + std::string{parameter});
+    }
+    return true;
+}
+
+bool GraphModule::clear_node_parameter_mappings(
+    const StableId& node, std::string* error)
+{
+    auto* instance = this->node(node);
+    if (instance == nullptr) {
+        return set_error(error, "Unknown graph node: " + node.value);
+    }
+    instance->parameter_mappings.clear();
+    return true;
+}
+
 const NodeInstance* GraphModule::node(const StableId& id) const {
+    const auto found = nodes_.find(id);
+    return found == nodes_.end() ? nullptr : &found->second;
+}
+
+NodeInstance* GraphModule::node(const StableId& id) {
     const auto found = nodes_.find(id);
     return found == nodes_.end() ? nullptr : &found->second;
 }

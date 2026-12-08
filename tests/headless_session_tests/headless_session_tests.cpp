@@ -2,6 +2,7 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <variant>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -334,6 +335,74 @@ TEST_CASE("headless IK creation is data-only",
         orlrig::ComponentKind::Locator) == 2);
     REQUIRE(session.document().components().size(
         orlrig::ComponentKind::Controller) == 2);
+}
+
+TEST_CASE("headless graph authoring uses the shared graph query schema",
+    "[headless][graph][authoring]")
+{
+    Session session;
+    const auto definitions = session.get_graph_definitions("solver");
+    REQUIRE_FALSE(definitions.empty());
+
+    auto& commands = session.commands();
+    commands.reset_graph(orlgraph::GraphStage::Solver, "test.solver");
+
+    orlgraph::InterfacePort input;
+    input.id = orlgraph::StableId{"value"};
+    input.name = "Value";
+    input.type = orlgraph::LogicalType::float64();
+    input.binding = "scene.value";
+    REQUIRE(commands.create_graph_input(
+        orlgraph::GraphStage::Solver, std::move(input)));
+
+    const auto node = commands.create_graph_node(
+        orlgraph::GraphStage::Solver,
+        "test.node", "node",
+        {{"amount", orlgraph::ConstantValue{
+            orlgraph::LogicalType::float64(), 1.5}}},
+        std::nullopt);
+    REQUIRE(node);
+
+    orlgraph::InterfacePort output;
+    output.id = orlgraph::StableId{"result"};
+    output.name = "Result";
+    output.direction = orlgraph::PortDirection::Output;
+    output.type = orlgraph::LogicalType::float64();
+    REQUIRE(commands.create_graph_output(
+        orlgraph::GraphStage::Solver, std::move(output)));
+
+    REQUIRE(commands.connect_graph(
+        orlgraph::GraphStage::Solver,
+        orlgraph::Connection{
+            orlgraph::Endpoint::graph_input(
+                orlgraph::StableId{"value"}),
+            orlgraph::Endpoint::node_port(
+                node, orlgraph::StableId{"input"})}));
+    REQUIRE(commands.connect_graph(
+        orlgraph::GraphStage::Solver,
+        orlgraph::Connection{
+            orlgraph::Endpoint::node_port(
+                node, orlgraph::StableId{"output"}),
+            orlgraph::Endpoint::graph_output(
+                orlgraph::StableId{"result"})}));
+
+    const auto graphs = session.get_graph("solver");
+    REQUIRE(graphs.size() == 1);
+    REQUIRE(graphs.front().module_id == "test.solver");
+    REQUIRE(graphs.front().nodes.size() == 1);
+    REQUIRE(graphs.front().connections.size() == 2);
+    const auto& amount =
+        graphs.front().nodes.front().parameter_values.at("amount");
+    REQUIRE(std::holds_alternative<
+        ORL::viewer_core::QueryValue::Object>(amount.value));
+    const auto& amount_object =
+        std::get<ORL::viewer_core::QueryValue::Object>(amount.value);
+    REQUIRE(std::holds_alternative<double>(
+        amount_object.at("value").value));
+
+    REQUIRE(commands.delete_graph_node(
+        orlgraph::GraphStage::Solver, node));
+    REQUIRE(session.get_graph("solver").front().connections.empty());
 }
 
 TEST_CASE("shared core project state round-trips without a GUI",

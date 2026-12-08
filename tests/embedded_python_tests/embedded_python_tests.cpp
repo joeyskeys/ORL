@@ -9,12 +9,12 @@
 TEST_CASE("embedded Python uses the shared semantic document",
     "[embedded][python][isolation]")
 {
-    ORL::viewer_core::AuthoringDocument document;
-    ORL::viewer_core::SemanticCommandFacade commands(document);
-    ORL::python::EmbeddedPythonHost host(commands);
+    ORL::viewer_headless::Session session;
+    auto& document = session.document();
+    ORL::python::EmbeddedPythonHost host(session);
     std::string error;
     REQUIRE(host.initialize(&error));
-    REQUIRE(host.run_string(
+    const bool script_ok = host.run_string(
         "import orlviewer_live as orl\n"
         "root = orl.create_joint('root', (0, 1, 0))\n"
         "assert root['name'] == 'root'\n"
@@ -25,8 +25,27 @@ TEST_CASE("embedded Python uses the shared semantic document",
         "assert orl.get_component('root')['kind'] == 'joint'\n"
         "assert orl.get_selection() == []\n"
         "assert orl.get_roles() == []\n"
+        "assert orl.get_graph_definitions('solver')\n"
+        "orl.reset_graph('solver', module_id='test.solver')\n"
+        "orl.create_graph_input('solver', {'id': 'value', 'type': 'float64'})\n"
+        "node = orl.create_graph_node(\n"
+        "    'solver', 'test.node', name='node',\n"
+        "    parameters={'amount': 1.5})\n"
+        "assert node['id'] == 'node'\n"
+        "orl.create_graph_output('solver', {'id': 'result', 'type': 'float64'})\n"
+        "orl.connect_graph('solver', {\n"
+        "    'source': {'kind': 'graph_input', 'owner': 'value'},\n"
+        "    'destination': {\n"
+        "        'kind': 'node_port', 'owner': 'node', 'port': 'input'}})\n"
+        "orl.connect_graph('solver', {\n"
+        "    'source': {\n"
+        "        'kind': 'node_port', 'owner': 'node', 'port': 'output'},\n"
+        "    'destination': {'kind': 'graph_output', 'owner': 'result'}})\n"
+        "assert len(orl.get_graph('solver')[0]['connections']) == 2\n"
         "assert not orl.live_control_status()['available']\n",
-        &error));
+        &error);
+    INFO("Embedded Python error: " << error);
+    REQUIRE(script_ok);
     REQUIRE(document.components().find("root") != nullptr);
     std::string output;
     REQUIRE(host.run_repl("print(root['name'])", &error, &output));

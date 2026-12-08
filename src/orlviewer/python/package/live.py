@@ -93,7 +93,12 @@ class LiveSession:
         expected_epoch: int | None = None,
         expected_revision: int | None = None,
     ) -> Any:
-        connection = self.connect()
+        # ``connect`` returns this LiveSession for fluent/context-manager
+        # use. The framed transport itself is stored in ``_socket``.
+        self.connect()
+        connection = self._socket
+        if connection is None:
+            raise ConnectionError("Live-control socket is not connected")
         request: dict[str, Any] = {
             "id": self._next_id,
             "token": self.token,
@@ -198,6 +203,18 @@ class LiveSession:
         result = self.command("get_graph", params)
         return list(result.get("graphs", []))
 
+    def get_graph_definitions(
+        self,
+        stage: str = "",
+        *,
+        include_hidden: bool = False,
+    ) -> list[dict[str, Any]]:
+        result = self.command(
+            "get_graph_definitions",
+            {"stage": stage, "include_hidden": include_hidden},
+        )
+        return list(result.get("definitions", []))
+
     def get_input_mappings(self) -> list[dict[str, Any]]:
         result = self.command("get_input_mappings")
         return list(result.get("mappings", []))
@@ -289,6 +306,176 @@ class LiveSession:
     def delete(self, names: str | list[str]) -> None:
         values = [names] if isinstance(names, str) else names
         self._mutate("delete", {"names": values})
+
+    def reset_graph(self, stage: str, *, module_id: str | None = None) -> None:
+        params: dict[str, Any] = {"stage": stage}
+        if module_id is not None:
+            params["module_id"] = module_id
+        self._mutate("reset_graph", params)
+
+    def set_graph_metadata(
+        self,
+        stage: str,
+        *,
+        module_id: str | None = None,
+        language_version: str | None = None,
+        logical_abi_version: str | None = None,
+    ) -> None:
+        params: dict[str, Any] = {"stage": stage}
+        for key, value in (
+            ("module_id", module_id),
+            ("language_version", language_version),
+            ("logical_abi_version", logical_abi_version),
+        ):
+            if value is not None:
+                params[key] = value
+        self._mutate("set_graph_metadata", params)
+
+    def create_graph_node(
+        self,
+        stage: str,
+        definition: str,
+        *,
+        name: str | None = None,
+        parameters: dict[str, Any] | None = None,
+        execution_order: int | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "stage": stage,
+            "definition": definition,
+        }
+        if name is not None:
+            params["name"] = name
+        if parameters is not None:
+            params["parameters"] = parameters
+        if execution_order is not None:
+            params["execution_order"] = execution_order
+        return dict(self._mutate("create_graph_node", params))
+
+    def delete_graph_node(self, stage: str, node: str) -> None:
+        self._mutate("delete_graph_node", {"stage": stage, "node": node})
+
+    def create_graph_input(
+        self, stage: str, spec: dict[str, Any]
+    ) -> None:
+        self._mutate(
+            "create_graph_input", {"stage": stage, "spec": spec}
+        )
+
+    def create_graph_output(
+        self, stage: str, spec: dict[str, Any]
+    ) -> None:
+        self._mutate(
+            "create_graph_output", {"stage": stage, "spec": spec}
+        )
+
+    def create_graph_resource(
+        self, stage: str, spec: dict[str, Any]
+    ) -> None:
+        self._mutate(
+            "create_graph_resource", {"stage": stage, "spec": spec}
+        )
+
+    def delete_graph_input(self, stage: str, input_id: str) -> None:
+        self._mutate(
+            "delete_graph_input", {"stage": stage, "input": input_id}
+        )
+
+    def delete_graph_output(self, stage: str, output_id: str) -> None:
+        self._mutate(
+            "delete_graph_output", {"stage": stage, "output": output_id}
+        )
+
+    def delete_graph_resource(self, stage: str, resource_id: str) -> None:
+        self._mutate(
+            "delete_graph_resource",
+            {"stage": stage, "resource": resource_id},
+        )
+
+    def connect_graph(
+        self, stage: str, spec: dict[str, Any]
+    ) -> None:
+        self._mutate("connect_graph", {"stage": stage, "spec": spec})
+
+    def disconnect_graph(self, stage: str, connection_index: int) -> None:
+        self._mutate(
+            "disconnect_graph",
+            {"stage": stage, "connection_index": connection_index},
+        )
+
+    def set_graph_node_parameter(
+        self,
+        stage: str,
+        node: str,
+        parameter: str,
+        value: Any,
+    ) -> None:
+        self._mutate(
+            "set_graph_node_parameter",
+            {
+                "stage": stage,
+                "node": node,
+                "parameter": parameter,
+                "value": value,
+            },
+        )
+
+    def delete_graph_node_parameter(
+        self, stage: str, node: str, parameter: str
+    ) -> None:
+        self._mutate(
+            "delete_graph_node_parameter",
+            {"stage": stage, "node": node, "parameter": parameter},
+        )
+
+    def set_graph_parameter_mapping(
+        self, stage: str, node: str, spec: dict[str, Any]
+    ) -> None:
+        self._mutate(
+            "set_graph_parameter_mapping",
+            {"stage": stage, "node": node, "spec": spec},
+        )
+
+    def delete_graph_parameter_mapping(
+        self, stage: str, node: str, parameter: str
+    ) -> None:
+        self._mutate(
+            "delete_graph_parameter_mapping",
+            {"stage": stage, "node": node, "parameter": parameter},
+        )
+
+    def clear_graph_parameter_mappings(
+        self, stage: str, node: str
+    ) -> None:
+        self._mutate(
+            "clear_graph_parameter_mappings",
+            {"stage": stage, "node": node},
+        )
+
+    def map_graph_input(self, graph_input: str, scene_input: str) -> None:
+        self._mutate(
+            "map_graph_input",
+            {"graph_input": graph_input, "scene_input": scene_input},
+        )
+
+    def map_graph_input_by_binding(
+        self, graph_binding: str, scene_binding: str
+    ) -> None:
+        self._mutate(
+            "map_graph_input_by_binding",
+            {
+                "graph_binding": graph_binding,
+                "scene_binding": scene_binding,
+            },
+        )
+
+    def unmap_graph_input(self, graph_input: str) -> None:
+        self._mutate(
+            "unmap_graph_input", {"graph_input": graph_input}
+        )
+
+    def clear_graph_input_mappings(self) -> None:
+        self._mutate("clear_graph_input_mappings")
 
 
 def _receive_exact(connection: socket.socket, size: int) -> bytes:

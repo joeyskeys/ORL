@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -116,7 +117,102 @@ public:
         std::string* error = nullptr);
     bool delete_selection(std::string* error = nullptr);
 
+    // Graph authoring uses the same semantic boundary as component
+    // operations. The graph IR remains renderer-independent; runtime
+    // registries and compiled plans belong to the GUI/headless adapters.
+    void reset_graph(
+        orlgraph::GraphStage stage,
+        std::string module_id = {});
+    bool set_graph_metadata(
+        orlgraph::GraphStage stage,
+        std::string module_id,
+        std::string language_version = {},
+        std::string logical_abi_version = {},
+        std::string* error = nullptr);
+    orlgraph::StableId create_graph_node(
+        orlgraph::GraphStage stage,
+        std::string definition,
+        std::string name = {},
+        std::map<std::string, orlgraph::ConstantValue> parameters = {},
+        std::optional<std::int64_t> execution_order = std::nullopt,
+        std::string* error = nullptr);
+    bool delete_graph_node(
+        orlgraph::GraphStage stage,
+        const orlgraph::StableId& node,
+        std::string* error = nullptr);
+    bool create_graph_input(
+        orlgraph::GraphStage stage,
+        orlgraph::InterfacePort input,
+        std::string* error = nullptr);
+    bool create_graph_output(
+        orlgraph::GraphStage stage,
+        orlgraph::InterfacePort output,
+        std::string* error = nullptr);
+    bool create_graph_resource(
+        orlgraph::GraphStage stage,
+        orlgraph::Resource resource,
+        std::string* error = nullptr);
+    bool delete_graph_input(
+        orlgraph::GraphStage stage,
+        const orlgraph::StableId& input,
+        std::string* error = nullptr);
+    bool delete_graph_output(
+        orlgraph::GraphStage stage,
+        const orlgraph::StableId& output,
+        std::string* error = nullptr);
+    bool delete_graph_resource(
+        orlgraph::GraphStage stage,
+        const orlgraph::StableId& resource,
+        std::string* error = nullptr);
+    bool connect_graph(
+        orlgraph::GraphStage stage,
+        orlgraph::Connection connection,
+        std::string* error = nullptr);
+    bool disconnect_graph(
+        orlgraph::GraphStage stage,
+        std::size_t connection_index,
+        std::string* error = nullptr);
+    bool set_graph_node_parameter(
+        orlgraph::GraphStage stage,
+        const orlgraph::StableId& node,
+        std::string parameter,
+        orlgraph::ConstantValue value,
+        std::string* error = nullptr);
+    bool delete_graph_node_parameter(
+        orlgraph::GraphStage stage,
+        const orlgraph::StableId& node,
+        std::string_view parameter,
+        std::string* error = nullptr);
+    bool set_graph_parameter_mapping(
+        orlgraph::GraphStage stage,
+        const orlgraph::StableId& node,
+        orlgraph::ParameterMapping mapping,
+        std::string* error = nullptr);
+    bool delete_graph_parameter_mapping(
+        orlgraph::GraphStage stage,
+        const orlgraph::StableId& node,
+        std::string_view parameter,
+        std::string* error = nullptr);
+    bool clear_graph_parameter_mappings(
+        orlgraph::GraphStage stage,
+        const orlgraph::StableId& node,
+        std::string* error = nullptr);
+    bool map_graph_input(
+        const orlgraph::StableId& graph_input,
+        const orlgraph::StableId& scene_input,
+        std::string* error = nullptr);
+    bool map_graph_input_by_binding(
+        std::string_view graph_binding,
+        std::string scene_binding,
+        std::string* error = nullptr);
+    bool unmap_graph_input(
+        const orlgraph::StableId& graph_input,
+        std::string* error = nullptr);
+    void clear_graph_input_mappings();
+
 private:
+    orlgraph::GraphModule& graph(orlgraph::GraphStage stage);
+    void touch_graph();
     void finish_transaction() noexcept;
     bool set_error(std::string* error, std::string message) const;
 

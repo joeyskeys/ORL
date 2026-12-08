@@ -8,6 +8,7 @@
 #include <string_view>
 #include <thread>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <rapidjson/document.h>
 
@@ -260,6 +261,87 @@ TEST_CASE("live bridge dispatches on the owner thread and checks revisions",
     REQUIRE_FALSE(conflict["ok"].GetBool());
     REQUIRE(conflict["error"]["code"].GetString()
         == std::string{"conflict"});
+
+    auto definitions = dispatch(
+        "test-token", 10, "get_graph_definitions",
+        R"({"stage":"solver"})");
+    REQUIRE(definitions["ok"].GetBool());
+    REQUIRE(definitions["result"]["definitions"].IsArray());
+    REQUIRE(definitions["result"]["definitions"].Size() > 0);
+
+    auto reset_graph = dispatch(
+        "test-token", 11, "reset_graph",
+        R"({"stage":"solver","module_id":"test.solver"})");
+    REQUIRE(reset_graph["ok"].GetBool());
+
+    auto input = dispatch(
+        "test-token", 12, "create_graph_input",
+        R"({"stage":"solver","spec":{"id":"value","name":"Value","type":"float64","binding":"scene.value"}})");
+    REQUIRE(input["ok"].GetBool());
+
+    auto node = dispatch(
+        "test-token", 13, "create_graph_node",
+        R"({"stage":"solver","definition":"test.node","name":"node","parameters":{"amount":1.5}})");
+    REQUIRE(node["ok"].GetBool());
+    REQUIRE(node["result"]["id"].GetString() == std::string{"node"});
+
+    auto output = dispatch(
+        "test-token", 14, "create_graph_output",
+        R"({"stage":"solver","spec":{"id":"result","name":"Result","type":"float64"}})");
+    REQUIRE(output["ok"].GetBool());
+
+    auto input_connection = dispatch(
+        "test-token", 15, "connect_graph",
+        R"({"stage":"solver","spec":{"source":{"kind":"graph_input","owner":"value"},"destination":{"kind":"node_port","owner":"node","port":"input"}}})");
+    REQUIRE(input_connection["ok"].GetBool());
+
+    auto output_connection = dispatch(
+        "test-token", 16, "connect_graph",
+        R"({"stage":"solver","spec":{"source":{"kind":"node_port","owner":"node","port":"output"},"destination":{"kind":"graph_output","owner":"result"}}})");
+    REQUIRE(output_connection["ok"].GetBool());
+
+    auto graph = dispatch(
+        "test-token", 17, "get_graph",
+        R"({"stage":"solver"})");
+    REQUIRE(graph["ok"].GetBool());
+    REQUIRE(graph["result"]["graphs"].IsArray());
+    REQUIRE(graph["result"]["graphs"].Size() == 1);
+    REQUIRE(graph["result"]["graphs"][0]["module_id"].GetString()
+        == std::string{"test.solver"});
+    REQUIRE(graph["result"]["graphs"][0]["nodes"].Size() == 1);
+    REQUIRE(graph["result"]["graphs"][0]["connections"].Size() == 2);
+
+    auto set_parameter = dispatch(
+        "test-token", 18, "set_graph_node_parameter",
+        R"({"stage":"solver","node":"node","parameter":"amount","value":2.5})");
+    REQUIRE(set_parameter["ok"].GetBool());
+
+    auto parameter_mapping = dispatch(
+        "test-token", 19, "set_graph_parameter_mapping",
+        R"({"stage":"solver","node":"node","spec":{"parameter":"target","source_kind":"graph_input","source":{"kind":"graph_input","owner":"value"}}})");
+    REQUIRE(parameter_mapping["ok"].GetBool());
+
+    auto graph_after_edit = dispatch(
+        "test-token", 20, "get_graph",
+        R"({"stage":"solver"})");
+    REQUIRE(graph_after_edit["ok"].GetBool());
+    REQUIRE(graph_after_edit["result"]["graphs"][0]["nodes"][0]
+        ["parameter_values"]["amount"]["value"].GetDouble()
+        == Catch::Approx(2.5));
+    REQUIRE(graph_after_edit["result"]["graphs"][0]["nodes"][0]
+        ["parameter_mappings"].Size() == 1);
+
+    auto deleted_node = dispatch(
+        "test-token", 21, "delete_graph_node",
+        R"({"stage":"solver","node":"node"})");
+    REQUIRE(deleted_node["ok"].GetBool());
+
+    auto graph_after_delete = dispatch(
+        "test-token", 22, "get_graph",
+        R"({"stage":"solver"})");
+    REQUIRE(graph_after_delete["ok"].GetBool());
+    REQUIRE(graph_after_delete["result"]["graphs"][0]["nodes"].Size() == 0);
+    REQUIRE(graph_after_delete["result"]["graphs"][0]["connections"].Size() == 0);
 
     bridge.stop();
     REQUIRE_FALSE(bridge.running());

@@ -3,6 +3,7 @@
 #include <array>
 #include <cctype>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -23,6 +24,7 @@
 #endif
 
 #include "../core/scene_query.hpp"
+#include "../core/graph_authoring.hpp"
 
 namespace ORL::python
 {
@@ -124,6 +126,94 @@ PyObject* query_value_to_python(
             }
         },
         value.value);
+}
+
+bool python_to_query_value(
+    PyObject* value,
+    viewer_core::QueryValue& result)
+{
+    if (value == Py_None) {
+        result = viewer_core::QueryValue{nullptr};
+        return true;
+    }
+    if (PyBool_Check(value)) {
+        result = viewer_core::QueryValue{value == Py_True};
+        return true;
+    }
+    if (PyLong_Check(value)) {
+        const auto current = PyLong_AsLongLong(value);
+        if (PyErr_Occurred()) {
+            return false;
+        }
+        result = viewer_core::QueryValue{
+            static_cast<std::int64_t>(current)};
+        return true;
+    }
+    if (PyFloat_Check(value)) {
+        result = viewer_core::QueryValue{PyFloat_AsDouble(value)};
+        return !PyErr_Occurred();
+    }
+    if (PyUnicode_Check(value)) {
+        const char* text = PyUnicode_AsUTF8(value);
+        if (text == nullptr) {
+            return false;
+        }
+        result = viewer_core::QueryValue{std::string{text}};
+        return true;
+    }
+    if (PyDict_Check(value)) {
+        viewer_core::QueryValue::Object object;
+        PyObject* key = nullptr;
+        PyObject* item = nullptr;
+        Py_ssize_t position = 0;
+        while (PyDict_Next(value, &position, &key, &item)) {
+            if (!PyUnicode_Check(key)) {
+                PyErr_SetString(
+                    PyExc_TypeError,
+                    "Graph dictionaries must use string keys");
+                return false;
+            }
+            const char* key_text = PyUnicode_AsUTF8(key);
+            if (key_text == nullptr) {
+                return false;
+            }
+            viewer_core::QueryValue converted;
+            if (!python_to_query_value(item, converted)) {
+                return false;
+            }
+            object.emplace(key_text, std::move(converted));
+        }
+        result = viewer_core::QueryValue{std::move(object)};
+        return true;
+    }
+    if (PyList_Check(value) || PyTuple_Check(value)) {
+        PyObject* sequence = PySequence_Fast(
+            value, "Graph arrays must be lists or tuples");
+        if (sequence == nullptr) {
+            return false;
+        }
+        viewer_core::QueryValue::Array array;
+        const auto count = PySequence_Fast_GET_SIZE(sequence);
+        array.reserve(static_cast<std::size_t>(count));
+        for (Py_ssize_t index = 0; index < count; ++index) {
+            viewer_core::QueryValue converted;
+            if (!python_to_query_value(
+                    PySequence_Fast_GET_ITEM(sequence, index),
+                    converted))
+            {
+                Py_DECREF(sequence);
+                return false;
+            }
+            array.push_back(std::move(converted));
+        }
+        Py_DECREF(sequence);
+        result = viewer_core::QueryValue{std::move(array)};
+        return true;
+    }
+    PyErr_SetString(
+        PyExc_TypeError,
+        "Expected a Python scalar, list, tuple, or dictionary");
+    return false;
 }
 
 bool query_value_add(
@@ -228,6 +318,103 @@ PyObject* component_dict(
     {
         Py_DECREF(result);
         return nullptr;
+    }
+    return result;
+}
+
+bool parse_graph_stage_text(
+    const char* text,
+    orlgraph::GraphStage& stage,
+    std::string& error)
+{
+    return viewer_core::parse_graph_stage(
+        text == nullptr ? std::string_view{} : std::string_view{text},
+        stage, &error);
+}
+
+bool graph_parameter_values(
+    PyObject* object,
+    std::map<std::string, orlgraph::ConstantValue>& result,
+    std::string& error)
+{
+    if (object == nullptr || object == Py_None) {
+        return true;
+    }
+    viewer_core::QueryValue values;
+    if (!python_to_query_value(object, values)) {
+        error = "Invalid Python graph parameter value";
+        return false;
+    }
+    const auto* parameters =
+        std::get_if<viewer_core::QueryValue::Object>(&values.value);
+    if (parameters == nullptr) {
+        error = "parameters must be a Python dictionary";
+        return false;
+    }
+    for (const auto& [name, value] : *parameters) {
+        orlgraph::ConstantValue constant;
+        if (!viewer_core::query_value_to_constant(
+                value, std::nullopt, constant, &error))
+        {
+            return false;
+        }
+        result.emplace(name, std::move(constant));
+    }
+    return true;
+}
+
+PyObject* graph_node_dict(
+    const Commands& commands,
+    orlgraph::GraphStage stage,
+    const orlgraph::StableId& id)
+{
+    const auto& graph = commands.document().stage_graph(stage);
+    const auto* node = graph.node(id);
+    if (node == nullptr) {
+        return runtime_error("Created graph node disappeared");
+    }
+    PyObject* result = PyDict_New();
+    if (result == nullptr) {
+        return nullptr;
+    }
+    const auto add = [&](const char* key, PyObject* value) {
+        if (value == nullptr
+            || PyDict_SetItemString(result, key, value) != 0)
+        {
+            Py_XDECREF(value);
+            return false;
+        }
+        Py_DECREF(value);
+        return true;
+    };
+    if (!add(
+            "stage",
+            PyUnicode_FromString(
+                viewer_core::graph_stage_name(stage).c_str()))
+        || !add("id", PyUnicode_FromString(id.value.c_str()))
+        || !add(
+            "definition",
+            PyUnicode_FromString(node->definition.value.c_str()))
+        || !add("name", PyUnicode_FromString(node->name.c_str())))
+    {
+        Py_DECREF(result);
+        return nullptr;
+    }
+    if (node->execution_order.has_value()) {
+        if (!add(
+                "execution_order",
+                PyLong_FromLongLong(
+                    static_cast<long long>(*node->execution_order))))
+        {
+            Py_DECREF(result);
+            return nullptr;
+        }
+    } else {
+        Py_INCREF(Py_None);
+        if (!add("execution_order", Py_None)) {
+            Py_DECREF(result);
+            return nullptr;
+        }
     }
     return result;
 }
@@ -790,6 +977,650 @@ PyObject* py_get_input_mappings(PyObject* self, PyObject*) {
     return result;
 }
 
+PyObject* py_get_graph_definitions(
+    PyObject* self,
+    PyObject* args,
+    PyObject* kwargs)
+{
+    const char* stage = "";
+    int include_hidden = 0;
+    static const char* keywords[] = {
+        "stage", "include_hidden", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "|sp:get_graph_definitions",
+            const_cast<char**>(keywords), &stage, &include_hidden))
+    {
+        return nullptr;
+    }
+    if (require_commands(self) == nullptr) {
+        return nullptr;
+    }
+    const auto* state = module_state(self);
+    PyObject* result = PyList_New(0);
+    if (result == nullptr) {
+        return nullptr;
+    }
+    if (state == nullptr || state->session == nullptr) {
+        return result;
+    }
+    for (const auto& definition :
+        state->session->get_graph_definitions(
+            stage, include_hidden != 0))
+    {
+        PyObject* value = query_value_to_python(
+            viewer_core::to_query_value(definition));
+        if (value == nullptr || PyList_Append(result, value) != 0) {
+            Py_XDECREF(value);
+            Py_DECREF(result);
+            return nullptr;
+        }
+        Py_DECREF(value);
+    }
+    return result;
+}
+
+PyObject* py_reset_graph(
+    PyObject* self,
+    PyObject* args,
+    PyObject* kwargs)
+{
+    const char* stage = nullptr;
+    const char* module_id = nullptr;
+    static const char* keywords[] = {
+        "stage", "module_id", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "s|z:reset_graph",
+            const_cast<char**>(keywords), &stage, &module_id))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    orlgraph::GraphStage parsed_stage;
+    std::string error;
+    if (!parse_graph_stage_text(stage, parsed_stage, error)) {
+        return runtime_error(error);
+    }
+    commands->reset_graph(
+        parsed_stage, module_id == nullptr ? "" : module_id);
+    Py_RETURN_NONE;
+}
+
+PyObject* py_set_graph_metadata(
+    PyObject* self,
+    PyObject* args,
+    PyObject* kwargs)
+{
+    const char* stage = nullptr;
+    const char* module_id = nullptr;
+    const char* language_version = nullptr;
+    const char* logical_abi_version = nullptr;
+    static const char* keywords[] = {
+        "stage", "module_id", "language_version",
+        "logical_abi_version", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "s|zzz:set_graph_metadata",
+            const_cast<char**>(keywords),
+            &stage, &module_id, &language_version,
+            &logical_abi_version))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    orlgraph::GraphStage parsed_stage;
+    std::string error;
+    if (!parse_graph_stage_text(stage, parsed_stage, error)
+        || !commands->set_graph_metadata(
+            parsed_stage,
+            module_id == nullptr ? "" : module_id,
+            language_version == nullptr ? "" : language_version,
+            logical_abi_version == nullptr ? "" : logical_abi_version,
+            &error))
+    {
+        return runtime_error(error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_create_graph_node(
+    PyObject* self,
+    PyObject* args,
+    PyObject* kwargs)
+{
+    const char* stage = nullptr;
+    const char* definition = nullptr;
+    const char* name = nullptr;
+    PyObject* parameters = Py_None;
+    PyObject* execution_order_object = Py_None;
+    static const char* keywords[] = {
+        "stage", "definition", "name", "parameters",
+        "execution_order", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "ss|zOO:create_graph_node",
+            const_cast<char**>(keywords),
+            &stage, &definition, &name, &parameters,
+            &execution_order_object))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    orlgraph::GraphStage parsed_stage;
+    std::string error;
+    if (!parse_graph_stage_text(stage, parsed_stage, error)) {
+        return runtime_error(error);
+    }
+    std::map<std::string, orlgraph::ConstantValue> values;
+    if (!graph_parameter_values(parameters, values, error)) {
+        return runtime_error(error);
+    }
+    std::optional<std::int64_t> execution_order;
+    if (execution_order_object != Py_None) {
+        if (!PyLong_Check(execution_order_object)) {
+            return runtime_error("execution_order must be an integer");
+        }
+        const auto value = PyLong_AsLongLong(execution_order_object);
+        if (PyErr_Occurred()) {
+            return nullptr;
+        }
+        execution_order = static_cast<std::int64_t>(value);
+    }
+    const auto id = commands->create_graph_node(
+        parsed_stage, definition, name == nullptr ? "" : name,
+        std::move(values), execution_order, &error);
+    if (id.empty()) {
+        return runtime_error(error);
+    }
+    return graph_node_dict(*commands, parsed_stage, id);
+}
+
+PyObject* py_delete_graph_node(
+    PyObject* self,
+    PyObject* args)
+{
+    const char* stage = nullptr;
+    const char* node = nullptr;
+    if (!PyArg_ParseTuple(
+            args, "ss:delete_graph_node", &stage, &node))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    orlgraph::GraphStage parsed_stage;
+    std::string error;
+    if (!parse_graph_stage_text(stage, parsed_stage, error)
+        || !commands->delete_graph_node(
+            parsed_stage, orlgraph::StableId{node}, &error))
+    {
+        return runtime_error(error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_create_graph_interface(
+    PyObject* self,
+    PyObject* args,
+    const bool output,
+    const char* function_name)
+{
+    const char* stage = nullptr;
+    PyObject* spec = nullptr;
+    if (!PyArg_ParseTuple(
+            args, "sO", &stage, &spec))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    viewer_core::QueryValue value;
+    if (!python_to_query_value(spec, value)) {
+        return nullptr;
+    }
+    orlgraph::InterfacePort port;
+    std::string error;
+    if (!viewer_core::query_value_to_interface_port(
+            value,
+            output ? orlgraph::PortDirection::Output
+                   : orlgraph::PortDirection::Input,
+            port, &error))
+    {
+        return runtime_error(error);
+    }
+    orlgraph::GraphStage parsed_stage;
+    if (!parse_graph_stage_text(stage, parsed_stage, error)) {
+        return runtime_error(error);
+    }
+    const bool ok = output
+        ? commands->create_graph_output(
+            parsed_stage, std::move(port), &error)
+        : commands->create_graph_input(
+            parsed_stage, std::move(port), &error);
+    if (!ok) {
+        return runtime_error(error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_create_graph_input(PyObject* self, PyObject* args) {
+    return py_create_graph_interface(
+        self, args, false, "create_graph_input");
+}
+
+PyObject* py_create_graph_output(PyObject* self, PyObject* args) {
+    return py_create_graph_interface(
+        self, args, true, "create_graph_output");
+}
+
+PyObject* py_create_graph_resource(
+    PyObject* self,
+    PyObject* args)
+{
+    const char* stage = nullptr;
+    PyObject* spec = nullptr;
+    if (!PyArg_ParseTuple(
+            args, "sO:create_graph_resource", &stage, &spec))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    viewer_core::QueryValue value;
+    if (!python_to_query_value(spec, value)) {
+        return nullptr;
+    }
+    orlgraph::Resource resource;
+    std::string error;
+    if (!viewer_core::query_value_to_resource(
+            value, resource, &error))
+    {
+        return runtime_error(error);
+    }
+    orlgraph::GraphStage parsed_stage;
+    if (!parse_graph_stage_text(stage, parsed_stage, error)
+        || !commands->create_graph_resource(
+            parsed_stage, std::move(resource), &error))
+    {
+        return runtime_error(error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_delete_graph_item(
+    PyObject* self,
+    PyObject* args,
+    const char* function_name,
+    const char* item_name)
+{
+    const char* stage = nullptr;
+    const char* item = nullptr;
+    if (!PyArg_ParseTuple(
+            args, "ss", &stage, &item))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    orlgraph::GraphStage parsed_stage;
+    std::string error;
+    if (!parse_graph_stage_text(stage, parsed_stage, error)) {
+        return runtime_error(error);
+    }
+    bool ok = false;
+    if (std::string_view{item_name} == "input") {
+        ok = commands->delete_graph_input(
+            parsed_stage, orlgraph::StableId{item}, &error);
+    } else if (std::string_view{item_name} == "output") {
+        ok = commands->delete_graph_output(
+            parsed_stage, orlgraph::StableId{item}, &error);
+    } else {
+        ok = commands->delete_graph_resource(
+            parsed_stage, orlgraph::StableId{item}, &error);
+    }
+    if (!ok) {
+        return runtime_error(
+            error.empty()
+                ? std::string{"Failed to delete graph "} + item_name
+                : error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_delete_graph_input(PyObject* self, PyObject* args) {
+    return py_delete_graph_item(
+        self, args, "delete_graph_input", "input");
+}
+
+PyObject* py_delete_graph_output(PyObject* self, PyObject* args) {
+    return py_delete_graph_item(
+        self, args, "delete_graph_output", "output");
+}
+
+PyObject* py_delete_graph_resource(PyObject* self, PyObject* args) {
+    return py_delete_graph_item(
+        self, args, "delete_graph_resource", "resource");
+}
+
+PyObject* py_connect_graph(
+    PyObject* self,
+    PyObject* args)
+{
+    const char* stage = nullptr;
+    PyObject* spec = nullptr;
+    if (!PyArg_ParseTuple(args, "sO:connect_graph", &stage, &spec)) {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    viewer_core::QueryValue value;
+    orlgraph::Connection connection;
+    std::string error;
+    if (!python_to_query_value(spec, value)
+        || !viewer_core::query_value_to_connection(
+            value, connection, &error))
+    {
+        return runtime_error(
+            error.empty() ? "Invalid graph connection" : error);
+    }
+    orlgraph::GraphStage parsed_stage;
+    if (!parse_graph_stage_text(stage, parsed_stage, error)
+        || !commands->connect_graph(
+            parsed_stage, std::move(connection), &error))
+    {
+        return runtime_error(error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_disconnect_graph(
+    PyObject* self,
+    PyObject* args)
+{
+    const char* stage = nullptr;
+    PyObject* index_object = nullptr;
+    if (!PyArg_ParseTuple(
+            args, "sO:disconnect_graph", &stage, &index_object))
+    {
+        return nullptr;
+    }
+    if (!PyLong_Check(index_object)) {
+        return runtime_error("connection_index must be an integer");
+    }
+    const auto index = PyLong_AsUnsignedLongLong(index_object);
+    if (PyErr_Occurred()) {
+        return nullptr;
+    }
+    if (index > std::numeric_limits<std::size_t>::max()) {
+        return runtime_error("connection_index is too large");
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    orlgraph::GraphStage parsed_stage;
+    std::string error;
+    if (!parse_graph_stage_text(stage, parsed_stage, error)
+        || !commands->disconnect_graph(
+            parsed_stage, static_cast<std::size_t>(index), &error))
+    {
+        return runtime_error(error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_set_graph_node_parameter(
+    PyObject* self,
+    PyObject* args)
+{
+    const char* stage = nullptr;
+    const char* node = nullptr;
+    const char* parameter = nullptr;
+    PyObject* value_object = nullptr;
+    if (!PyArg_ParseTuple(
+            args, "sssO:set_graph_node_parameter",
+            &stage, &node, &parameter, &value_object))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    viewer_core::QueryValue value;
+    orlgraph::ConstantValue constant;
+    std::string error;
+    if (!python_to_query_value(value_object, value)
+        || !viewer_core::query_value_to_constant(
+            value, std::nullopt, constant, &error))
+    {
+        return runtime_error(
+            error.empty() ? "Invalid graph constant" : error);
+    }
+    orlgraph::GraphStage parsed_stage;
+    if (!parse_graph_stage_text(stage, parsed_stage, error)
+        || !commands->set_graph_node_parameter(
+            parsed_stage, orlgraph::StableId{node}, parameter,
+            std::move(constant), &error))
+    {
+        return runtime_error(error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_delete_graph_node_parameter(
+    PyObject* self,
+    PyObject* args)
+{
+    const char* stage = nullptr;
+    const char* node = nullptr;
+    const char* parameter = nullptr;
+    if (!PyArg_ParseTuple(
+            args, "sss:delete_graph_node_parameter",
+            &stage, &node, &parameter))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    orlgraph::GraphStage parsed_stage;
+    std::string error;
+    if (!parse_graph_stage_text(stage, parsed_stage, error)
+        || !commands->delete_graph_node_parameter(
+            parsed_stage, orlgraph::StableId{node}, parameter, &error))
+    {
+        return runtime_error(error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_set_graph_parameter_mapping(
+    PyObject* self,
+    PyObject* args)
+{
+    const char* stage = nullptr;
+    const char* node = nullptr;
+    PyObject* spec = nullptr;
+    if (!PyArg_ParseTuple(
+            args, "ssO:set_graph_parameter_mapping",
+            &stage, &node, &spec))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    viewer_core::QueryValue value;
+    orlgraph::ParameterMapping mapping;
+    std::string error;
+    if (!python_to_query_value(spec, value)
+        || !viewer_core::query_value_to_parameter_mapping(
+            value, mapping, &error))
+    {
+        return runtime_error(
+            error.empty() ? "Invalid graph parameter mapping" : error);
+    }
+    orlgraph::GraphStage parsed_stage;
+    if (!parse_graph_stage_text(stage, parsed_stage, error)
+        || !commands->set_graph_parameter_mapping(
+            parsed_stage, orlgraph::StableId{node},
+            std::move(mapping), &error))
+    {
+        return runtime_error(error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_delete_graph_parameter_mapping(
+    PyObject* self,
+    PyObject* args)
+{
+    const char* stage = nullptr;
+    const char* node = nullptr;
+    const char* parameter = nullptr;
+    if (!PyArg_ParseTuple(
+            args, "sss:delete_graph_parameter_mapping",
+            &stage, &node, &parameter))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    orlgraph::GraphStage parsed_stage;
+    std::string error;
+    if (!parse_graph_stage_text(stage, parsed_stage, error)
+        || !commands->delete_graph_parameter_mapping(
+            parsed_stage, orlgraph::StableId{node}, parameter, &error))
+    {
+        return runtime_error(error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_clear_graph_parameter_mappings(
+    PyObject* self,
+    PyObject* args)
+{
+    const char* stage = nullptr;
+    const char* node = nullptr;
+    if (!PyArg_ParseTuple(
+            args, "ss:clear_graph_parameter_mappings",
+            &stage, &node))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    orlgraph::GraphStage parsed_stage;
+    std::string error;
+    if (!parse_graph_stage_text(stage, parsed_stage, error)
+        || !commands->clear_graph_parameter_mappings(
+            parsed_stage, orlgraph::StableId{node}, &error))
+    {
+        return runtime_error(error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_map_graph_input(
+    PyObject* self,
+    PyObject* args,
+    const bool by_binding)
+{
+    const char* first = nullptr;
+    const char* second = nullptr;
+    const char* function_name = by_binding
+        ? "map_graph_input_by_binding" : "map_graph_input";
+    if (!PyArg_ParseTuple(
+            args, "ss", &first, &second))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    std::string error;
+    const bool ok = by_binding
+        ? commands->map_graph_input_by_binding(first, second, &error)
+        : commands->map_graph_input(
+            orlgraph::StableId{first},
+            orlgraph::StableId{second}, &error);
+    if (!ok) {
+        return runtime_error(
+            error.empty()
+                ? std::string{"Failed to "} + function_name : error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_map_graph_input_by_id(PyObject* self, PyObject* args) {
+    return py_map_graph_input(self, args, false);
+}
+
+PyObject* py_map_graph_input_by_binding(
+    PyObject* self, PyObject* args)
+{
+    return py_map_graph_input(self, args, true);
+}
+
+PyObject* py_unmap_graph_input(
+    PyObject* self,
+    PyObject* args)
+{
+    const char* graph_input = nullptr;
+    if (!PyArg_ParseTuple(
+            args, "s:unmap_graph_input", &graph_input))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    std::string error;
+    if (!commands->unmap_graph_input(
+            orlgraph::StableId{graph_input}, &error))
+    {
+        return runtime_error(error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_clear_graph_input_mappings(
+    PyObject* self, PyObject*)
+{
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    commands->clear_graph_input_mappings();
+    Py_RETURN_NONE;
+}
+
 PyObject* py_start_live_control(
     PyObject*,
     PyObject* args,
@@ -940,8 +1771,62 @@ PyMethodDef module_methods[] = {
         reinterpret_cast<PyCFunction>(py_get_graph),
         METH_VARARGS | METH_KEYWORDS,
         "Return authored graph metadata."},
+    {"get_graph_definitions",
+        reinterpret_cast<PyCFunction>(py_get_graph_definitions),
+        METH_VARARGS | METH_KEYWORDS,
+        "Return registered graph node definitions and ports."},
     {"get_input_mappings", py_get_input_mappings, METH_NOARGS,
         "Return authored graph input mappings."},
+    {"reset_graph", reinterpret_cast<PyCFunction>(py_reset_graph),
+        METH_VARARGS | METH_KEYWORDS, "Reset one authored graph stage."},
+    {"set_graph_metadata",
+        reinterpret_cast<PyCFunction>(py_set_graph_metadata),
+        METH_VARARGS | METH_KEYWORDS, "Update authored graph metadata."},
+    {"create_graph_node",
+        reinterpret_cast<PyCFunction>(py_create_graph_node),
+        METH_VARARGS | METH_KEYWORDS, "Create an authored graph node."},
+    {"delete_graph_node", py_delete_graph_node, METH_VARARGS,
+        "Delete an authored graph node."},
+    {"create_graph_input", py_create_graph_input, METH_VARARGS,
+        "Create an authored graph input."},
+    {"create_graph_output", py_create_graph_output, METH_VARARGS,
+        "Create an authored graph output."},
+    {"create_graph_resource", py_create_graph_resource, METH_VARARGS,
+        "Create an authored graph resource."},
+    {"delete_graph_input", py_delete_graph_input, METH_VARARGS,
+        "Delete an authored graph input."},
+    {"delete_graph_output", py_delete_graph_output, METH_VARARGS,
+        "Delete an authored graph output."},
+    {"delete_graph_resource", py_delete_graph_resource, METH_VARARGS,
+        "Delete an authored graph resource."},
+    {"connect_graph", py_connect_graph, METH_VARARGS,
+        "Add an authored graph connection."},
+    {"disconnect_graph", py_disconnect_graph, METH_VARARGS,
+        "Delete an authored graph connection by index."},
+    {"set_graph_node_parameter", py_set_graph_node_parameter, METH_VARARGS,
+        "Set an authored graph node constant."},
+    {"delete_graph_node_parameter",
+        py_delete_graph_node_parameter, METH_VARARGS,
+        "Delete an authored graph node constant."},
+    {"set_graph_parameter_mapping",
+        py_set_graph_parameter_mapping, METH_VARARGS,
+        "Set an authored graph parameter mapping."},
+    {"delete_graph_parameter_mapping",
+        py_delete_graph_parameter_mapping, METH_VARARGS,
+        "Delete an authored graph parameter mapping."},
+    {"clear_graph_parameter_mappings",
+        py_clear_graph_parameter_mappings, METH_VARARGS,
+        "Clear authored graph parameter mappings."},
+    {"map_graph_input", py_map_graph_input_by_id, METH_VARARGS,
+        "Map a graph input to a scene input."},
+    {"map_graph_input_by_binding",
+        py_map_graph_input_by_binding, METH_VARARGS,
+        "Map a graph input binding to a scene input binding."},
+    {"unmap_graph_input", py_unmap_graph_input, METH_VARARGS,
+        "Remove a graph input mapping."},
+    {"clear_graph_input_mappings",
+        py_clear_graph_input_mappings, METH_NOARGS,
+        "Clear all graph input mappings."},
     {nullptr, nullptr, 0, nullptr},
 };
 

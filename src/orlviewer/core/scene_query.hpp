@@ -228,11 +228,38 @@ struct QueryGraphPort {
     std::string type;
     std::string domain;
     std::string shape;
+    std::string access;
     bool required = true;
     std::optional<QueryValue> default_value;
     std::string binding;
     std::string semantic;
     std::string coordinate_space;
+};
+
+struct QueryGraphParameter {
+    std::string id;
+    std::string name;
+    std::string type;
+    bool compile_time = false;
+    std::optional<QueryValue> default_value;
+    std::string semantic;
+};
+
+struct QueryGraphDefinition {
+    std::string id;
+    std::string qualified_name;
+    bool hidden = false;
+    std::vector<std::string> stages;
+    std::uint32_t version_major = 1;
+    std::uint32_t version_minor = 0;
+    std::uint32_t version_patch = 0;
+    std::vector<QueryGraphPort> inputs;
+    std::vector<QueryGraphPort> outputs;
+    std::vector<QueryGraphParameter> parameters;
+    std::vector<std::string> capabilities;
+    std::string operation;
+    bool pure = true;
+    bool stateful = false;
 };
 
 struct QueryGraphParameterMapping {
@@ -336,7 +363,13 @@ QueryValue to_query_value(const QueryRole& role);
 QueryValue to_query_value(const QuerySceneMesh& mesh);
 QueryValue to_query_value(const QuerySceneObject& object);
 QueryValue to_query_value(const QueryGraph& graph);
+QueryValue to_query_value(const QueryGraphDefinition& definition);
 QueryValue to_query_value(const QueryInputMapping& mapping);
 QueryValue to_session_info_value(const SceneQuerySnapshot& snapshot);
+
+std::vector<QueryGraphDefinition> query_graph_definitions(
+    const orlgraph::NodeRegistry& registry,
+    std::string_view stage = {},
+    bool include_hidden = false);
 
 } // namespace ORL::viewer_core

@@ -21,12 +21,14 @@
 #include <future>
 #include <iomanip>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
+#include <variant>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -39,6 +41,7 @@
 
 #include "orlrig/joint.hpp"
 #include "orlrig/locator.hpp"
+#include "../core/graph_authoring.hpp"
 #include "live_protocol.hpp"
 
 namespace ORL::viewer_live
@@ -376,6 +379,71 @@ Json query_value_json(
         value.value);
 }
 
+bool query_value_from_json(
+    const Json& value,
+    viewer_core::QueryValue& result,
+    std::string* error)
+{
+    if (value.IsNull()) {
+        result = viewer_core::QueryValue{nullptr};
+        return true;
+    }
+    if (value.IsBool()) {
+        result = viewer_core::QueryValue{value.GetBool()};
+        return true;
+    }
+    if (value.IsInt64()) {
+        result = viewer_core::QueryValue{value.GetInt64()};
+        return true;
+    }
+    if (value.IsUint64()) {
+        result = viewer_core::QueryValue{value.GetUint64()};
+        return true;
+    }
+    if (value.IsDouble() || value.IsFloat()) {
+        result = viewer_core::QueryValue{value.GetDouble()};
+        return true;
+    }
+    if (value.IsString()) {
+        result = viewer_core::QueryValue{
+            std::string{value.GetString(), value.GetStringLength()}};
+        return true;
+    }
+    if (value.IsArray()) {
+        viewer_core::QueryValue::Array values;
+        values.reserve(value.Size());
+        for (const auto& item : value.GetArray()) {
+            viewer_core::QueryValue converted;
+            if (!query_value_from_json(item, converted, error)) {
+                return false;
+            }
+            values.push_back(std::move(converted));
+        }
+        result = viewer_core::QueryValue{std::move(values)};
+        return true;
+    }
+    if (value.IsObject()) {
+        viewer_core::QueryValue::Object values;
+        // ``GetObject`` is a Windows API macro (GetObjectA/GetObjectW).
+        // ``GetObj`` is RapidJSON's equivalent and avoids that collision.
+        for (const auto& item : value.GetObj()) {
+            viewer_core::QueryValue converted;
+            if (!query_value_from_json(item.value, converted, error)) {
+                return false;
+            }
+            values.emplace(
+                std::string{item.name.GetString(), item.name.GetStringLength()},
+                std::move(converted));
+        }
+        result = viewer_core::QueryValue{std::move(values)};
+        return true;
+    }
+    if (error != nullptr) {
+        *error = "Unsupported JSON value in graph authoring request";
+    }
+    return false;
+}
+
 const orlrig::Component* find_component(
     const viewer_headless::Session& session,
     const Json* object,
@@ -440,6 +508,98 @@ struct CommandResult {
     std::string text;
     bool changed = false;
 };
+
+bool graph_stage_from_params(
+    const Json* arguments,
+    orlgraph::GraphStage& stage,
+    std::string* error)
+{
+    std::string value;
+    if (!string_member(arguments, "stage", value)) {
+        if (error != nullptr) {
+            *error = "Graph stage is required";
+        }
+        return false;
+    }
+    return viewer_core::parse_graph_stage(value, stage, error);
+}
+
+bool graph_query_value_param(
+    const Json* arguments,
+    const char* name,
+    viewer_core::QueryValue& result,
+    std::string* error,
+    bool required = true)
+{
+    const auto* value = member(arguments, name);
+    if (value == nullptr) {
+        if (required && error != nullptr) {
+            *error = std::string{"Graph parameter is required: "} + name;
+        }
+        return !required;
+    }
+    return query_value_from_json(*value, result, error);
+}
+
+bool graph_parameter_values(
+    const Json* arguments,
+    std::map<std::string, orlgraph::ConstantValue>& result,
+    std::string* error)
+{
+    viewer_core::QueryValue values;
+    if (!graph_query_value_param(
+            arguments, "parameters", values, error, false))
+    {
+        return false;
+    }
+    if (std::holds_alternative<std::monostate>(values.value)) {
+        return true;
+    }
+    const auto* object = std::get_if<viewer_core::QueryValue::Object>(
+        &values.value);
+    if (object == nullptr) {
+        if (error != nullptr) {
+            *error = "Graph node parameters must be an object";
+        }
+        return false;
+    }
+    for (const auto& [name, value] : *object) {
+        orlgraph::ConstantValue constant;
+        if (!viewer_core::query_value_to_constant(
+                value, std::nullopt, constant, error))
+        {
+            return false;
+        }
+        result.emplace(name, std::move(constant));
+    }
+    return true;
+}
+
+Json graph_node_value(
+    const orlgraph::GraphStage stage,
+    const orlgraph::StableId& id,
+    const orlgraph::NodeInstance& node,
+    Allocator& allocator)
+{
+    Json result(rapidjson::kObjectType);
+    result.AddMember(
+        "stage", json_string(
+            viewer_core::graph_stage_name(stage), allocator), allocator);
+    result.AddMember("id", json_string(id.value, allocator), allocator);
+    result.AddMember(
+        "definition", json_string(node.definition.value, allocator),
+        allocator);
+    result.AddMember(
+        "name", json_string(node.name, allocator), allocator);
+    if (node.execution_order.has_value()) {
+        result.AddMember(
+            "execution_order",
+            static_cast<std::int64_t>(*node.execution_order), allocator);
+    } else {
+        result.AddMember("execution_order", Json{}, allocator);
+    }
+    return result;
+}
 
 CommandResult execute_command(
     viewer_headless::Session& session,
@@ -685,6 +845,32 @@ CommandResult execute_command(
         return success();
     }
 
+    if (method == "get_graph_definitions") {
+        std::string filter;
+        if (const auto* value = member(arguments, "stage");
+            value != nullptr && value->IsString())
+        {
+            filter = value->GetString();
+        }
+        bool include_hidden = false;
+        if (const auto* value = member(arguments, "include_hidden");
+            value != nullptr && value->IsBool())
+        {
+            include_hidden = value->GetBool();
+        }
+        Json values(rapidjson::kArrayType);
+        for (const auto& definition :
+            session.get_graph_definitions(filter, include_hidden))
+        {
+            values.PushBack(
+                query_value_json(
+                    viewer_core::to_query_value(definition), allocator),
+                allocator);
+        }
+        result.AddMember("definitions", std::move(values), allocator);
+        return success();
+    }
+
     if (method == "get_input_mappings") {
         const auto snapshot = viewer_core::build_scene_snapshot(
             session.document(), session.backend(), session.epoch(),
@@ -702,6 +888,443 @@ CommandResult execute_command(
 
     if (method == "new_project") {
         session.new_project();
+        changed = true;
+        return success();
+    }
+
+    if (method == "reset_graph") {
+        orlgraph::GraphStage stage;
+        std::string error;
+        if (!graph_stage_from_params(arguments, stage, &error)) {
+            return failure("invalid_argument", error);
+        }
+        std::string module_id;
+        if (const auto* value = member(arguments, "module_id");
+            value != nullptr)
+        {
+            if (!value->IsString()) {
+                return failure(
+                    "invalid_argument", "module_id must be a string");
+            }
+            module_id = value->GetString();
+        }
+        commands.reset_graph(stage, std::move(module_id));
+        changed = true;
+        return success();
+    }
+
+    if (method == "set_graph_metadata") {
+        orlgraph::GraphStage stage;
+        std::string error;
+        if (!graph_stage_from_params(arguments, stage, &error)) {
+            return failure("invalid_argument", error);
+        }
+        std::string module_id;
+        std::string language_version;
+        std::string logical_abi_version;
+        if (const auto* value = member(arguments, "module_id");
+            value != nullptr && !value->IsNull()
+            && !string_member(arguments, "module_id", module_id))
+        {
+            return failure(
+                "invalid_argument", "module_id must be a string");
+        }
+        if (const auto* value = member(arguments, "language_version");
+            value != nullptr && !value->IsNull()
+            && !string_member(
+                arguments, "language_version", language_version))
+        {
+            return failure(
+                "invalid_argument",
+                "language_version must be a string");
+        }
+        if (const auto* value = member(arguments, "logical_abi_version");
+            value != nullptr && !value->IsNull()
+            && !string_member(
+                arguments, "logical_abi_version", logical_abi_version))
+        {
+            return failure(
+                "invalid_argument",
+                "logical_abi_version must be a string");
+        }
+        if (!commands.set_graph_metadata(
+                stage, std::move(module_id),
+                std::move(language_version),
+                std::move(logical_abi_version), &error))
+        {
+            return failure("operation_failed", error);
+        }
+        changed = true;
+        return success();
+    }
+
+    if (method == "create_graph_node") {
+        orlgraph::GraphStage stage;
+        std::string error;
+        if (!graph_stage_from_params(arguments, stage, &error)) {
+            return failure("invalid_argument", error);
+        }
+        std::string definition;
+        if (!string_member(arguments, "definition", definition)
+            || definition.empty())
+        {
+            return failure(
+                "invalid_argument",
+                "Graph node definition is required");
+        }
+        std::string name;
+        if (const auto* value = member(arguments, "name");
+            value != nullptr && !value->IsNull()
+            && !string_member(arguments, "name", name))
+        {
+            return failure("invalid_argument", "name must be a string");
+        }
+        std::map<std::string, orlgraph::ConstantValue> parameters;
+        if (!graph_parameter_values(arguments, parameters, &error)) {
+            return failure("invalid_argument", error);
+        }
+        std::optional<std::int64_t> execution_order;
+        if (const auto* value = member(arguments, "execution_order");
+            value != nullptr && !value->IsNull())
+        {
+            if (value->IsInt64()) {
+                execution_order = value->GetInt64();
+            } else if (value->IsUint64()
+                && value->GetUint64()
+                    <= static_cast<std::uint64_t>(
+                        std::numeric_limits<std::int64_t>::max()))
+            {
+                execution_order = static_cast<std::int64_t>(
+                    value->GetUint64());
+            } else {
+                return failure(
+                    "invalid_argument",
+                    "execution_order must be an integer");
+            }
+        }
+        const auto id = commands.create_graph_node(
+            stage, std::move(definition), std::move(name),
+            std::move(parameters), execution_order, &error);
+        if (id.empty()) {
+            return failure("operation_failed", error);
+        }
+        const auto* node =
+            session.document().stage_graph(stage).node(id);
+        if (node == nullptr) {
+            return failure(
+                "operation_failed",
+                "Created graph node disappeared");
+        }
+        result = graph_node_value(stage, id, *node, allocator);
+        changed = true;
+        return success();
+    }
+
+    if (method == "delete_graph_node") {
+        orlgraph::GraphStage stage;
+        std::string node;
+        std::string error;
+        if (!graph_stage_from_params(arguments, stage, &error)
+            || !string_member(arguments, "node", node)
+            || node.empty())
+        {
+            return failure(
+                "invalid_argument",
+                error.empty() ? "Graph node is required" : error);
+        }
+        if (!commands.delete_graph_node(
+                stage, orlgraph::StableId{node}, &error))
+        {
+            return failure("operation_failed", error);
+        }
+        changed = true;
+        return success();
+    }
+
+    if (method == "create_graph_input"
+        || method == "create_graph_output"
+        || method == "create_graph_resource")
+    {
+        orlgraph::GraphStage stage;
+        std::string error;
+        const auto* spec = member(arguments, "spec");
+        viewer_core::QueryValue value;
+        if (!graph_stage_from_params(arguments, stage, &error)
+            || spec == nullptr
+            || !query_value_from_json(*spec, value, &error))
+        {
+            return failure(
+                "invalid_argument",
+                error.empty() ? "Graph spec is required" : error);
+        }
+        bool ok = false;
+        if (method == "create_graph_input") {
+            orlgraph::InterfacePort input;
+            ok = viewer_core::query_value_to_interface_port(
+                value, orlgraph::PortDirection::Input, input, &error)
+                && commands.create_graph_input(
+                    stage, std::move(input), &error);
+        } else if (method == "create_graph_output") {
+            orlgraph::InterfacePort output;
+            ok = viewer_core::query_value_to_interface_port(
+                value, orlgraph::PortDirection::Output, output, &error)
+                && commands.create_graph_output(
+                    stage, std::move(output), &error);
+        } else {
+            orlgraph::Resource resource;
+            ok = viewer_core::query_value_to_resource(
+                value, resource, &error)
+                && commands.create_graph_resource(
+                    stage, std::move(resource), &error);
+        }
+        if (!ok) {
+            return failure("operation_failed", error);
+        }
+        changed = true;
+        return success();
+    }
+
+    if (method == "delete_graph_input"
+        || method == "delete_graph_output"
+        || method == "delete_graph_resource")
+    {
+        orlgraph::GraphStage stage;
+        std::string id;
+        std::string error;
+        const char* key = method == "delete_graph_input"
+            ? "input"
+            : method == "delete_graph_output" ? "output" : "resource";
+        if (!graph_stage_from_params(arguments, stage, &error)
+            || !string_member(arguments, key, id)
+            || id.empty())
+        {
+            return failure(
+                "invalid_argument",
+                error.empty()
+                    ? std::string{"Graph "} + key + " is required"
+                    : error);
+        }
+        bool ok = false;
+        if (method == "delete_graph_input") {
+            ok = commands.delete_graph_input(
+                stage, orlgraph::StableId{id}, &error);
+        } else if (method == "delete_graph_output") {
+            ok = commands.delete_graph_output(
+                stage, orlgraph::StableId{id}, &error);
+        } else {
+            ok = commands.delete_graph_resource(
+                stage, orlgraph::StableId{id}, &error);
+        }
+        if (!ok) {
+            return failure("operation_failed", error);
+        }
+        changed = true;
+        return success();
+    }
+
+    if (method == "connect_graph") {
+        orlgraph::GraphStage stage;
+        std::string error;
+        const auto* spec = member(arguments, "spec");
+        viewer_core::QueryValue value;
+        orlgraph::Connection connection;
+        if (!graph_stage_from_params(arguments, stage, &error)
+            || spec == nullptr
+            || !query_value_from_json(*spec, value, &error)
+            || !viewer_core::query_value_to_connection(
+                value, connection, &error)
+            || !commands.connect_graph(
+                stage, std::move(connection), &error))
+        {
+            return failure("operation_failed", error);
+        }
+        changed = true;
+        return success();
+    }
+
+    if (method == "disconnect_graph") {
+        orlgraph::GraphStage stage;
+        std::uint64_t index = 0;
+        std::string error;
+        const auto* value = member(arguments, "connection_index");
+        if (!graph_stage_from_params(arguments, stage, &error)
+            || value == nullptr
+            || (!value->IsUint64()
+                && !(value->IsInt64() && value->GetInt64() >= 0)))
+        {
+            return failure(
+                "invalid_argument",
+                error.empty()
+                    ? "connection_index must be a non-negative integer"
+                    : error);
+        }
+        index = value->IsUint64()
+            ? value->GetUint64()
+            : static_cast<std::uint64_t>(value->GetInt64());
+        if (index > std::numeric_limits<std::size_t>::max()) {
+            return failure(
+                "invalid_argument", "connection_index is too large");
+        }
+        if (!commands.disconnect_graph(
+                stage, static_cast<std::size_t>(index), &error))
+        {
+            return failure("operation_failed", error);
+        }
+        changed = true;
+        return success();
+    }
+
+    if (method == "set_graph_node_parameter") {
+        orlgraph::GraphStage stage;
+        std::string node;
+        std::string parameter;
+        std::string error;
+        viewer_core::QueryValue value;
+        const auto* raw_value = member(arguments, "value");
+        if (!graph_stage_from_params(arguments, stage, &error)
+            || !string_member(arguments, "node", node)
+            || !string_member(arguments, "parameter", parameter)
+            || raw_value == nullptr
+            || !query_value_from_json(*raw_value, value, &error))
+        {
+            return failure(
+                "invalid_argument",
+                error.empty()
+                    ? "node, parameter, and value are required"
+                    : error);
+        }
+        orlgraph::ConstantValue constant;
+        if (!viewer_core::query_value_to_constant(
+                value, std::nullopt, constant, &error)
+            || !commands.set_graph_node_parameter(
+                stage, orlgraph::StableId{node},
+                std::move(parameter), std::move(constant), &error))
+        {
+            return failure("operation_failed", error);
+        }
+        changed = true;
+        return success();
+    }
+
+    if (method == "delete_graph_node_parameter"
+        || method == "delete_graph_parameter_mapping")
+    {
+        orlgraph::GraphStage stage;
+        std::string node;
+        std::string parameter;
+        std::string error;
+        if (!graph_stage_from_params(arguments, stage, &error)
+            || !string_member(arguments, "node", node)
+            || !string_member(arguments, "parameter", parameter))
+        {
+            return failure(
+                "invalid_argument",
+                error.empty()
+                    ? "node and parameter are required" : error);
+        }
+        const bool ok =
+            method == "delete_graph_node_parameter"
+            ? commands.delete_graph_node_parameter(
+                stage, orlgraph::StableId{node}, parameter, &error)
+            : commands.delete_graph_parameter_mapping(
+                stage, orlgraph::StableId{node}, parameter, &error);
+        if (!ok) {
+            return failure("operation_failed", error);
+        }
+        changed = true;
+        return success();
+    }
+
+    if (method == "set_graph_parameter_mapping") {
+        orlgraph::GraphStage stage;
+        std::string node;
+        std::string error;
+        const auto* spec = member(arguments, "spec");
+        viewer_core::QueryValue value;
+        orlgraph::ParameterMapping mapping;
+        if (!graph_stage_from_params(arguments, stage, &error)
+            || !string_member(arguments, "node", node)
+            || spec == nullptr
+            || !query_value_from_json(*spec, value, &error)
+            || !viewer_core::query_value_to_parameter_mapping(
+                value, mapping, &error)
+            || !commands.set_graph_parameter_mapping(
+                stage, orlgraph::StableId{node},
+                std::move(mapping), &error))
+        {
+            return failure(
+                "operation_failed", error.empty()
+                    ? "Invalid graph parameter mapping" : error);
+        }
+        changed = true;
+        return success();
+    }
+
+    if (method == "clear_graph_parameter_mappings") {
+        orlgraph::GraphStage stage;
+        std::string node;
+        std::string error;
+        if (!graph_stage_from_params(arguments, stage, &error)
+            || !string_member(arguments, "node", node)
+            || !commands.clear_graph_parameter_mappings(
+                stage, orlgraph::StableId{node}, &error))
+        {
+            return failure(
+                "operation_failed",
+                error.empty() ? "Invalid graph node" : error);
+        }
+        changed = true;
+        return success();
+    }
+
+    if (method == "map_graph_input"
+        || method == "map_graph_input_by_binding")
+    {
+        std::string first;
+        std::string second;
+        std::string error;
+        const char* first_key = method == "map_graph_input"
+            ? "graph_input" : "graph_binding";
+        const char* second_key = method == "map_graph_input"
+            ? "scene_input" : "scene_binding";
+        if (!string_member(arguments, first_key, first)
+            || !string_member(arguments, second_key, second))
+        {
+            return failure(
+                "invalid_argument",
+                std::string{first_key} + " and " + second_key
+                    + " are required");
+        }
+        const bool ok = method == "map_graph_input"
+            ? commands.map_graph_input(
+                orlgraph::StableId{first},
+                orlgraph::StableId{second}, &error)
+            : commands.map_graph_input_by_binding(
+                first, second, &error);
+        if (!ok) {
+            return failure("operation_failed", error);
+        }
+        changed = true;
+        return success();
+    }
+
+    if (method == "unmap_graph_input") {
+        std::string graph_input;
+        std::string error;
+        if (!string_member(arguments, "graph_input", graph_input)
+            || !commands.unmap_graph_input(
+                orlgraph::StableId{graph_input}, &error))
+        {
+            return failure(
+                "operation_failed",
+                error.empty() ? "Graph input is required" : error);
+        }
+        changed = true;
+        return success();
+    }
+
+    if (method == "clear_graph_input_mappings") {
+        commands.clear_graph_input_mappings();
         changed = true;
         return success();
     }

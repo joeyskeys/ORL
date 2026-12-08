@@ -37,6 +37,10 @@ public:
     const viewer_core::SemanticCommandFacade& commands() const {
         return commands_;
     }
+    const orlgraph::NodeRegistry& graph_registry() const {
+        return graph_registry_;
+    }
+    orlgraph::NodeRegistry& graph_registry() { return graph_registry_; }
 
     void new_project();
     bool set_coordinate_frame(
@@ -106,6 +110,10 @@ public:
     std::vector<viewer_core::QuerySceneObject> get_scene_objects() const;
     std::vector<viewer_core::QueryGraph> get_graph(
         std::string_view stage = {}) const;
+    std::vector<viewer_core::QueryGraphDefinition>
+    get_graph_definitions(
+        std::string_view stage = {},
+        bool include_hidden = false) const;
     std::vector<viewer_core::QueryInputMapping> get_input_mappings() const;
 
     bool mirror(
@@ -128,6 +136,7 @@ private:
     std::string backend_;
     viewer_core::AuthoringDocument document_;
     viewer_core::SemanticCommandFacade commands_;
+    orlgraph::NodeRegistry graph_registry_;
     std::uint64_t epoch_ = 1;
 };
 

@@ -1193,7 +1193,7 @@ bool AuthoringDocument::map_input(
             error, "Unknown graph input: " + graph_input.value);
     }
     input_mappings_[graph_input] = scene_input;
-    touch_revision();
+    touch_graph();
     return true;
 }
 
@@ -1222,6 +1222,18 @@ bool AuthoringDocument::map_input_by_binding(
     }
     return map_input(
         *id, orlgraph::StableId{std::move(scene_binding)}, error);
+}
+
+bool AuthoringDocument::unmap_input(
+    const orlgraph::StableId& graph_input,
+    std::string* error)
+{
+    if (input_mappings_.erase(graph_input) == 0) {
+        return set_error(
+            error, "Graph input is not mapped: " + graph_input.value);
+    }
+    touch_graph();
+    return true;
 }
 
 void AuthoringDocument::set_role(std::string role_name, ComponentId id) {

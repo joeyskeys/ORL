@@ -239,8 +239,28 @@ QueryGraphPort graph_port(
     result.type = logical_type_name(port.type);
     result.domain = port.domain.canonical_name();
     result.shape = port.shape.canonical_name();
+    result.access.clear();
     result.required = port.required;
     result.binding = port.binding;
+    result.semantic = port.semantic;
+    result.coordinate_space = port.coordinate_space;
+    if (port.default_value.has_value()) {
+        result.default_value = constant_value(*port.default_value);
+    }
+    return result;
+}
+
+QueryGraphPort graph_port(const orlgraph::Port& port) {
+    QueryGraphPort result;
+    result.id = port.id.value;
+    result.name = port.name;
+    result.direction = port_direction_name(port.direction);
+    result.cardinality = port_cardinality_name(port.cardinality);
+    result.type = logical_type_name(port.type);
+    result.domain = port.domain.canonical_name();
+    result.shape = port.shape.canonical_name();
+    result.access = access_mode_name(port.access);
+    result.required = port.required;
     result.semantic = port.semantic;
     result.coordinate_space = port.coordinate_space;
     if (port.default_value.has_value()) {
@@ -510,6 +530,7 @@ QueryValue graph_port_value(const QueryGraphPort& port) {
     result.emplace("type", port.type);
     result.emplace("domain", port.domain);
     result.emplace("shape", port.shape);
+    result.emplace("access", port.access);
     result.emplace("required", port.required);
     result.emplace(
         "default_value",
@@ -546,6 +567,77 @@ QueryValue constant_parameter_value(
 }
 
 } // namespace
+
+std::vector<QueryGraphDefinition> query_graph_definitions(
+    const orlgraph::NodeRegistry& registry,
+    std::string_view stage,
+    bool include_hidden)
+{
+    std::string filter{stage};
+    std::transform(
+        filter.begin(), filter.end(), filter.begin(),
+        [](unsigned char character) {
+            return static_cast<char>(std::tolower(character));
+        });
+
+    std::vector<QueryGraphDefinition> result;
+    for (const auto& [id, definition] : registry.definitions()) {
+        if (!include_hidden && definition.hidden) {
+            continue;
+        }
+        const auto mask = definition.allowed_stages;
+        const bool solver = graph_stage_allowed(
+            mask, orlgraph::GraphStage::Solver);
+        const bool deformer = graph_stage_allowed(
+            mask, orlgraph::GraphStage::Deformer);
+        if (!filter.empty()
+            && ((filter == "solver" && !solver)
+                || (filter == "deformer" && !deformer)
+                || (filter != "solver" && filter != "deformer")))
+        {
+            continue;
+        }
+
+        QueryGraphDefinition value;
+        value.id = id.value;
+        value.qualified_name = definition.qualified_name;
+        value.hidden = definition.hidden;
+        if (solver) {
+            value.stages.push_back("solver");
+        }
+        if (deformer) {
+            value.stages.push_back("deformer");
+        }
+        value.version_major = definition.version.major;
+        value.version_minor = definition.version.minor;
+        value.version_patch = definition.version.patch;
+        for (const auto& input : definition.inputs) {
+            value.inputs.push_back(graph_port(input));
+        }
+        for (const auto& output : definition.outputs) {
+            value.outputs.push_back(graph_port(output));
+        }
+        for (const auto& parameter : definition.parameters) {
+            QueryGraphParameter query;
+            query.id = parameter.id.value;
+            query.name = parameter.name;
+            query.type = logical_type_name(parameter.type);
+            query.compile_time = parameter.compile_time;
+            query.semantic = parameter.semantic;
+            if (parameter.default_value.has_value()) {
+                query.default_value = constant_value(
+                    *parameter.default_value);
+            }
+            value.parameters.push_back(std::move(query));
+        }
+        value.capabilities = definition.capabilities;
+        value.operation = definition.operation;
+        value.pure = definition.pure;
+        value.stateful = definition.stateful;
+        result.push_back(std::move(value));
+    }
+    return result;
+}
 
 SceneQuerySnapshot build_scene_snapshot(
     const AuthoringDocument& document,
@@ -1171,6 +1263,62 @@ QueryValue to_query_value(const QueryGraph& graph) {
         connections.emplace_back(std::move(value));
     }
     result.emplace("connections", std::move(connections));
+    return QueryValue{std::move(result)};
+}
+
+QueryValue to_query_value(const QueryGraphDefinition& definition) {
+    QueryValue::Object result;
+    result.emplace("id", definition.id);
+    result.emplace("qualified_name", definition.qualified_name);
+    result.emplace("hidden", definition.hidden);
+    QueryValue::Array stages;
+    for (const auto& stage : definition.stages) {
+        stages.emplace_back(stage);
+    }
+    result.emplace("stages", std::move(stages));
+    QueryValue::Object version;
+    version.emplace(
+        "major", static_cast<std::uint64_t>(definition.version_major));
+    version.emplace(
+        "minor", static_cast<std::uint64_t>(definition.version_minor));
+    version.emplace(
+        "patch", static_cast<std::uint64_t>(definition.version_patch));
+    result.emplace("version", QueryValue{std::move(version)});
+
+    const auto ports_value = [](const std::vector<QueryGraphPort>& ports) {
+        QueryValue::Array values;
+        for (const auto& port : ports) {
+            values.emplace_back(graph_port_value(port));
+        }
+        return values;
+    };
+    result.emplace("inputs", ports_value(definition.inputs));
+    result.emplace("outputs", ports_value(definition.outputs));
+
+    QueryValue::Array parameters;
+    for (const auto& parameter : definition.parameters) {
+        QueryValue::Object value;
+        value.emplace("id", parameter.id);
+        value.emplace("name", parameter.name);
+        value.emplace("type", parameter.type);
+        value.emplace("compile_time", parameter.compile_time);
+        value.emplace(
+            "default_value",
+            parameter.default_value.has_value()
+                ? *parameter.default_value : QueryValue{nullptr});
+        value.emplace("semantic", parameter.semantic);
+        parameters.emplace_back(std::move(value));
+    }
+    result.emplace("parameters", std::move(parameters));
+
+    QueryValue::Array capabilities;
+    for (const auto& capability : definition.capabilities) {
+        capabilities.emplace_back(capability);
+    }
+    result.emplace("capabilities", std::move(capabilities));
+    result.emplace("operation", definition.operation);
+    result.emplace("pure", definition.pure);
+    result.emplace("stateful", definition.stateful);
     return QueryValue{std::move(result)};
 }
 

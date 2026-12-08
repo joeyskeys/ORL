@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "../core/graph_authoring.hpp"
+
 namespace ORL::python
 {
 namespace
@@ -431,6 +433,349 @@ std::vector<viewer_core::QueryInputMapping>
 OpsSession::query_input_mappings() const
 {
     return session_.get_input_mappings();
+}
+
+std::vector<viewer_core::QueryGraphDefinition>
+OpsSession::query_graph_definitions(
+    const std::string& stage, bool include_hidden) const
+{
+    return session_.get_graph_definitions(stage, include_hidden);
+}
+
+orlgraph::GraphStage OpsSession::require_stage(
+    const std::string& stage)
+{
+    orlgraph::GraphStage result = orlgraph::GraphStage::Solver;
+    std::string error;
+    if (!viewer_core::parse_graph_stage(stage, result, &error)) {
+        fail(error);
+    }
+    return result;
+}
+
+std::optional<std::string> OpsSession::optional_string(
+    const viewer_core::QueryValue& value,
+    std::string_view key)
+{
+    const auto* member = viewer_core::query_member(value, key);
+    if (member == nullptr) {
+        return std::nullopt;
+    }
+    std::string result;
+    if (!std::holds_alternative<std::string>(member->value)) {
+        fail(std::string{key} + " must be a string");
+    }
+    result = std::get<std::string>(member->value);
+    return result;
+}
+
+void OpsSession::reset_graph(
+    const std::string& stage,
+    const std::optional<std::string>& module_id)
+{
+    session_.commands().reset_graph(
+        require_stage(stage), module_id.value_or(""));
+}
+
+bool OpsSession::set_graph_metadata(
+    const std::string& stage,
+    const std::optional<std::string>& module_id,
+    const std::optional<std::string>& language_version,
+    const std::optional<std::string>& logical_abi_version)
+{
+    std::string error;
+    if (!session_.commands().set_graph_metadata(
+            require_stage(stage),
+            module_id.value_or(""),
+            language_version.value_or(""),
+            logical_abi_version.value_or(""),
+            &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+GraphNodeRef OpsSession::create_graph_node(
+    const std::string& stage,
+    const std::string& definition,
+    const std::optional<std::string>& name,
+    const viewer_core::QueryValue& parameters,
+    const std::optional<std::int64_t>& execution_order)
+{
+    const auto parsed_stage = require_stage(stage);
+    const auto* object = std::get_if<viewer_core::QueryValue::Object>(
+        &parameters.value);
+    if (object == nullptr) {
+        fail("parameters must be a Python dictionary");
+    }
+    std::map<std::string, orlgraph::ConstantValue> parsed_parameters;
+    for (const auto& [parameter, value] : *object) {
+        orlgraph::ConstantValue constant;
+        std::string error;
+        if (!viewer_core::query_value_to_constant(
+                value, std::nullopt, constant, &error))
+        {
+            fail(error);
+        }
+        parsed_parameters.emplace(parameter, std::move(constant));
+    }
+    std::string error;
+    const auto id = session_.commands().create_graph_node(
+        parsed_stage, definition, name.value_or(""),
+        std::move(parsed_parameters), execution_order, &error);
+    if (id.empty()) {
+        fail(error.empty() ? "Failed to create graph node" : error);
+    }
+    const auto& graph = session_.document().stage_graph(parsed_stage);
+    const auto* node = graph.node(id);
+    if (node == nullptr) {
+        fail("Created graph node disappeared");
+    }
+    return GraphNodeRef{
+        viewer_core::graph_stage_name(parsed_stage),
+        id.value,
+        node->definition.value,
+        node->name};
+}
+
+bool OpsSession::delete_graph_node(
+    const std::string& stage, const std::string& node)
+{
+    std::string error;
+    if (!session_.commands().delete_graph_node(
+            require_stage(stage), orlgraph::StableId{node}, &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::create_graph_input(
+    const std::string& stage, const viewer_core::QueryValue& spec)
+{
+    orlgraph::InterfacePort input;
+    std::string error;
+    if (!viewer_core::query_value_to_interface_port(
+            spec, orlgraph::PortDirection::Input, input, &error)
+        || !session_.commands().create_graph_input(
+            require_stage(stage), std::move(input), &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::create_graph_output(
+    const std::string& stage, const viewer_core::QueryValue& spec)
+{
+    orlgraph::InterfacePort output;
+    std::string error;
+    if (!viewer_core::query_value_to_interface_port(
+            spec, orlgraph::PortDirection::Output, output, &error)
+        || !session_.commands().create_graph_output(
+            require_stage(stage), std::move(output), &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::create_graph_resource(
+    const std::string& stage, const viewer_core::QueryValue& spec)
+{
+    orlgraph::Resource resource;
+    std::string error;
+    if (!viewer_core::query_value_to_resource(spec, resource, &error)
+        || !session_.commands().create_graph_resource(
+            require_stage(stage), std::move(resource), &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::delete_graph_input(
+    const std::string& stage, const std::string& input)
+{
+    std::string error;
+    if (!session_.commands().delete_graph_input(
+            require_stage(stage), orlgraph::StableId{input}, &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::delete_graph_output(
+    const std::string& stage, const std::string& output)
+{
+    std::string error;
+    if (!session_.commands().delete_graph_output(
+            require_stage(stage), orlgraph::StableId{output}, &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::delete_graph_resource(
+    const std::string& stage, const std::string& resource)
+{
+    std::string error;
+    if (!session_.commands().delete_graph_resource(
+            require_stage(stage), orlgraph::StableId{resource}, &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::connect_graph(
+    const std::string& stage, const viewer_core::QueryValue& spec)
+{
+    orlgraph::Connection connection;
+    std::string error;
+    if (!viewer_core::query_value_to_connection(
+            spec, connection, &error)
+        || !session_.commands().connect_graph(
+            require_stage(stage), std::move(connection), &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::disconnect_graph(
+    const std::string& stage, std::size_t connection_index)
+{
+    std::string error;
+    if (!session_.commands().disconnect_graph(
+            require_stage(stage), connection_index, &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::set_graph_node_parameter(
+    const std::string& stage,
+    const std::string& node,
+    const std::string& parameter,
+    const viewer_core::QueryValue& value)
+{
+    orlgraph::ConstantValue constant;
+    std::string error;
+    if (!viewer_core::query_value_to_constant(
+            value, std::nullopt, constant, &error)
+        || !session_.commands().set_graph_node_parameter(
+            require_stage(stage), orlgraph::StableId{node},
+            parameter, std::move(constant), &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::delete_graph_node_parameter(
+    const std::string& stage,
+    const std::string& node,
+    const std::string& parameter)
+{
+    std::string error;
+    if (!session_.commands().delete_graph_node_parameter(
+            require_stage(stage), orlgraph::StableId{node},
+            parameter, &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::set_graph_parameter_mapping(
+    const std::string& stage,
+    const std::string& node,
+    const viewer_core::QueryValue& spec)
+{
+    orlgraph::ParameterMapping mapping;
+    std::string error;
+    if (!viewer_core::query_value_to_parameter_mapping(
+            spec, mapping, &error)
+        || !session_.commands().set_graph_parameter_mapping(
+            require_stage(stage), orlgraph::StableId{node},
+            std::move(mapping), &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::delete_graph_parameter_mapping(
+    const std::string& stage,
+    const std::string& node,
+    const std::string& parameter)
+{
+    std::string error;
+    if (!session_.commands().delete_graph_parameter_mapping(
+            require_stage(stage), orlgraph::StableId{node},
+            parameter, &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::clear_graph_parameter_mappings(
+    const std::string& stage, const std::string& node)
+{
+    std::string error;
+    if (!session_.commands().clear_graph_parameter_mappings(
+            require_stage(stage), orlgraph::StableId{node}, &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::map_graph_input(
+    const std::string& graph_input,
+    const std::string& scene_input)
+{
+    std::string error;
+    if (!session_.commands().map_graph_input(
+            orlgraph::StableId{graph_input},
+            orlgraph::StableId{scene_input}, &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::map_graph_input_by_binding(
+    const std::string& graph_binding,
+    const std::string& scene_binding)
+{
+    std::string error;
+    if (!session_.commands().map_graph_input_by_binding(
+            graph_binding, scene_binding, &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+bool OpsSession::unmap_graph_input(const std::string& graph_input) {
+    std::string error;
+    if (!session_.commands().unmap_graph_input(
+            orlgraph::StableId{graph_input}, &error))
+    {
+        fail(error);
+    }
+    return true;
+}
+
+void OpsSession::clear_graph_input_mappings() {
+    session_.commands().clear_graph_input_mappings();
 }
 
 } // namespace ORL::python
