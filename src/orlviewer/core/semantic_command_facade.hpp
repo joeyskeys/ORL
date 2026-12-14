@@ -90,6 +90,10 @@ public:
     ComponentId create_ik(
         ComponentId end_joint,
         std::string* error = nullptr);
+    bool rename(
+        ComponentId component,
+        std::string new_name,
+        std::string* error = nullptr);
 
     bool attach_controller(
         ComponentId controller,

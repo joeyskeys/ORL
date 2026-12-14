@@ -88,7 +88,10 @@ bool MirrorOp::mirror(Axis axis) {
     }
 
     selection.clear();
-    for (const auto id : created) {
+    // Keep the mirrored root as the active focus while retaining the whole
+    // copied hierarchy in the selection.
+    for (auto it = created.rbegin(); it != created.rend(); ++it) {
+        const auto id = *it;
         selection.add(SelectionRef::joint(id));
     }
 

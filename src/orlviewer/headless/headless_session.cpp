@@ -212,6 +212,14 @@ Session::ComponentId Session::create_ik(
     return commands_.create_ik(end_joint, error);
 }
 
+bool Session::rename(
+    ComponentId component,
+    std::string new_name,
+    std::string* error)
+{
+    return commands_.rename(component, std::move(new_name), error);
+}
+
 bool Session::attach_controller(
     ComponentId controller,
     ComponentId target,

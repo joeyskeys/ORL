@@ -34,8 +34,15 @@ enum class AttachmentTargetKind {
 struct ControllerAttachment {
     AttachmentTargetKind target_kind = AttachmentTargetKind::None;
     orlrig::ComponentId target;
+    // Joint attachments use this as the controller's target-local setup
+    // offset. Locator attachments always keep it identity: a locator
+    // controller is a viewport proxy for the locator's own transform.
     glm::mat4 xform{1.0f};
     bool input_drives_target = false;
+    // The controller was created automatically as the viewport
+    // representation of a locator. The relationship is still a normal
+    // controller attachment, but its lifecycle is owned by the locator.
+    bool is_default = false;
 };
 
 // Renderer-independent authoring state for a rigging session.
@@ -67,7 +74,18 @@ public:
         std::string name,
         const glm::vec3& world,
         std::string* error = nullptr);
+    // A locator is a pure transform target; its viewport control is an
+    // ordinary cross-shaped controller attached by the shared core.
     ComponentId create_locator(
+        std::string name,
+        const orlrig::Locator& locator);
+    // Project loading uses this path to restore saved component identities
+    // before restoring controller attachments.
+    ComponentId create_locator_without_default_controller(
+        std::string name,
+        const glm::vec3& world,
+        std::string* error = nullptr);
+    ComponentId create_locator_without_default_controller(
         std::string name,
         const orlrig::Locator& locator);
     ComponentId create_controller(
@@ -91,6 +109,10 @@ public:
         std::string name,
         orlrig::DeformerData deformer = {});
 
+    bool rename(
+        ComponentId id,
+        std::string new_name,
+        std::string* error = nullptr);
     bool destroy(ComponentId id);
     bool destroy_joint_recursive(ComponentId root);
     bool set_joint_parent(
@@ -107,11 +129,20 @@ public:
         ComponentId controller,
         ComponentId target,
         std::string* error = nullptr);
+    bool attach_default_controller(
+        ComponentId controller,
+        ComponentId target,
+        std::string* error = nullptr);
     bool detach_controller(ComponentId controller);
     ControllerAttachment* controller_attachment(ComponentId controller);
     const ControllerAttachment* controller_attachment(
         ComponentId controller) const;
     ComponentId attached_controller(ComponentId target) const;
+    ComponentId default_controller(ComponentId target) const;
+    bool is_default_controller(ComponentId controller) const;
+    ComponentId ensure_locator_default_controller(
+        ComponentId locator,
+        std::string* error = nullptr);
     bool validate_controller_attachments(
         std::string* error = nullptr) const;
     glm::mat4 controller_world_xform(ComponentId controller) const;
@@ -260,6 +291,16 @@ public:
 private:
     void touch_revision() { ++revision_; }
     bool set_error(std::string* error, std::string message) const;
+    ComponentId create_locator_impl(
+        std::string name,
+        const orlrig::Locator& locator,
+        bool create_default_controller,
+        std::string* error);
+    bool attach_controller_impl(
+        ComponentId controller,
+        ComponentId target,
+        bool is_default,
+        std::string* error);
     bool target_world_xform(ComponentId target, glm::mat4& world) const;
     bool set_locator_world_xform_internal(
         ComponentId locator,
@@ -267,6 +308,11 @@ private:
         bool driven_write,
         bool pose_edit,
         std::string* error);
+    bool is_locator_controller_attachment(
+        ComponentId controller) const;
+    void sync_locator_controller(
+        ComponentId controller,
+        const glm::mat4& world);
     bool set_target_world_xform(
         ComponentId target,
         const glm::mat4& world,

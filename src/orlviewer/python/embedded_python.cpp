@@ -625,6 +625,35 @@ PyObject* py_create_ik(PyObject* self, PyObject* args) {
     return component_dict(*commands, id);
 }
 
+PyObject* py_rename(
+    PyObject* self,
+    PyObject* args,
+    PyObject* kwargs)
+{
+    const char* name = nullptr;
+    const char* new_name = nullptr;
+    static const char* keywords[] = {"name", "new_name", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "ss:rename",
+            const_cast<char**>(keywords), &name, &new_name))
+    {
+        return nullptr;
+    }
+    auto* commands = require_commands(self);
+    if (commands == nullptr) {
+        return nullptr;
+    }
+    const auto* component = commands->document().components().find(name);
+    if (component == nullptr) {
+        return runtime_error("Component was not found");
+    }
+    std::string error;
+    if (!commands->rename(component->id, new_name, &error)) {
+        return runtime_error(error);
+    }
+    return component_dict(*commands, component->id);
+}
+
 PyObject* py_select(PyObject* self, PyObject* args, PyObject* kwargs) {
     PyObject* names = nullptr;
     int add = 0;
@@ -1738,6 +1767,9 @@ PyMethodDef module_methods[] = {
         reinterpret_cast<PyCFunction>(py_create_controller),
         METH_VARARGS | METH_KEYWORDS, "Create a controller."},
     {"create_ik", py_create_ik, METH_VARARGS, "Create a two-bone IK setup."},
+    {"rename",
+        reinterpret_cast<PyCFunction>(py_rename),
+        METH_VARARGS | METH_KEYWORDS, "Rename a component."},
     {"select",
         reinterpret_cast<PyCFunction>(py_select),
         METH_VARARGS | METH_KEYWORDS, "Select components."},

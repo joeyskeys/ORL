@@ -909,7 +909,7 @@ private:
             }
             attr.kind = XformAttrKind::Matrix;
             attr.read_world = [this, id = ref.component] {
-                return components.controller_world_xform(id);
+                return components.controller_display_world_xform(id);
             };
             attr.write_world = [this, id = ref.component](
                                    const glm::mat4& world) {

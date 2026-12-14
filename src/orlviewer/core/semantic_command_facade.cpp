@@ -135,6 +135,14 @@ SemanticCommandFacade::ComponentId SemanticCommandFacade::create_ik(
     return constraint;
 }
 
+bool SemanticCommandFacade::rename(
+    ComponentId component,
+    std::string new_name,
+    std::string* error)
+{
+    return document_.rename(component, std::move(new_name), error);
+}
+
 bool SemanticCommandFacade::attach_controller(
     ComponentId controller,
     ComponentId target,

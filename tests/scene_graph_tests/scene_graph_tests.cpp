@@ -164,7 +164,6 @@ TEST_CASE("scene graph context owns the active LBS graph",
     auto graph = orlrig::make_lbs_graph();
     context.set_graph(
         std::move(graph.module), std::move(graph.registry));
-
     REQUIRE(context.validate().ok());
     REQUIRE(context.has_runtime_node("orlrig.deformer.lbs.capture_bind"));
     REQUIRE(context.has_runtime_node("orlrig.deformer.lbs.evaluate"));
@@ -237,7 +236,7 @@ TEST_CASE("scene graph context owns the active LBS graph",
     REQUIRE(context.scene_inputs().resolve_binding(
         orlrig::kSceneControllersBinding, controllers, &error));
     REQUIRE(controllers.kind == ORL::exec::ParameterKind::Buffer);
-    REQUIRE(controllers.element_count == 1);
+    REQUIRE(controllers.element_count == 2);
     ORL::exec::GraphInputBinding locators;
     REQUIRE(context.scene_inputs().resolve_binding(
         orlrig::kSceneLocatorsBinding, locators, &error));
@@ -614,14 +613,22 @@ TEST_CASE("controller attachments preserve target-local transforms",
     REQUIRE(components.attach_controller(controller_id, locator_id, &error));
     REQUIRE(components.controller_attachment(
         controller_id)->target_kind == ORL::AttachmentTargetKind::Locator);
+    REQUIRE(components.controller_attachment(controller_id)->xform
+        == glm::mat4{1.0f});
+    REQUIRE(components.controller(controller_id)->xform[3].x
+        == Catch::Approx(10.0f));
+    REQUIRE(components.controller(controller_id)->input_xform
+        == glm::mat4{1.0f});
     REQUIRE(components.controller_world_xform(controller_id)[3].x
-        == Catch::Approx(5.0f));
+        == Catch::Approx(10.0f));
+    REQUIRE(components.controller_display_world_xform(controller_id)[3].x
+        == Catch::Approx(10.0f));
     REQUIRE(components.validate_controller_attachments(&error));
 
     REQUIRE(components.destroy(locator_id));
     REQUIRE(components.controller_attachment(controller_id) == nullptr);
     REQUIRE(components.controller(controller_id)->xform[3].x
-        == Catch::Approx(5.0f));
+        == Catch::Approx(10.0f));
     REQUIRE(components.attach_controller(controller_id, joint_id, &error));
     REQUIRE(components.detach_controller(controller_id));
     REQUIRE(components.validate_controller_attachments(&error));
@@ -646,9 +653,24 @@ TEST_CASE("controlled locators reject direct transform edits",
 
     REQUIRE(components.set_controller_world_xform(
         controller, direct_edit, &error));
+    REQUIRE(components.locator(locator)->xform[3].x
+        == Catch::Approx(8.0f));
+    REQUIRE(components.controller(controller)->input_xform
+        == glm::mat4{1.0f});
+    REQUIRE(components.controller_attachment(controller)->xform
+        == glm::mat4{1.0f});
     REQUIRE(components.apply_controller_inputs(&error));
     REQUIRE(components.locator(locator)->xform[3].x
         == Catch::Approx(8.0f));
+
+    glm::mat4 setup_edit{1.0f};
+    setup_edit[3] = glm::vec4{11.0f, 0.0f, 0.0f, 1.0f};
+    REQUIRE(components.set_controller_setup_world_xform(
+        controller, setup_edit, &error));
+    REQUIRE(components.locator(locator)->xform[3].x
+        == Catch::Approx(11.0f));
+    REQUIRE_FALSE(components.controller_attachment(
+        controller)->input_drives_target);
 
     const auto parent = components.create_joint("parent");
     const auto parented = components.create_locator(
@@ -1309,10 +1331,10 @@ TEST_CASE("CUDA scene inputs share one packed arena",
         == sizeof(orlrig::SolverContext)
             + 2 * orlrig::kJointStride
             + 2 * orlrig::kLocatorStride
-            + 2 * orlrig::kMatrixStride);
+            + 4 * orlrig::kMatrixStride);
     REQUIRE(joints.packed->bytes == 2 * orlrig::kJointStride);
     REQUIRE(locators.packed->bytes == 2 * orlrig::kLocatorStride);
-    REQUIRE(controllers.packed->bytes == 2 * orlrig::kMatrixStride);
+    REQUIRE(controllers.packed->bytes == 4 * orlrig::kMatrixStride);
     REQUIRE(target.packed->bytes == orlrig::kLocatorStride);
     REQUIRE(target.packed->offset == locators.packed->offset);
 
@@ -1330,13 +1352,25 @@ TEST_CASE("CUDA scene inputs share one packed arena",
     REQUIRE(context.scene_inputs().resolve_binding(
         orlrig::kSceneLocatorsBinding, locators, &error));
     REQUIRE(locators.packed.has_value());
-    REQUIRE(locators.packed->dirty_ranges.size() == 1);
-    REQUIRE(locators.packed->dirty_ranges.front().bytes
-        == orlrig::kLocatorStride);
-    REQUIRE(locators.packed->dirty_ranges.front().offset
-        >= locators.packed->offset);
-    REQUIRE(locators.packed->dirty_ranges.front().offset
-        < locators.packed->offset + locators.packed->bytes);
+    // The target locator and its automatic controller are one logical
+    // representation, so both packed sections must be invalidated.
+    REQUIRE(locators.packed->dirty_ranges.size() == 2);
+    bool locator_dirty = false;
+    bool controller_dirty = false;
+    for (const auto& range : locators.packed->dirty_ranges) {
+        locator_dirty = locator_dirty
+            || (range.offset >= locators.packed->offset
+                && range.offset < locators.packed->offset
+                    + locators.packed->bytes
+                && range.bytes == orlrig::kLocatorStride);
+        controller_dirty = controller_dirty
+            || (range.offset >= controllers.packed->offset
+                && range.offset < controllers.packed->offset
+                    + controllers.packed->bytes
+                && range.bytes == orlrig::kMatrixStride);
+    }
+    REQUIRE(locator_dirty);
+    REQUIRE(controller_dirty);
 
     REQUIRE(context.scene_inputs().set_cuda_evaluation(false));
     REQUIRE(context.scene_inputs().resolve_binding(
@@ -1855,6 +1889,131 @@ TEST_CASE("project persistence restores the active coordinate frame",
     REQUIRE(loaded.coordinate_frame_present);
     REQUIRE(loaded.coordinate_frame.same_basis(ORL::frame_dx));
     REQUIRE(loaded_context.coordinate_frame().same_basis(ORL::frame_dx));
+
+    std::error_code remove_error;
+    std::filesystem::remove(path, remove_error);
+    REQUIRE_FALSE(remove_error);
+}
+
+TEST_CASE("project persistence restores locator default controllers",
+    "[scene-graph][project][locators]")
+{
+    const auto path = std::filesystem::temp_directory_path()
+        / "orl_locator_default_project_test.json";
+
+    vkkk::Scene source_scene;
+    ORL::ComponentManager source_components;
+    const auto source_locator = source_components.create_locator(
+        "target", orlrig::make_locator(glm::vec3{3.0f, 4.0f, 5.0f}));
+    REQUIRE(source_locator);
+    const auto source_weight = source_components.create_weight("weights");
+    const auto source_deformer =
+        source_components.create_deformer("deformer");
+    ORL::SceneGraphContext source_context(
+        source_scene, source_components, ORL::frame_gl);
+    source_context.set_stage_graphs(
+        orlgraph::GraphModule{}, orlgraph::GraphModule{},
+        orlgraph::NodeRegistry{});
+
+    const auto saved = ORL::save_project_json(
+        path.string(), source_context, source_components,
+        source_weight, source_deformer);
+    REQUIRE(saved.ok);
+
+    vkkk::Scene loaded_scene;
+    ORL::ComponentManager loaded_components;
+    const auto loaded_weight = loaded_components.create_weight("weights");
+    const auto loaded_deformer =
+        loaded_components.create_deformer("deformer");
+    ORL::SceneGraphContext loaded_context(
+        loaded_scene, loaded_components, ORL::frame_gl);
+    const auto loaded = ORL::load_project_json(
+        path.string(), loaded_context, loaded_components,
+        loaded_weight, loaded_deformer);
+    REQUIRE(loaded.ok);
+
+    const auto* locator = loaded_components.find("target");
+    REQUIRE(locator != nullptr);
+    const auto controller =
+        loaded_components.default_controller(locator->id);
+    REQUIRE(controller);
+    REQUIRE(loaded_components.controller_shape(controller)
+        == orlviewer::ControllerShape::Cross);
+    const auto* attachment =
+        loaded_components.controller_attachment(controller);
+    REQUIRE(attachment != nullptr);
+    REQUIRE(attachment->is_default);
+    REQUIRE(loaded_components.size(ORL::ComponentKind::Controller) == 1);
+
+    std::error_code remove_error;
+    std::filesystem::remove(path, remove_error);
+    REQUIRE_FALSE(remove_error);
+}
+
+TEST_CASE("project persistence preserves locator controller proxy semantics",
+    "[scene-graph][project][attachments][locators]")
+{
+    const auto path = std::filesystem::temp_directory_path()
+        / "orl_locator_controller_proxy_project_test.json";
+
+    vkkk::Scene source_scene;
+    ORL::ComponentManager source_components;
+    const auto source_locator = source_components.create_locator(
+        "target", orlrig::make_locator(glm::vec3{3.0f, 4.0f, 5.0f}));
+    const auto source_controller = source_components.create_controller(
+        "target_control",
+        orlrig::make_controller(glm::vec3{80.0f, 0.0f, 0.0f}));
+    REQUIRE(source_locator);
+    REQUIRE(source_controller);
+    std::string error;
+    REQUIRE(source_components.attach_controller(
+        source_controller, source_locator, &error));
+    REQUIRE(source_components.controller_attachment(
+        source_controller)->xform == glm::mat4{1.0f});
+    REQUIRE(source_components.controller(source_controller)->xform[3].x
+        == Catch::Approx(3.0f));
+
+    const auto source_weight = source_components.create_weight("weights");
+    const auto source_deformer =
+        source_components.create_deformer("deformer");
+    ORL::SceneGraphContext source_context(
+        source_scene, source_components, ORL::frame_gl);
+    source_context.set_stage_graphs(
+        orlgraph::GraphModule{}, orlgraph::GraphModule{},
+        orlgraph::NodeRegistry{});
+
+    const auto saved = ORL::save_project_json(
+        path.string(), source_context, source_components,
+        source_weight, source_deformer);
+    REQUIRE(saved.ok);
+
+    vkkk::Scene loaded_scene;
+    ORL::ComponentManager loaded_components;
+    const auto loaded_weight = loaded_components.create_weight("weights");
+    const auto loaded_deformer =
+        loaded_components.create_deformer("deformer");
+    ORL::SceneGraphContext loaded_context(
+        loaded_scene, loaded_components, ORL::frame_gl);
+    const auto loaded = ORL::load_project_json(
+        path.string(), loaded_context, loaded_components,
+        loaded_weight, loaded_deformer);
+    REQUIRE(loaded.ok);
+
+    const auto* locator = loaded_components.find("target");
+    REQUIRE(locator != nullptr);
+    const auto controller =
+        loaded_components.attached_controller(locator->id);
+    REQUIRE(controller);
+    REQUIRE_FALSE(loaded_components.is_default_controller(controller));
+    REQUIRE(loaded_components.controller_attachment(controller)->xform
+        == glm::mat4{1.0f});
+    REQUIRE(loaded_components.controller(controller)->xform[3].x
+        == Catch::Approx(3.0f));
+    REQUIRE(loaded_components.controller(controller)->input_xform
+        == glm::mat4{1.0f});
+    REQUIRE(loaded_components.controller_world_xform(controller)[3].x
+        == Catch::Approx(3.0f));
+    REQUIRE(loaded_components.validate_controller_attachments(&error));
 
     std::error_code remove_error;
     std::filesystem::remove(path, remove_error);

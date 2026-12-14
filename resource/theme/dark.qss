@@ -125,13 +125,8 @@ QComboBox:disabled {
 }
 
 QComboBox {
-    padding-right: 28px;
-}
-
-QComboBox::drop-down {
-    width: 22px;
-    border: none;
-    border-left: 1px solid #3c4a5c;
+    /* Keep the native Fusion drop-down subcontrol and arrow visible. */
+    padding-right: 7px;
 }
 
 QComboBox QAbstractItemView {

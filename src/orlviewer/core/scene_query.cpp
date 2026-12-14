@@ -727,6 +727,13 @@ SceneQuerySnapshot build_scene_snapshot(
                         query_vec3(orlrig::locator_origin(*value));
                     component.translation = locator.world_translation;
                     component.translation_available = true;
+                    if (const auto controller =
+                            document.default_controller(source.id);
+                        controller)
+                    {
+                        locator.default_controller =
+                            query_ref(document, controller);
+                    }
                     component.locator = std::move(locator);
                 }
                 if (const auto* relation =
@@ -741,11 +748,19 @@ SceneQuerySnapshot build_scene_snapshot(
                     document.components().controller(source.id);
                 if (value != nullptr) {
                     QueryControllerPayload controller;
-                    controller.setup_matrix = query_matrix(value->xform);
-                    controller.input_matrix =
-                        query_matrix(value->input_xform);
+                    const auto* attachment =
+                        document.controller_attachment(source.id);
+                    const bool locator_attachment =
+                        attachment != nullptr
+                        && attachment->target_kind
+                            == AttachmentTargetKind::Locator;
                     const auto effective =
                         document.controller_world_xform(source.id);
+                    controller.setup_matrix = query_matrix(
+                        locator_attachment ? effective : value->xform);
+                    controller.input_matrix = query_matrix(
+                        locator_attachment
+                            ? glm::mat4{1.0f} : value->input_xform);
                     controller.effective_world_matrix =
                         query_matrix(effective);
                     controller.world_translation =
@@ -758,10 +773,7 @@ SceneQuerySnapshot build_scene_snapshot(
                     {
                         controller.shape = *shape;
                     }
-                    if (const auto* attachment =
-                            document.controller_attachment(source.id);
-                        attachment != nullptr)
-                    {
+                    if (attachment != nullptr) {
                         QueryControllerAttachment value_attachment;
                         if (const auto target =
                                 query_ref(document, attachment->target);
@@ -776,6 +788,8 @@ SceneQuerySnapshot build_scene_snapshot(
                                 query_matrix(attachment->xform);
                             value_attachment.input_drives_target =
                                 attachment->input_drives_target;
+                            value_attachment.is_default =
+                                attachment->is_default;
                             controller.attachment =
                                 std::move(value_attachment);
                         }
@@ -1033,6 +1047,9 @@ QueryValue to_query_value(const QueryComponent& component) {
         locator.emplace("world_matrix", matrix_value(value.world_matrix));
         locator.emplace("world_translation",
             vec3_value(value.world_translation));
+        locator.emplace(
+            "default_controller",
+            optional_ref_value(value.default_controller));
         result.emplace("locator", QueryValue{std::move(locator)});
     }
     if (component.controller.has_value()) {
@@ -1055,6 +1072,8 @@ QueryValue to_query_value(const QueryComponent& component) {
             attachment.emplace(
                 "input_drives_target",
                 value.attachment->input_drives_target);
+            attachment.emplace(
+                "is_default", value.attachment->is_default);
             controller.emplace(
                 "attachment", QueryValue{std::move(attachment)});
         } else {

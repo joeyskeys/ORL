@@ -261,8 +261,7 @@ bool GraphModule::add_input(InterfacePort input_value, std::string* error) {
     }
     if (inputs_.contains(input_value.id)
         || nodes_.contains(input_value.id)
-        || outputs_.contains(input_value.id)
-        || resources_.contains(input_value.id))
+        || outputs_.contains(input_value.id))
     {
         return set_error(error, "Duplicate graph input: " + input_value.id.value);
     }
@@ -279,8 +278,7 @@ bool GraphModule::add_output(InterfacePort output_value, std::string* error) {
     }
     if (outputs_.contains(output_value.id)
         || nodes_.contains(output_value.id)
-        || inputs_.contains(output_value.id)
-        || resources_.contains(output_value.id))
+        || inputs_.contains(output_value.id))
     {
         return set_error(error, "Duplicate graph output: " + output_value.id.value);
     }
@@ -293,9 +291,7 @@ bool GraphModule::add_resource(Resource resource_value, std::string* error) {
         return set_error(error, "Graph resource ID is empty");
     }
     if (resources_.contains(resource_value.id)
-        || nodes_.contains(resource_value.id)
-        || inputs_.contains(resource_value.id)
-        || outputs_.contains(resource_value.id))
+        || nodes_.contains(resource_value.id))
     {
         return set_error(error, "Duplicate graph resource: " + resource_value.id.value);
     }

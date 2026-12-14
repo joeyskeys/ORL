@@ -35,9 +35,21 @@ public:
             if (components.controller(meta.id) == nullptr) {
                 return;
             }
+            const auto* attachment =
+                components.controller_attachment(meta.id);
+            if (attachment != nullptr
+                && components.attached_controller(attachment->target)
+                    != meta.id)
+            {
+                // A legacy document may retain an attachment after another
+                // controller replaced the reverse target link. Do not render
+                // that stale representation.
+                return;
+            }
             report(adapter.draw_controller({
                 .shape = rig_shapes::controller_shape(components.controller_shape(meta.id)),
-                .model = to_rhi(components.controller_world_xform(meta.id)),
+                .model = to_rhi(
+                    components.controller_display_world_xform(meta.id)),
                 .color = is_selected(meta.id) ? selected_color : unselected_color,
             }));
         });
@@ -54,6 +66,13 @@ private:
         for (const auto& ref : selection.refs()) {
             if (ref.kind == SelectionRef::Kind::Controller && ref.component == id) {
                 return true;
+            }
+            if (ref.kind == SelectionRef::Kind::Locator) {
+                const auto controller = components.attached_controller(
+                    ref.component);
+                if (controller == id) {
+                    return true;
+                }
             }
         }
         return false;

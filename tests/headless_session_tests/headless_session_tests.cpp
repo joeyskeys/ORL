@@ -32,6 +32,12 @@ TEST_CASE("headless sessions own independent authoring state",
         "root", glm::vec3{1.0f, 0.0f, 0.0f});
     REQUIRE(first_root);
     REQUIRE(first.document().components().find("root") != nullptr);
+    std::string rename_error;
+    REQUIRE(first.rename(first_root, "root_named", &rename_error));
+    REQUIRE(rename_error.empty());
+    REQUIRE(first.document().components().find("root") == nullptr);
+    REQUIRE(first.document().components().find("root_named")->id
+        == first_root);
     REQUIRE(second.document().components().find("root") == nullptr);
 
     const auto second_root = second.create_joint(
@@ -313,6 +319,57 @@ TEST_CASE("headless joint operations preserve world transforms",
     REQUIRE(session.document().components().find("root_mirror") != nullptr);
 }
 
+TEST_CASE("locators own cross controllers in the shared core",
+    "[headless][locators][controllers]")
+{
+    Session session;
+    const auto locator = session.create_locator(
+        "target", glm::vec3{2.0f, 3.0f, 4.0f});
+    REQUIRE(locator);
+
+    const auto controller =
+        session.document().default_controller(locator);
+    REQUIRE(controller);
+    REQUIRE(session.document().components().size(
+        orlrig::ComponentKind::Controller) == 1);
+    REQUIRE(session.document().controller_shape(controller) != nullptr);
+    REQUIRE(*session.document().controller_shape(controller) == "cross");
+    const auto* attachment =
+        session.document().controller_attachment(controller);
+    REQUIRE(attachment != nullptr);
+    REQUIRE(attachment->target == locator);
+    REQUIRE(attachment->is_default);
+
+    glm::mat4 moved{1.0f};
+    moved[3] = glm::vec4{6.0f, 7.0f, 8.0f, 1.0f};
+    REQUIRE(session.document().set_locator_world_xform(
+        locator, moved, false, false));
+    REQUIRE(session.document().components().locator(locator)->xform[3].x
+        == Catch::Approx(6.0f));
+    REQUIRE(session.document().controller_world_xform(controller)[3].y
+        == Catch::Approx(7.0f));
+    const auto snapshot = session.scene_snapshot();
+    const auto locator_query =
+        ORL::viewer_core::find_component_query(snapshot, "target");
+    REQUIRE(locator_query.has_value());
+    REQUIRE(locator_query->locator.has_value());
+    REQUIRE(locator_query->locator->default_controller.has_value());
+    REQUIRE(locator_query->locator->default_controller->name
+        == session.document().components().find(controller)->name);
+    const auto controller_query =
+        ORL::viewer_core::find_component_query(snapshot,
+            session.document().components().find(controller)->name);
+    REQUIRE(controller_query.has_value());
+    REQUIRE(controller_query->controller.has_value());
+    REQUIRE(controller_query->controller->attachment.has_value());
+    REQUIRE(controller_query->controller->attachment->is_default);
+
+    REQUIRE(session.document().destroy(locator));
+    REQUIRE(session.document().components().find(locator) == nullptr);
+    REQUIRE(session.document().components().find(controller) == nullptr);
+    REQUIRE(session.document().validate_controller_attachments());
+}
+
 TEST_CASE("headless IK creation is data-only",
     "[headless][ik]")
 {
@@ -335,6 +392,18 @@ TEST_CASE("headless IK creation is data-only",
         orlrig::ComponentKind::Locator) == 2);
     REQUIRE(session.document().components().size(
         orlrig::ComponentKind::Controller) == 2);
+    const auto* ik = session.document().components().constraint(constraint);
+    REQUIRE(ik != nullptr);
+    const auto target_controller =
+        session.document().default_controller(ik->target);
+    const auto pole_controller =
+        session.document().default_controller(ik->pole);
+    REQUIRE(target_controller);
+    REQUIRE(pole_controller);
+    REQUIRE(*session.document().controller_shape(target_controller)
+        == "circle");
+    REQUIRE(*session.document().controller_shape(pole_controller)
+        == "polygon");
 }
 
 TEST_CASE("headless graph authoring uses the shared graph query schema",
@@ -500,4 +569,42 @@ TEST_CASE("core destruction and renaming preserve relationship invariants",
     REQUIRE(session.document().components().find(root) == nullptr);
     REQUIRE(session.document().components().find(child) == nullptr);
     REQUIRE_FALSE(session.document().is_component_selected(child));
+}
+
+TEST_CASE("project round-trips locator default controllers",
+    "[headless][project][locators]")
+{
+    Session source;
+    const auto locator = source.create_locator(
+        "target", glm::vec3{3.0f, 4.0f, 5.0f});
+    REQUIRE(locator);
+    const auto source_controller =
+        source.document().default_controller(locator);
+    REQUIRE(source_controller);
+
+    const auto path =
+        std::filesystem::temp_directory_path()
+        / "orl_locator_default_controller_test.json";
+    std::filesystem::remove(path);
+    std::string error;
+    REQUIRE(source.save(path, &error));
+
+    Session restored;
+    REQUIRE(restored.load(path, &error));
+    std::filesystem::remove(path);
+
+    const auto restored_locator =
+        restored.document().components().find("target");
+    REQUIRE(restored_locator != nullptr);
+    const auto restored_controller =
+        restored.document().default_controller(restored_locator->id);
+    REQUIRE(restored_controller);
+    REQUIRE(*restored.document().controller_shape(restored_controller)
+        == "cross");
+    const auto* attachment =
+        restored.document().controller_attachment(restored_controller);
+    REQUIRE(attachment != nullptr);
+    REQUIRE(attachment->is_default);
+    REQUIRE(restored.document().components().size(
+        orlrig::ComponentKind::Controller) == 1);
 }

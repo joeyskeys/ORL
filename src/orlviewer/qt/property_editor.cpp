@@ -11,16 +11,19 @@
 #include <QFrame>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QAction>
 #include <QDoubleValidator>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QStringList>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <glm/common.hpp>
@@ -65,6 +68,34 @@ glm::quat euler_rotation(const glm::vec3& degrees) {
     return glm::length(rotation) < 1.0e-6f
         ? glm::quat{1.0f, 0.0f, 0.0f, 0.0f}
         : glm::normalize(rotation);
+}
+
+struct ControllerShapeOption {
+    orlviewer::ControllerShape shape;
+    const char* label;
+};
+
+constexpr ControllerShapeOption kControllerShapeOptions[] = {
+    {orlviewer::ControllerShape::Circle, "Circle"},
+    {orlviewer::ControllerShape::Square, "Square"},
+    {orlviewer::ControllerShape::Triangle, "Triangle"},
+    {orlviewer::ControllerShape::Diamond, "Diamond"},
+    {orlviewer::ControllerShape::Star, "Star"},
+    {orlviewer::ControllerShape::Cross, "Cross"},
+    {orlviewer::ControllerShape::Arrow, "Arrow"},
+};
+
+QString controller_shape_label(orlviewer::ControllerShape shape)
+{
+    if (shape == orlviewer::ControllerShape::Polygon) {
+        shape = orlviewer::ControllerShape::Square;
+    }
+    for (const auto& option : kControllerShapeOptions) {
+        if (option.shape == shape) {
+            return QString::fromLatin1(option.label);
+        }
+    }
+    return QStringLiteral("Unknown");
 }
 
 } // namespace
@@ -151,6 +182,83 @@ PropertyEditor::PropertyEditor(const Selection& selection,
         nameField->setModified(false);
     });
     content_layout->addWidget(nameGroup);
+
+    controller_attachment_group_ = new QGroupBox(
+        QStringLiteral("Controller Attachment"), content);
+    auto* controller_attachment_layout =
+        new QFormLayout(controller_attachment_group_);
+    controller_attachment_info_ = new QLabel(
+        controller_attachment_group_);
+    controller_attachment_info_->setWordWrap(true);
+    controller_attachment_info_->setTextInteractionFlags(
+        Qt::TextSelectableByMouse);
+    controller_attachment_layout->addRow(
+        QStringLiteral("Binding"), controller_attachment_info_);
+    controller_attachment_button_ = new QPushButton(
+        QStringLiteral("Attach controller"),
+        controller_attachment_group_);
+    controller_attachment_layout->addRow(
+        QStringLiteral("Action"), controller_attachment_button_);
+    QObject::connect(
+        controller_attachment_button_, &QPushButton::clicked,
+        this, [this] { apply_controller_attachment(); });
+    content_layout->addWidget(controller_attachment_group_);
+
+    controller_group_ = new QGroupBox(
+        QStringLiteral("Controller"), content);
+    auto* controller_layout = new QFormLayout(controller_group_);
+    controller_shape_button_ = new QToolButton(controller_group_);
+    controller_shape_button_->setText(QStringLiteral("Circle"));
+    controller_shape_button_->setToolTip(
+        QStringLiteral("Choose the controller display shape"));
+    controller_shape_button_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    controller_shape_button_->setPopupMode(QToolButton::InstantPopup);
+    controller_shape_button_->setSizePolicy(
+        QSizePolicy::Expanding, QSizePolicy::Preferred);
+    auto* controller_shape_menu = new QMenu(controller_shape_button_);
+    for (const auto& option : kControllerShapeOptions) {
+        auto* action = controller_shape_menu->addAction(
+            QString::fromLatin1(option.label));
+        action->setData(static_cast<int>(option.shape));
+        QObject::connect(action, &QAction::triggered, this,
+            [this, action] {
+                const auto attachment_selection =
+                    controller_attachment_selection();
+                if (!attachment_selection.controller) {
+                    return;
+                }
+                const auto value = action->data();
+                if (!value.isValid()) {
+                    return;
+                }
+                const auto shape = static_cast<orlviewer::ControllerShape>(
+                    value.toInt());
+                if (!components_.set_controller_shape(
+                        attachment_selection.controller, shape))
+                {
+                    QMessageBox::warning(
+                        this, QStringLiteral("Controller type"),
+                        QStringLiteral(
+                            "Unable to change the controller type."));
+                    return;
+                }
+                controller_shape_button_->setText(action->text());
+                if (graphContext != nullptr) {
+                    graphContext->refresh_scene_inputs();
+                }
+                refresh();
+            });
+    }
+    controller_shape_button_->setMenu(controller_shape_menu);
+    controller_layout->addRow(
+        QStringLiteral("Type"), controller_shape_button_);
+    controller_binding_info_ = new QLabel(controller_group_);
+    controller_binding_info_->setWordWrap(true);
+    controller_binding_info_->setTextInteractionFlags(
+        Qt::TextSelectableByMouse);
+    controller_layout->addRow(
+        QStringLiteral("Binding"), controller_binding_info_);
+    content_layout->addWidget(controller_group_);
 
     transform_group_ = new QGroupBox(QStringLiteral("Transform"), content);
     auto* transform_layout = new QFormLayout(transform_group_);
@@ -279,11 +387,212 @@ void PropertyEditor::refresh() {
     refresh_scene_context();
 }
 
+PropertyEditor::AttachmentSelection
+PropertyEditor::controller_attachment_selection() const
+{
+    AttachmentSelection result;
+    std::vector<ComponentId> controllers;
+    std::vector<ComponentId> targets;
+    for (const auto& ref : selection_.refs()) {
+        if (ref.kind == SelectionRef::Kind::Controller) {
+            if (std::find(
+                    controllers.begin(), controllers.end(), ref.component)
+                == controllers.end())
+            {
+                controllers.push_back(ref.component);
+            }
+        } else if (ref.kind == SelectionRef::Kind::Joint
+            || ref.kind == SelectionRef::Kind::Locator)
+        {
+            if (std::find(
+                    targets.begin(), targets.end(), ref.component)
+                == targets.end())
+            {
+                targets.push_back(ref.component);
+            }
+        }
+    }
+
+    const auto* focus = selection_.focus();
+    const bool controller_is_focused = focus != nullptr
+        && focus->kind == SelectionRef::Kind::Controller;
+    const bool target_is_focused = focus != nullptr
+        && (focus->kind == SelectionRef::Kind::Joint
+            || focus->kind == SelectionRef::Kind::Locator);
+    if (controller_is_focused)
+    {
+        result.controller = focus->component;
+    } else if (target_is_focused)
+    {
+        result.target = focus->component;
+    }
+
+    if (!result.controller) {
+        if (controllers.size() == 1) {
+            result.controller = controllers.front();
+        } else if (controllers.size() > 1) {
+            result.ambiguous_controller = true;
+        }
+    }
+    if (!result.target) {
+        if (targets.size() == 1) {
+            result.target = targets.front();
+        } else if (targets.size() > 1) {
+            result.ambiguous_target = true;
+        }
+    }
+
+    // The relationship already authored on the focused endpoint is more
+    // specific than a second, merely selected endpoint.
+    if (result.target && !controller_is_focused) {
+        if (const auto attached =
+                components_.attached_controller(result.target);
+            attached)
+        {
+            result.controller = attached;
+            result.ambiguous_controller = false;
+        }
+    }
+    if (result.controller && !target_is_focused) {
+        if (const auto* attachment =
+                components_.controller_attachment(result.controller);
+            attachment != nullptr)
+        {
+            result.target = attachment->target;
+            result.ambiguous_target = false;
+        }
+    }
+    return result;
+}
+
+void PropertyEditor::refresh_controller_attachment()
+{
+    const auto state = controller_attachment_selection();
+    const auto* focus = selection_.focus();
+    const bool endpoint_selected = focus != nullptr
+        && (focus->kind == SelectionRef::Kind::Controller
+            || focus->kind == SelectionRef::Kind::Joint
+            || focus->kind == SelectionRef::Kind::Locator);
+    if (!endpoint_selected
+        && !state.controller && !state.target)
+    {
+        controller_attachment_group_->setVisible(false);
+        return;
+    }
+
+    controller_attachment_group_->setVisible(true);
+    QStringList details;
+    const auto* controller = components_.find(state.controller);
+    const auto* target = components_.find(state.target);
+    const auto target_kind = [&]() {
+        if (target == nullptr) {
+            return QStringLiteral("Target");
+        }
+        return target->kind == ComponentKind::Joint
+            ? QStringLiteral("Joint")
+            : QStringLiteral("Locator");
+    };
+
+    if (controller != nullptr) {
+        details.push_back(
+            QStringLiteral("Controller: %1")
+                .arg(QString::fromStdString(controller->name)));
+        details.push_back(
+            QStringLiteral("Type: %1")
+                .arg(controller_shape_label(
+                    components_.controller_shape(controller->id))));
+    } else {
+        details.push_back(QStringLiteral("Controller: None"));
+    }
+    if (target != nullptr) {
+        details.push_back(
+            QStringLiteral("Target: %1 %2")
+                .arg(target_kind())
+                .arg(QString::fromStdString(target->name)));
+    } else {
+        details.push_back(QStringLiteral("Target: None"));
+    }
+
+    const auto attached = state.target
+        ? components_.attached_controller(state.target) : ComponentId{};
+    const auto* attachment = attached
+        ? components_.controller_attachment(attached) : nullptr;
+    if (attachment != nullptr && attachment->is_default) {
+        details.push_back(
+            QStringLiteral("Automatic locator representation"));
+    }
+    controller_attachment_info_->setText(details.join(QStringLiteral("\n")));
+
+    controller_attachment_button_->setEnabled(false);
+    if (!state.target || state.ambiguous_target) {
+        controller_attachment_button_->setText(
+            QStringLiteral("Select one joint or locator"));
+        return;
+    }
+    if (attached) {
+        if (state.controller && state.controller != attached
+            && !state.ambiguous_controller)
+        {
+            controller_attachment_button_->setText(
+                QStringLiteral("Replace controller"));
+            controller_attachment_button_->setEnabled(true);
+        } else {
+            controller_attachment_button_->setText(
+                QStringLiteral("Detach controller"));
+            controller_attachment_button_->setEnabled(true);
+        }
+        return;
+    }
+    controller_attachment_button_->setText(
+        QStringLiteral("Attach selected controller"));
+    controller_attachment_button_->setEnabled(
+        static_cast<bool>(state.controller)
+        && !state.ambiguous_controller);
+}
+
+void PropertyEditor::apply_controller_attachment()
+{
+    const auto state = controller_attachment_selection();
+    if (!state.target || state.ambiguous_target) {
+        return;
+    }
+
+    const auto attached = components_.attached_controller(state.target);
+    std::string error;
+    bool changed = false;
+    if (attached
+        && state.controller && state.controller != attached
+        && !state.ambiguous_controller)
+    {
+        changed = components_.attach_controller(
+            state.controller, state.target, &error);
+    } else if (attached) {
+        changed = components_.detach_controller(attached);
+    } else if (state.controller && !state.ambiguous_controller) {
+        changed = components_.attach_controller(
+            state.controller, state.target, &error);
+    }
+    if (!changed) {
+        if (!error.empty()) {
+            QMessageBox::warning(
+                this, QStringLiteral("Controller attachment"),
+                QString::fromStdString(error));
+        }
+        return;
+    }
+    if (graphContext != nullptr) {
+        graphContext->refresh_scene_inputs();
+    }
+    refresh();
+}
+
 void PropertyEditor::refresh_scene_context() {
     selection_group_->setVisible(true);
     node_group_->setVisible(false);
     static_value_editor_.group->setVisible(false);
     draft_note_->setVisible(true);
+    controller_attachment_group_->setVisible(false);
+    controller_group_->setVisible(false);
 
     const auto& refs = selection_.refs();
     if (refs.empty()) {
@@ -319,6 +628,41 @@ void PropertyEditor::refresh_scene_context() {
         const QSignalBlocker blocker(nameField);
         nameField->setText(component_name(*focus, components_));
     }
+
+    const auto attachment_selection =
+        controller_attachment_selection();
+    if (attachment_selection.controller) {
+        controller_group_->setVisible(true);
+        const auto shape = components_.controller_shape(
+            attachment_selection.controller);
+        controller_shape_button_->setText(controller_shape_label(shape));
+
+        const auto* attachment =
+            components_.controller_attachment(
+                attachment_selection.controller);
+        if (attachment == nullptr
+            || attachment->target_kind == AttachmentTargetKind::None)
+        {
+            controller_binding_info_->setText(
+                QStringLiteral("Target: None"));
+        } else {
+            const auto* target = components_.find(attachment->target);
+            const QString target_kind =
+                attachment->target_kind == AttachmentTargetKind::Joint
+                ? QStringLiteral("Joint")
+                : QStringLiteral("Locator");
+            controller_binding_info_->setText(
+                QStringLiteral("Target: %1 %2%3")
+                    .arg(target_kind)
+                    .arg(target == nullptr
+                        ? QStringLiteral("<missing>")
+                        : QString::fromStdString(target->name))
+                    .arg(attachment->is_default
+                        ? QStringLiteral("\nAutomatic locator representation")
+                        : QString()));
+        }
+    }
+    refresh_controller_attachment();
 
     TransformValues values;
     QString source;
@@ -462,6 +806,8 @@ void PropertyEditor::refresh_node_graph_context() {
     nameGroup->setVisible(false);
     transform_group_->setVisible(false);
     transform_parent_group_->setVisible(false);
+    controller_attachment_group_->setVisible(false);
+    controller_group_->setVisible(false);
     draft_note_->setVisible(false);
 
     if (node_graph_editor_ == nullptr) {
@@ -885,9 +1231,19 @@ bool PropertyEditor::make_transform(const SelectionRef& ref,
         }
         values.rotation_degrees = glm::degrees(
             glm::eulerAngles(orientation));
-        source = ref.kind == SelectionRef::Kind::Controller
-            ? QStringLiteral("Controller matrix converted to TRS for display")
-            : QStringLiteral("World transform");
+        if (ref.kind == SelectionRef::Kind::Controller) {
+            const auto* attachment =
+                components_.controller_attachment(ref.component);
+            source = attachment != nullptr
+                    && attachment->target_kind
+                        == AttachmentTargetKind::Locator
+                ? QStringLiteral(
+                    "Locator transform (controller representation)")
+                : QStringLiteral(
+                    "Controller matrix converted to TRS for display");
+        } else {
+            source = QStringLiteral("World transform");
+        }
         return true;
     }
 

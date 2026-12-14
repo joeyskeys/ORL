@@ -15,7 +15,7 @@
 namespace ORL::viewer_core
 {
 
-inline constexpr std::uint32_t kSceneQuerySchemaVersion = 1;
+inline constexpr std::uint32_t kSceneQuerySchemaVersion = 2;
 
 // QueryValue is the renderer/Python/wire-neutral representation of the
 // canonical query schema. It intentionally contains only Python/JSON-like
@@ -107,13 +107,17 @@ struct QueryJointPayload {
 struct QueryLocatorPayload {
     QueryMatrix world_matrix;
     QueryVec3 world_translation;
+    std::optional<QueryRef> default_controller;
 };
 
 struct QueryControllerAttachment {
     QueryRef controller;
     QueryRef target;
+    // Joint target-local setup offset. Locator attachments expose identity
+    // because the locator itself is the controller's canonical transform.
     QueryMatrix offset;
     bool input_drives_target = false;
+    bool is_default = false;
 };
 
 struct QueryControllerPayload {

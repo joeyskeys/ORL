@@ -34,7 +34,7 @@ using Json = rapidjson::Value;
 using Allocator = rapidjson::Document::AllocatorType;
 
 constexpr const char* kProjectMagic = "ORL_PROJECT";
-constexpr std::uint32_t kProjectFormatVersion = 3;
+constexpr std::uint32_t kProjectFormatVersion = 4;
 
 struct SavedJoint {
     std::uint64_t id = 0;
@@ -67,6 +67,7 @@ struct SavedAttachment {
     AttachmentTargetKind target_kind = AttachmentTargetKind::None;
     glm::mat4 xform{1.0f};
     bool input_drives_target = false;
+    bool is_default = false;
 };
 
 struct SavedTransformParent {
@@ -99,6 +100,7 @@ struct SavedDeformer {
 };
 
 struct SavedComponents {
+    std::uint64_t format_version = 1;
     std::vector<SavedJoint> joints;
     std::vector<SavedLocator> locators;
     std::vector<SavedController> controllers;
@@ -766,6 +768,9 @@ bool read_components(const Json& object, SavedComponents& result,
                 && valid;
             valid = read_bool(entry, "input_drives_target",
                 value.input_drives_target, errors) && valid;
+            valid = read_bool(
+                entry, "is_default", value.is_default, errors, false)
+                && valid;
             result.attachments.push_back(value);
         }
     } else {
@@ -1120,9 +1125,19 @@ Json serialize_components(const ComponentManager& components,
             if (value == nullptr) {
                 continue;
             }
+            const auto* attachment =
+                components.controller_attachment(id);
+            auto saved_value = *value;
+            if (attachment != nullptr
+                && attachment->target_kind == AttachmentTargetKind::Locator)
+            {
+                saved_value.xform =
+                    components.controller_world_xform(id);
+                saved_value.input_xform = glm::mat4{1.0f};
+            }
             Json entry(rapidjson::kObjectType);
             add_component_header(entry, id.value, meta->name, allocator);
-            add_controller(entry, "value", *value, allocator);
+            add_controller(entry, "value", saved_value, allocator);
             add(entry, "shape",
                 Json{static_cast<std::int64_t>(
                     components.controller_shape(id))}, allocator);
@@ -1138,9 +1153,15 @@ Json serialize_components(const ComponentManager& components,
                 add(attached, "target_kind",
                     Json{static_cast<std::int64_t>(
                         attachment->target_kind)}, allocator);
-                add_matrix(attached, "xform", attachment->xform, allocator);
+                add_matrix(
+                    attached, "xform",
+                    attachment->target_kind == AttachmentTargetKind::Locator
+                        ? glm::mat4{1.0f} : attachment->xform,
+                    allocator);
                 add(attached, "input_drives_target",
                     Json{attachment->input_drives_target}, allocator);
+                add(attached, "is_default",
+                    Json{attachment->is_default}, allocator);
                 attachments.PushBack(std::move(attached), allocator);
             }
         } else if (meta->kind == ComponentKind::Constraint) {
@@ -1301,7 +1322,9 @@ bool apply_components(const SavedComponents& saved,
         id_map.emplace(value.id, id);
     }
     for (const auto& value : saved.locators) {
-        const auto id = components.create_locator(value.name, value.value);
+        const auto id =
+            components.document().create_locator_without_default_controller(
+                value.name, value.value);
         if (!id) {
             errors.emplace_back(
                 "Unable to restore locator '" + value.name + "'");
@@ -1355,9 +1378,14 @@ bool apply_components(const SavedComponents& saved,
     for (const auto& value : saved.attachments) {
         const auto controller = id_map.find(value.controller);
         const auto target = id_map.find(value.target);
-        if (controller == id_map.end() || target == id_map.end()
-            || !components.attach_controller(
-                controller->second, target->second))
+        const bool attached = controller != id_map.end()
+            && target != id_map.end()
+            && (value.is_default
+                ? components.document().attach_default_controller(
+                    controller->second, target->second)
+                : components.attach_controller(
+                    controller->second, target->second));
+        if (!attached)
         {
             errors.emplace_back("Unable to restore controller attachment");
             return false;
@@ -1370,8 +1398,32 @@ bool apply_components(const SavedComponents& saved,
             return false;
         }
         attachment->target_kind = value.target_kind;
-        attachment->xform = value.xform;
+        attachment->xform = value.target_kind == AttachmentTargetKind::Locator
+            ? glm::mat4{1.0f} : value.xform;
         attachment->input_drives_target = value.input_drives_target;
+    }
+    if (saved.format_version < 4) {
+        // Version 3 predates automatic locator representations. Preserve
+        // saved user attachments and add defaults only to unrepresented
+        // locators.
+        for (const auto& value : saved.locators) {
+            const auto found = id_map.find(value.id);
+            if (found == id_map.end()
+                || components.attached_controller(found->second))
+            {
+                continue;
+            }
+            std::string error;
+            if (!components.document().ensure_locator_default_controller(
+                    found->second, &error))
+            {
+                errors.emplace_back(
+                    error.empty()
+                        ? "Unable to restore locator default controller"
+                        : error);
+                return false;
+            }
+        }
     }
 
     // attach_controller() initializes the controller payload as a setup
@@ -1381,7 +1433,24 @@ bool apply_components(const SavedComponents& saved,
         const auto found = id_map.find(value.id);
         if (found != id_map.end()) {
             if (auto* controller = components.controller(found->second)) {
-                *controller = value.value;
+                const auto* attachment =
+                    components.controller_attachment(found->second);
+                if (attachment != nullptr
+                    && attachment->target_kind
+                        == AttachmentTargetKind::Locator)
+                {
+                    const auto* locator =
+                        components.locator(attachment->target);
+                    if (locator == nullptr) {
+                        errors.emplace_back(
+                            "Unable to restore locator controller target");
+                        return false;
+                    }
+                    controller->xform = locator->xform;
+                    controller->input_xform = glm::mat4{1.0f};
+                } else {
+                    *controller = value.value;
+                }
             }
         }
     }
@@ -1876,12 +1945,11 @@ ProjectIoResult load_project_json(
     if (!read_string(*header, "magic", magic, result.errors)
         || magic != kProjectMagic
         || !read_u64(*header, "format_version", version, result.errors)
-        || (version != 1 && version != 2 && version != kProjectFormatVersion))
+        || version < 1 || version > kProjectFormatVersion)
     {
         if (magic != kProjectMagic) {
             result.errors.emplace_back("Project file magic is invalid");
-        } else if (version != 1 && version != 2
-            && version != kProjectFormatVersion)
+        } else if (version < 1 || version > kProjectFormatVersion)
         {
             result.errors.emplace_back(
                 "Unsupported project file format version");
@@ -1979,6 +2047,7 @@ ProjectIoResult load_project_json(
     }
 
     SavedComponents saved;
+    saved.format_version = version;
     if (!read_components(*component_value, saved, result.errors)
         || !validate_component_ids(saved, result.errors)
         || !validate_component_references(saved, result.errors))

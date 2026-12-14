@@ -268,6 +268,9 @@ NB_MODULE(_orlviewer, m) {
         .def("create_ik", &OpsSession::create_ik,
             nb::arg("end_joint"),
             "Create a two-bone IK setup for the given end joint name.")
+        .def("rename", &OpsSession::rename,
+            nb::arg("name"), nb::arg("new_name"),
+            "Rename a component while preserving its stable ID.")
         .def("attach_controller", &OpsSession::attach_controller,
             nb::arg("controller"), nb::arg("target"))
         .def("detach_controller", &OpsSession::detach_controller,

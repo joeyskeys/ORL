@@ -267,6 +267,11 @@ class LiveSession:
             params["name"] = name
         return dict(self._mutate("create_controller", params))
 
+    def rename(self, name: str, new_name: str) -> dict[str, Any]:
+        return dict(self._mutate(
+            "rename", {"name": name, "new_name": new_name}
+        ))
+
     def select(self, names: str | list[str], *, add: bool = False) -> None:
         values = [names] if isinstance(names, str) else names
         self._mutate("select", {"names": values, "add": add})

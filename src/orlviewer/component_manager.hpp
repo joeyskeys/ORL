@@ -81,10 +81,12 @@ using Component = orlrig::Component;
 
 using AttachmentTargetKind = viewer_core::AttachmentTargetKind;
 
-// Viewer-only controller relationship. The xform is the target-local setup
-// offset; controller animation input is stored on Controller::input_xform.
-// Controllers are resolved to world transforms for interaction, display, and
-// scene-input packing.
+// Shared logical controller relationship. Joint attachments use xform as a
+// target-local setup offset; controller animation input is stored on
+// Controller::input_xform. Locator attachments are a direct proxy for the
+// locator transform and keep an identity offset/input. Controllers are
+// resolved to world transforms for interaction, display, and scene-input
+// packing.
 using ControllerAttachment = viewer_core::ControllerAttachment;
 
 // Viewer adapter around the standalone authoring document. Logical rigging
@@ -164,9 +166,15 @@ public:
     const ControllerAttachment* controller_attachment(
         ComponentId controller) const;
     ComponentId attached_controller(ComponentId target) const;
+    ComponentId default_controller(ComponentId target) const;
+    bool is_default_controller(ComponentId controller) const;
     bool validate_controller_attachments(std::string* error = nullptr) const;
-    // Effective transform used by display and runtime scene inputs.
+    // Effective controller transform used by runtime scene inputs. For a
+    // locator attachment, the locator is the canonical transform.
     glm::mat4 controller_world_xform(ComponentId controller) const;
+    // Viewport transform. It shares the runtime resolver so every locator
+    // controller represents the locator's current transform.
+    glm::mat4 controller_display_world_xform(ComponentId controller) const;
     // Animation mode: record input. Runtime evaluation applies it to an
     // attached target before solver/deformer kernels run.
     bool set_controller_world_xform(ComponentId controller,

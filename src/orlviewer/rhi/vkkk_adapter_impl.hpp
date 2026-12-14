@@ -183,6 +183,11 @@ struct ControllerState {
     bool poly_ready = false;
 };
 
+struct ControllerDrawRecord {
+    glm::mat4 model{1.0f};
+    glm::vec4 color{1.0f};
+};
+
 struct PickLayerState {
     bool prepared = false;
     std::uint32_t nodes_per_pixel = 0;
@@ -237,6 +242,7 @@ struct VkkkAdapter::Impl {
     std::vector<VkkkRecordFn> picking_commands;
     std::vector<VkkkRecordFn> scene_commands;
     std::vector<VkkkRecordFn> overlay_commands;
+    std::vector<vkkk_detail::ControllerDrawRecord> controller_draw_records;
     std::unordered_map<std::string, ShapeKind> shapes;
     vkkk_detail::SceneMeshState scene_meshes;
     vkkk_detail::JointState joints;
@@ -332,6 +338,7 @@ struct VkkkAdapter::Impl {
         picking_commands.clear();
         scene_commands.clear();
         overlay_commands.clear();
+        controller_draw_records.clear();
     }
 };
 

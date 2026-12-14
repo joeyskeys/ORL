@@ -372,6 +372,7 @@ void SceneGraphContext::reset_project_graphs()
     components_.document().clear_input_mappings();
     observed_document_graph_revision_ =
         components_.document().graph_revision();
+    pending_operations_.clear();
     ++graph_revision_;
     ++graph_edit_revision_;
     ++evaluation_revision_;

@@ -20,6 +20,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QScrollArea;
+class QToolButton;
 
 namespace ORL
 {
@@ -72,8 +73,18 @@ private:
         QString node_id;
     };
 
+    struct AttachmentSelection {
+        ComponentId controller;
+        ComponentId target;
+        bool ambiguous_controller = false;
+        bool ambiguous_target = false;
+    };
+
     void refresh_scene_context();
     void refresh_node_graph_context();
+    AttachmentSelection controller_attachment_selection() const;
+    void refresh_controller_attachment();
+    void apply_controller_attachment();
     void refresh_static_value_editor(
         const std::optional<orlgraph::ConstantValue>& value,
         const QString& node_id);
@@ -113,6 +124,12 @@ private:
     AggregateEditor static_value_editor_;
     QGroupBox* nameGroup = nullptr;
     QLineEdit* nameField = nullptr;
+    QGroupBox* controller_attachment_group_ = nullptr;
+    QLabel* controller_attachment_info_ = nullptr;
+    QPushButton* controller_attachment_button_ = nullptr;
+    QGroupBox* controller_group_ = nullptr;
+    QToolButton* controller_shape_button_ = nullptr;
+    QLabel* controller_binding_info_ = nullptr;
     QGroupBox* transform_group_ = nullptr;
     QLabel* transform_source_ = nullptr;
     VectorEditor translation_editor_;

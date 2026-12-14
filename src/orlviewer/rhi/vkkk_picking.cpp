@@ -33,7 +33,7 @@ constexpr const char* kControllerPickLines = "orl_controller_picking_lines";
 constexpr const char* kControllerPickPoly = "orl_controller_picking_poly";
 constexpr const char* kLocatorPickPipeline = "orl_locator_picking";
 constexpr const char* kRigPickABuffer = "orl_rig_picking_abuffer";
-constexpr const char* kModelBlock = "ModelUBO";
+constexpr const char* kControllerPickModelBlock = "ControllerPickModel";
 constexpr const char* kLocatorTransformsBlock = "LocatorTransforms";
 constexpr const char* kLocatorIdsBlock = "LocatorIds";
 constexpr const char* kPickIdBlock = "PickId";
@@ -502,10 +502,12 @@ Status VkkkAdapter::draw_rig_pick(const RigPickDraw& draw) {
                 const char* pipeline = controller.lines
                     ? kControllerPickLines : kControllerPickPoly;
                 const PickId pick_id{controller.id};
-                context.sync_ubo(pipeline, kModelBlock, &controller.model, image_index);
                 if (!context.bind(*cmd, pipeline, image_index)) {
                     continue;
                 }
+                context.push_constants(
+                    *cmd, pipeline, kControllerPickModelBlock,
+                    &controller.model, sizeof(controller.model));
                 context.push_constants(*cmd, pipeline, kPickIdBlock, &pick_id, sizeof(pick_id));
                 if (controller.lines) {
                     context.draw_lines(*cmd, controller.shape);

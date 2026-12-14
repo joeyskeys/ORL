@@ -30,7 +30,7 @@ using Allocator = rapidjson::Document::AllocatorType;
 using ComponentId = AuthoringDocument::ComponentId;
 
 constexpr const char* kMagic = "ORL_PROJECT";
-constexpr std::uint32_t kVersion = 3;
+constexpr std::uint32_t kVersion = 4;
 
 struct SavedJoint {
     std::uint64_t id = 0;
@@ -64,6 +64,7 @@ struct SavedAttachment {
     AttachmentTargetKind target_kind = AttachmentTargetKind::None;
     glm::mat4 xform{1.0f};
     bool input_drives_target = false;
+    bool is_default = false;
 };
 
 struct SavedParent {
@@ -111,6 +112,7 @@ struct SavedObject {
 };
 
 struct SavedProject {
+    std::uint64_t format_version = 1;
     Frame frame = frame_gl;
     bool frame_present = false;
     orlgraph::GraphStagesJsonDocument graphs;
@@ -955,6 +957,11 @@ bool read_components(
                     && read_bool(
                         entry, "input_drives_target",
                         value.input_drives_target, errors);
+                if (!read_bool(
+                        entry, "is_default", value.is_default, errors, false))
+                {
+                    entry_valid = false;
+                }
                 if (kind < 0
                     || kind > static_cast<std::int64_t>(
                         AttachmentTargetKind::Locator))
@@ -1125,13 +1132,25 @@ void serialize_components(
             if (controller == nullptr) {
                 continue;
             }
+            const auto* attachment =
+                document.controller_attachment(id);
+            auto saved_controller = *controller;
+            if (attachment != nullptr
+                && attachment->target_kind
+                    == AttachmentTargetKind::Locator)
+            {
+                saved_controller.xform =
+                    document.controller_world_xform(id);
+                saved_controller.input_xform = glm::mat4{1.0f};
+            }
             Json entry(rapidjson::kObjectType);
             add_component_header(entry, id.value, meta->name, allocator);
             Json controller_value(rapidjson::kObjectType);
-            add_matrix(controller_value, "xform", controller->xform, allocator);
+            add_matrix(
+                controller_value, "xform", saved_controller.xform, allocator);
             add_matrix(
                 controller_value, "input_xform",
-                controller->input_xform, allocator);
+                saved_controller.input_xform, allocator);
             add(entry, "value", std::move(controller_value), allocator);
             add(entry, "shape",
                 string_value(shape == nullptr ? "circle" : *shape, allocator),
@@ -1188,9 +1207,15 @@ void serialize_components(
         add(entry, "target_kind",
             Json{static_cast<std::int64_t>(attachment->target_kind)},
             allocator);
-        add_matrix(entry, "xform", attachment->xform, allocator);
+        add_matrix(
+            entry, "xform",
+            attachment->target_kind == AttachmentTargetKind::Locator
+                ? glm::mat4{1.0f} : attachment->xform,
+            allocator);
         add(entry, "input_drives_target",
             Json{attachment->input_drives_target}, allocator);
+        add(entry, "is_default",
+            Json{attachment->is_default}, allocator);
         attachments.PushBack(std::move(entry), allocator);
     });
     add(value, "attachments", std::move(attachments), allocator);
@@ -1396,6 +1421,7 @@ CoreProjectIoResult load_project_json(
         return result;
     }
     SavedProject saved;
+    saved.format_version = version;
     if (!parse_frame(input, saved.frame, result.errors)) {
         return result;
     }
@@ -1457,7 +1483,9 @@ CoreProjectIoResult load_project_json(
         id_map[value.id] = id;
     }
     for (const auto& value : saved.locators) {
-        const auto id = document.create_locator(value.name, value.value);
+        const auto id =
+            document.create_locator_without_default_controller(
+                value.name, value.value);
         if (!id) {
             return failure("Unable to restore locator '" + value.name + "'");
         }
@@ -1505,8 +1533,12 @@ CoreProjectIoResult load_project_json(
             return failure("Unable to restore controller attachment");
         }
         std::string error;
-        if (!document.attach_controller(
-                controller->second, target->second, &error))
+        const bool attached = value.is_default
+            ? document.attach_default_controller(
+                controller->second, target->second, &error)
+            : document.attach_controller(
+                controller->second, target->second, &error);
+        if (!attached)
         {
             return failure(error.empty()
                 ? "Unable to restore controller attachment" : error);
@@ -1514,8 +1546,43 @@ CoreProjectIoResult load_project_json(
         auto* attachment =
             document.controller_attachment(controller->second);
         attachment->target_kind = value.target_kind;
-        attachment->xform = value.xform;
+        attachment->xform = value.target_kind == AttachmentTargetKind::Locator
+            ? glm::mat4{1.0f} : value.xform;
         attachment->input_drives_target = value.input_drives_target;
+        if (value.target_kind == AttachmentTargetKind::Locator) {
+            const auto* locator =
+                document.components().locator(target->second);
+            if (locator == nullptr) {
+                return failure("Unable to restore locator controller target");
+            }
+            if (auto* controller_value =
+                    document.components().controller(controller->second))
+            {
+                controller_value->xform = locator->xform;
+                controller_value->input_xform = glm::mat4{1.0f};
+            }
+        }
+    }
+    if (saved.format_version < 4) {
+        // Version 3 predates automatic locator representations. Preserve
+        // existing user attachments and add defaults only to otherwise
+        // unrepresented locators.
+        for (const auto& value : saved.locators) {
+            const auto found = id_map.find(value.id);
+            if (found == id_map.end()
+                || document.attached_controller(found->second))
+            {
+                continue;
+            }
+            std::string error;
+            if (!document.ensure_locator_default_controller(
+                    found->second, &error))
+            {
+                return failure(error.empty()
+                    ? "Unable to restore locator default controller"
+                    : error);
+            }
+        }
     }
     for (const auto& value : saved.parents) {
         const auto child = id_map.find(value.child);

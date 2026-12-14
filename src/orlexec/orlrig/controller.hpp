@@ -14,7 +14,9 @@ namespace orlrig
 // Authoring-only controller payload. xform is the setup transform used to
 // place the control shape in the rig. input_xform records the user animation
 // input separately, so setup scale/orientation is never mistaken for a pose.
-// New ORL graphs do not consume this payload directly.
+// New ORL graphs do not consume this payload directly. When a controller is
+// attached to a locator, the shared authoring document treats the locator
+// transform as canonical and keeps this payload as a synchronized mirror.
 struct Controller {
     glm::mat4 xform{1.0f};
     glm::mat4 input_xform{1.0f};

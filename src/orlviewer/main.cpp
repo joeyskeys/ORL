@@ -76,7 +76,6 @@
 #include "vp/solver_feature.hpp"
 #include "vp/joint_feature.hpp"
 #include "vp/joint_picking_feature.hpp"
-#include "vp/locator_feature.hpp"
 #include "vp/mesh_csr_feature.hpp"
 #include "vp/mesh_picking_feature.hpp"
 #include "vp/ortho_grid_feature.hpp"
@@ -461,7 +460,6 @@ int main(int argc, char** argv) {
         ORL::SolverFeature,
         ORL::JointPickingFeature,
         ORL::DeformerFeature,
-        ORL::LocatorFeature,
         ORL::FrameAxisFeature,
         ORL::RuntimeHudFeature,
         ORL::TransformGuideFeature>;
@@ -485,8 +483,6 @@ int main(int argc, char** argv) {
         scene_graph, deformer_id, weight_id, selection);
     const auto joint_feature_handle = viewport.add_feature<ORL::JointFeature>(
         scene_graph, components);
-    viewport.add_feature<ORL::LocatorFeature>(
-        scene_graph, components, selection);
     viewport.add_feature<ORL::ControllerFeature>(components, selection);
     const auto axis_handle = viewport.add_feature<ORL::FrameAxisFeature>(
         make_frame_axis_setup(viewport_frame, font_path));
@@ -619,6 +615,13 @@ int main(int argc, char** argv) {
         [node_graph_editor] {
             if (node_graph_editor != nullptr) {
                 node_graph_editor->save_project_file(false);
+            }
+        });
+    window_backend.add_menu_action(
+        "File", "Save As...",
+        [node_graph_editor] {
+            if (node_graph_editor != nullptr) {
+                node_graph_editor->save_project_file(true);
             }
         });
     window_backend.add_menu_action(
@@ -779,7 +782,7 @@ int main(int argc, char** argv) {
         select_op.set_mesh_picking(*mesh_pick);
     }
     const auto rig_pick_handle = viewport.add_feature<ORL::RigPickingFeature>(
-        scene_graph, components);
+        components);
     if (auto* rig_pick = viewport.find_feature(rig_pick_handle)) {
         rig_pick_feature = rig_pick;
         select_op.set_rig_picking(*rig_pick);

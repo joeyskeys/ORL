@@ -61,9 +61,23 @@ public:
 
         const ComponentId attached = components.attached_controller(target);
         if (attached && (!controller || attached == controller)) {
-            components.detach_controller(attached);
-            std::cout << "Controller attachment removed\n";
-            return;
+            const auto* attachment =
+                components.controller_attachment(attached);
+            const auto* target_meta = components.find(target);
+            if (attachment != nullptr && attachment->is_default
+                && target_meta != nullptr
+                && target_meta->kind == ComponentKind::Locator
+                && !controller)
+            {
+                // A locator's cross controller is only its automatic
+                // representation. Replace it with the requested user
+                // controller instead of leaving two shapes overlaid.
+                components.destroy(attached);
+            } else {
+                components.detach_controller(attached);
+                std::cout << "Controller attachment removed\n";
+                return;
+            }
         }
 
         bool created = false;

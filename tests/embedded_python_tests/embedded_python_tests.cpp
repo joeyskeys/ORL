@@ -18,11 +18,13 @@ TEST_CASE("embedded Python uses the shared semantic document",
         "import orlviewer_live as orl\n"
         "root = orl.create_joint('root', (0, 1, 0))\n"
         "assert root['name'] == 'root'\n"
+        "renamed = orl.rename('root', 'root_named')\n"
+        "assert renamed['name'] == 'root_named'\n"
         "assert orl.get_session_info()['component_count'] == 1\n"
         "snapshot = orl.get_scene_snapshot()\n"
-        "assert snapshot['schema_version'] == 1\n"
+        "assert snapshot['schema_version'] == 2\n"
         "assert snapshot['components'][0]['joint']['world_translation'] == [0.0, 1.0, 0.0]\n"
-        "assert orl.get_component('root')['kind'] == 'joint'\n"
+        "assert orl.get_component('root_named')['kind'] == 'joint'\n"
         "assert orl.get_selection() == []\n"
         "assert orl.get_roles() == []\n"
         "assert orl.get_graph_definitions('solver')\n"
@@ -46,7 +48,7 @@ TEST_CASE("embedded Python uses the shared semantic document",
         &error);
     INFO("Embedded Python error: " << error);
     REQUIRE(script_ok);
-    REQUIRE(document.components().find("root") != nullptr);
+    REQUIRE(document.components().find("root_named") != nullptr);
     std::string output;
     REQUIRE(host.run_repl("print(root['name'])", &error, &output));
     REQUIRE(output.find("root") != std::string::npos);

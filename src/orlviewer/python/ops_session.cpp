@@ -183,6 +183,18 @@ ComponentRef OpsSession::create_ik(const std::string& end_joint) {
     return make_ref(constraint);
 }
 
+bool OpsSession::rename(
+    const std::string& name,
+    const std::string& new_name)
+{
+    const auto component_id = resolve_component(name);
+    std::string error;
+    if (!session_.rename(component_id, new_name, &error)) {
+        fail(error.empty() ? "Failed to rename component" : error);
+    }
+    return true;
+}
+
 bool OpsSession::attach_controller(
     const std::string& controller, const std::string& target)
 {

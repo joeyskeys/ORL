@@ -226,15 +226,6 @@ private:
         return true;
     }
 
-    bool pick_cpu_locators(double cursor_x, double cursor_y) {
-        SelectionRef chosen;
-        if (!closest_locator(cursor_x, cursor_y, chosen)) {
-            return false;
-        }
-        apply_hits({Hit{chosen, depth(chosen)}});
-        return true;
-    }
-
     static std::int64_t pixel_coordinate(double value) {
         return static_cast<std::int64_t>(std::floor(value));
     }
@@ -421,7 +412,8 @@ private:
             {
                 return;
             }
-            const auto world = components.controller_world_xform(meta.id);
+            const auto world =
+                components.controller_display_world_xform(meta.id);
             const auto points = orlviewer::controller_shape_points(
                 components.controller_shape(meta.id));
             float best_distance = max_distance;
@@ -433,21 +425,6 @@ private:
             }
             if (found) {
                 const auto ref = SelectionRef::controller(meta.id);
-                hits.push_back(Hit{ref, depth(ref)});
-            }
-        });
-
-        components.for_each([&](const Component& meta) {
-            if (meta.kind != ComponentKind::Locator) {
-                return;
-            }
-            const auto* locator = components.locator(meta.id);
-            if (locator == nullptr) {
-                return;
-            }
-            float best_distance = max_distance;
-            if (near_cursor(glm::vec3{locator->xform[3]}, best_distance)) {
-                const auto ref = SelectionRef::locator(meta.id);
                 hits.push_back(Hit{ref, depth(ref)});
             }
         });
@@ -504,7 +481,8 @@ private:
             if (components.controller(meta.id) == nullptr) {
                 return;
             }
-            const auto world = components.controller_world_xform(meta.id);
+            const auto world =
+                components.controller_display_world_xform(meta.id);
             const auto points = orlviewer::controller_shape_points(
                 components.controller_shape(meta.id));
             for (const auto& local : points) {
@@ -522,48 +500,6 @@ private:
                     chosen = SelectionRef::controller(meta.id);
                     found = true;
                 }
-            }
-        });
-        if (found && best_dist != nullptr) {
-            *best_dist = best;
-        }
-        return found;
-    }
-
-    bool closest_locator(double cursor_x, double cursor_y,
-        SelectionRef& chosen, float* best_dist = nullptr)
-    {
-        if (window == nullptr) {
-            return false;
-        }
-        const auto size = window->window_size();
-        const int width = static_cast<int>(size.width);
-        const int height = static_cast<int>(size.height);
-        if (width <= 0 || height <= 0) {
-            return false;
-        }
-        float best = best_dist != nullptr ? *best_dist
-            : kPickPixels * kPickPixels;
-        bool found = false;
-        components.for_each([&](const Component& meta) {
-            if (meta.kind != ComponentKind::Locator) {
-                return;
-            }
-            const auto* locator = components.locator(meta.id);
-            if (locator == nullptr) {
-                return;
-            }
-            glm::vec2 pixel{};
-            if (!project(glm::vec3{locator->xform[3]}, width, height, pixel)) {
-                return;
-            }
-            const float dx = pixel.x - static_cast<float>(cursor_x);
-            const float dy = pixel.y - static_cast<float>(cursor_y);
-            const float dist = dx * dx + dy * dy;
-            if (dist < best) {
-                best = dist;
-                chosen = SelectionRef::locator(meta.id);
-                found = true;
             }
         });
         if (found && best_dist != nullptr) {
@@ -641,7 +577,7 @@ private:
                 return std::numeric_limits<float>::infinity();
             }
             world = glm::vec3{
-                components.controller_world_xform(ref.component)[3]};
+                components.controller_display_world_xform(ref.component)[3]};
             break;
         case SelectionRef::Kind::Locator: {
             const auto* locator = components.locator(ref.component);

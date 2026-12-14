@@ -124,6 +124,7 @@ bool ComponentManager::destroy(ComponentId id) {
     }
     display_.links.erase(id.value);
     display_.curves.erase(id.value);
+    prune_display_state();
     return true;
 }
 
@@ -333,6 +334,14 @@ ComponentId ComponentManager::attached_controller(ComponentId target) const {
     return document_->attached_controller(target);
 }
 
+ComponentId ComponentManager::default_controller(ComponentId target) const {
+    return document_->default_controller(target);
+}
+
+bool ComponentManager::is_default_controller(ComponentId controller) const {
+    return document_->is_default_controller(controller);
+}
+
 bool ComponentManager::validate_controller_attachments(
     std::string* error) const
 {
@@ -341,6 +350,15 @@ bool ComponentManager::validate_controller_attachments(
 
 glm::mat4 ComponentManager::controller_world_xform(ComponentId controller) const {
     return document_->controller_world_xform(controller);
+}
+
+glm::mat4 ComponentManager::controller_display_world_xform(
+    ComponentId controller) const
+{
+    // The shared document resolves locator attachments directly from the
+    // locator transform. Keep display and runtime/query transforms on the
+    // same path for both automatic and user-authored locator controls.
+    return controller_world_xform(controller);
 }
 
 bool ComponentManager::set_controller_world_xform(ComponentId controller,

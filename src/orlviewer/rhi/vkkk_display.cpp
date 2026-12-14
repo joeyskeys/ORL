@@ -98,6 +98,7 @@ constexpr const char* kJointDummyLines = "orl_joint_draw_lines";
 
 constexpr const char* kControllerLinePipeline = "orl_controller_lines";
 constexpr const char* kControllerPolyPipeline = "orl_controller_poly";
+constexpr const char* kControllerDrawsBlock = "ControllerDraws";
 constexpr const char* kModelBlock = "ModelUBO";
 constexpr const char* kColorBlock = "ColorUBO";
 constexpr float kControllerLineWidth = 2.5f;
@@ -543,14 +544,22 @@ Status VkkkAdapter::prepare_controllers() {
     lines.topology = vk::PrimitiveTopology::eLineList;
     lines.line_width = vkkk_detail::line_width_for(context, kControllerLineWidth);
     lines.depth_write = false;
-    state.lines_ready = vkkk_detail::create_pipeline(context, lines);
+    state.lines_ready = vkkk_detail::create_pipeline(context, lines)
+        && context.resize_pipeline_ssbo(
+            kControllerLinePipeline, kControllerDrawsBlock, 1)
+        && context.alloc_pipeline_ssbo(
+            kControllerLinePipeline, kControllerDrawsBlock);
 
     PipelineDesc poly = lines;
     poly.name = kControllerPolyPipeline;
     poly.topology = vk::PrimitiveTopology::eTriangleList;
     poly.line_width = 1.0f;
     poly.depth_write = true;
-    state.poly_ready = vkkk_detail::create_pipeline(context, poly);
+    state.poly_ready = vkkk_detail::create_pipeline(context, poly)
+        && context.resize_pipeline_ssbo(
+            kControllerPolyPipeline, kControllerDrawsBlock, 1)
+        && context.alloc_pipeline_ssbo(
+            kControllerPolyPipeline, kControllerDrawsBlock);
 
     state.prepared = true;
     if (!state.lines_ready) {
@@ -584,23 +593,37 @@ Status VkkkAdapter::draw_controller(const ShapeInstanceDraw& draw) {
     }
 
     const char* pipeline = lines ? kControllerLinePipeline : kControllerPolyPipeline;
-    const auto model = to_glm(draw.model);
-    const auto color = to_glm(draw.color);
+    const auto record_index = static_cast<std::uint32_t>(
+        impl_->controller_draw_records.size());
+    impl_->controller_draw_records.push_back({
+        to_glm(draw.model), to_glm(draw.color)});
     impl_->queue(Pass::scene,
-        [impl = impl_.get(), lines, pipeline, shape = draw.shape, model, color](
+        [impl = impl_.get(), lines, pipeline, shape = draw.shape, record_index](
             vk::raii::CommandBuffer& cmd, std::uint32_t image_index) {
             auto& context = *impl->context;
+            const auto& records = impl->controller_draw_records;
+            const auto record_count = static_cast<std::uint32_t>(
+                records.size());
+            if (record_count == 0
+                || !context.resize_pipeline_ssbo(
+                    pipeline, kControllerDrawsBlock, record_count)
+                || !context.sync_ssbo(
+                    pipeline, kControllerDrawsBlock, records.data(),
+                    image_index,
+                    static_cast<std::uint32_t>(
+                        records.size() * sizeof(records.front()))))
+            {
+                return;
+            }
             context.sync_ubo(pipeline, vkkk::buf::CameraUBO, &impl->camera_ubo, image_index);
-            context.sync_ubo(pipeline, kModelBlock, &model, image_index);
-            context.sync_ubo(pipeline, kColorBlock, &color, image_index);
             if (!context.bind(*cmd, pipeline, image_index)) {
                 return;
             }
             if (lines) {
-                context.draw_lines(*cmd, shape);
+                context.draw_lines(*cmd, shape, 0, 1, record_index);
             }
             else {
-                context.draw(*cmd, pipeline, shape, 1);
+                context.draw(*cmd, pipeline, shape, 1, record_index);
             }
         });
     return Status::success();
@@ -797,7 +820,10 @@ Status VkkkAdapter::prepare_overlay_lines() {
     auto& context = *impl_->context;
     PipelineDesc desc;
     desc.name = kOverlayLinePipeline;
-    desc.vertex.path = impl_->shader_path("controller.vert");
+    // The controller pipeline uses a per-draw SSBO. Transform guides use
+    // their own ModelUBO/ColorUBO records, so they must not share that
+    // vertex shader.
+    desc.vertex.path = impl_->shader_path("transform_guide.vert");
     desc.fragment.path = impl_->shader_path("line.frag");
     desc.topology = vk::PrimitiveTopology::eLineList;
     desc.line_width = vkkk_detail::line_width_for(context, kControllerLineWidth);

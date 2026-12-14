@@ -61,11 +61,16 @@ s.create_joint("root", (0, 0, 0))
 s.create_joint("mid", [0, 1, 0], parent="root")
 s.create_joint(name="end", x=0, y=2, z=0, parent="mid")
 s.create_locator(1.0, 0.0, 0.0)
-s.select(["root", "mid"])
+s.rename("mid", "elbow_r")
+s.select(["root", "elbow_r"])
 s.mirror("x")
 s.create_ik("end")
 print(s.list("joint"))
 ```
+
+`rename(name, new_name)` changes a component's display/name key while
+preserving its stable component ID. The same operation is available through
+embedded `orlviewer_live.rename(...)` and `LiveSession.rename(...)`.
 
 ## Unified scene queries
 
@@ -88,7 +93,9 @@ Component results always contain `id`, `name`, `kind`, `selected`,
 `translation`, `translation_available`, and `parent`. Typed payloads are
 available under `joint`, `locator`, `controller`, `constraint`, `weight`, or
 `deformer`. References contain both stable `id` and resolved `name`.
-Components, roles, meshes, objects, and graph lists are deterministic.
+Creating a locator also creates one attached cross-shaped default controller;
+the locator payload exposes its `default_controller` reference. Components,
+roles, meshes, objects, and graph lists are deterministic.
 
 Matrices are normalized to nested 4x4 lists in row-major order:
 `matrix[row][column]`. This avoids exposing GLM's column-major storage

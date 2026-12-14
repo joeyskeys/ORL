@@ -58,7 +58,7 @@ private:
         else if (focus != nullptr
             && focus->kind == SelectionRef::Kind::Controller)
         {
-            controller.xform = components.controller_world_xform(
+            controller.xform = components.controller_display_world_xform(
                 focus->component);
         }
 

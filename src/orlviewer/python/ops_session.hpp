@@ -55,6 +55,9 @@ public:
         const glm::vec3& translation,
         const std::string& shape = "circle");
     ComponentRef create_ik(const std::string& end_joint);
+    bool rename(
+        const std::string& name,
+        const std::string& new_name);
 
     bool attach_controller(
         const std::string& controller, const std::string& target);

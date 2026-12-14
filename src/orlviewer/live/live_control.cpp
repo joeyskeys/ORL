@@ -1404,6 +1404,36 @@ CommandResult execute_command(
         return success();
     }
 
+    if (method == "rename") {
+        const auto component = require_component("name");
+        std::string new_name;
+        if (!component) {
+            return failure("not_found", "Component was not found");
+        }
+        if (!string_member(arguments, "new_name", new_name)
+            || new_name.empty())
+        {
+            return failure(
+                "invalid_argument",
+                "A non-empty new_name is required");
+        }
+        std::string error;
+        if (!commands.rename(component, std::move(new_name), &error)) {
+            return failure(
+                "operation_failed",
+                error.empty() ? "Failed to rename component" : error);
+        }
+        const auto* renamed =
+            session.document().components().find(component);
+        if (renamed == nullptr) {
+            return failure(
+                "operation_failed", "Renamed component disappeared");
+        }
+        result = component_value(session, *renamed, allocator);
+        changed = true;
+        return success();
+    }
+
     if (method == "select") {
         const auto* values = member(arguments, "names");
         if (values == nullptr) {

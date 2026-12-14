@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <cmath>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,6 +27,18 @@ bool contains_id(
     AuthoringDocument::ComponentId id)
 {
     return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+bool is_identity_matrix(const glm::mat4& matrix) {
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) {
+            const float expected = column == row ? 1.0f : 0.0f;
+            if (std::abs(matrix[column][row] - expected) > 1.0e-5f) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 glm::vec3 mirrored_position(
@@ -132,27 +145,58 @@ AuthoringDocument::ComponentId AuthoringDocument::create_locator(
     const glm::vec3& world,
     std::string* error)
 {
-    if (name.empty()) {
-        set_error(error, "Locator name cannot be empty");
-        return {};
-    }
-    const auto id = components_.create_locator(
-        std::move(name), orlrig::make_locator(world));
-    if (!id) {
-        set_error(error, "A component with that name already exists");
-    } else {
-        touch_revision();
-    }
-    return id;
+    return create_locator_impl(
+        std::move(name), orlrig::make_locator(world), true, error);
 }
 
 AuthoringDocument::ComponentId AuthoringDocument::create_locator(
     std::string name,
     const orlrig::Locator& locator)
 {
+    return create_locator_impl(std::move(name), locator, true, nullptr);
+}
+
+AuthoringDocument::ComponentId
+AuthoringDocument::create_locator_without_default_controller(
+    std::string name,
+    const glm::vec3& world,
+    std::string* error)
+{
+    return create_locator_impl(
+        std::move(name), orlrig::make_locator(world), false, error);
+}
+
+AuthoringDocument::ComponentId
+AuthoringDocument::create_locator_without_default_controller(
+    std::string name,
+    const orlrig::Locator& locator)
+{
+    return create_locator_impl(std::move(name), locator, false, nullptr);
+}
+
+AuthoringDocument::ComponentId AuthoringDocument::create_locator_impl(
+    std::string name,
+    const orlrig::Locator& locator,
+    bool create_default_controller,
+    std::string* error)
+{
+    if (name.empty()) {
+        set_error(error, "Locator name cannot be empty");
+        return {};
+    }
     const auto id = components_.create_locator(std::move(name), locator);
-    if (id) {
-        touch_revision();
+    if (!id) {
+        set_error(error, "A component with that name already exists");
+        return {};
+    }
+    touch_revision();
+
+    if (!create_default_controller) {
+        return id;
+    }
+    if (!ensure_locator_default_controller(id, error)) {
+        destroy(id);
+        return {};
     }
     return id;
 }
@@ -258,13 +302,53 @@ AuthoringDocument::ComponentId AuthoringDocument::create_deformer(
     return id;
 }
 
+bool AuthoringDocument::rename(
+    ComponentId id,
+    std::string new_name,
+    std::string* error)
+{
+    if (new_name.empty()) {
+        return set_error(error, "Component name cannot be empty");
+    }
+    const auto* component = components_.find(id);
+    if (component == nullptr) {
+        return set_error(error, "Component was not found");
+    }
+    if (component->name == new_name) {
+        return true;
+    }
+    if (components_.find(new_name) != nullptr) {
+        return set_error(
+            error, "A component with that name already exists");
+    }
+    if (!components_.rename(id, std::move(new_name))) {
+        return set_error(error, "Unable to rename component");
+    }
+    touch_revision();
+    return true;
+}
+
 bool AuthoringDocument::destroy(ComponentId id) {
     const auto* meta = components_.find(id);
     if (meta == nullptr) {
         return false;
     }
+    const auto kind = meta->kind;
 
-    if (meta->kind == orlrig::ComponentKind::Controller
+    if (kind == orlrig::ComponentKind::Locator) {
+        const auto target_controller = target_controllers_.find(id.value);
+        if (target_controller != target_controllers_.end()) {
+            const auto* attachment =
+                controller_attachment(target_controller->second);
+            if (attachment != nullptr && attachment->is_default) {
+                // A default controller is the locator's representation, so
+                // deleting the logical locator must not leave a detached
+                // viewport control behind.
+                destroy(target_controller->second);
+            }
+        }
+    }
+    if (kind == orlrig::ComponentKind::Controller
         && controller_attachments_.contains(id.value))
     {
         detach_controller(id);
@@ -509,6 +593,23 @@ bool AuthoringDocument::attach_controller(
     ComponentId target,
     std::string* error)
 {
+    return attach_controller_impl(controller, target, false, error);
+}
+
+bool AuthoringDocument::attach_default_controller(
+    ComponentId controller,
+    ComponentId target,
+    std::string* error)
+{
+    return attach_controller_impl(controller, target, true, error);
+}
+
+bool AuthoringDocument::attach_controller_impl(
+    ComponentId controller,
+    ComponentId target,
+    bool is_default,
+    std::string* error)
+{
     const auto* controller_meta = components_.find(controller);
     if (controller_meta == nullptr
         || controller_meta->kind != orlrig::ComponentKind::Controller)
@@ -522,13 +623,53 @@ bool AuthoringDocument::attach_controller(
     {
         return set_error(error, "Attachment target must be a joint or locator");
     }
+    const auto target_kind = target_meta->kind;
+    if (is_default && target_kind != orlrig::ComponentKind::Locator) {
+        return set_error(
+            error, "Default controllers can only represent locators");
+    }
     if (const auto found = target_controllers_.find(target.value);
         found != target_controllers_.end() && found->second != controller)
     {
-        return set_error(error, "Attachment target already has a controller");
+        const auto* existing = controller_attachment(found->second);
+        if (existing == nullptr || !existing->is_default
+            || is_default)
+        {
+            return set_error(error, "Attachment target already has a controller");
+        }
+        // A user-authored controller replaces the locator's automatic
+        // representation. Removing the default first prevents two controls
+        // from occupying the same viewport location.
+        if (!destroy(found->second)) {
+            return set_error(
+                error, "Unable to replace the locator default controller");
+        }
+    }
+    if (!is_default && target_kind == orlrig::ComponentKind::Locator) {
+        // Older in-memory documents could retain a default attachment after
+        // the reverse target index had been replaced by a user controller.
+        // Remove every such stale representation before authoring the new
+        // controller attachment, so the viewport cannot draw two controls
+        // for one locator.
+        std::vector<ComponentId> stale_defaults;
+        for (const auto& [attached_id, attachment] :
+             controller_attachments_)
+        {
+            if (attachment.is_default
+                && attachment.target == target
+                && attached_id != controller.value)
+            {
+                stale_defaults.push_back(ComponentId{attached_id});
+            }
+        }
+        for (const auto stale : stale_defaults) {
+            if (!destroy(stale)) {
+                return set_error(
+                    error, "Unable to remove a stale locator controller");
+            }
+        }
     }
 
-    const glm::mat4 controller_world = controller_world_xform(controller);
     if (controller_attachments_.contains(controller.value)) {
         detach_controller(controller);
     }
@@ -538,15 +679,27 @@ bool AuthoringDocument::attach_controller(
     }
 
     ControllerAttachment attachment;
-    attachment.target_kind = target_meta->kind == orlrig::ComponentKind::Joint
+    attachment.target_kind = target_kind == orlrig::ComponentKind::Joint
         ? AttachmentTargetKind::Joint : AttachmentTargetKind::Locator;
     attachment.target = target;
-    attachment.xform = glm::inverse(target_world) * controller_world;
+    const bool locator_attachment =
+        attachment.target_kind == AttachmentTargetKind::Locator;
+    const glm::mat4 controller_world = locator_attachment
+        ? target_world : controller_world_xform(controller);
+    // A locator control is the locator's viewport representation, rather
+    // than an independently placed control with a target-local offset.
+    attachment.xform = locator_attachment
+        ? glm::mat4{1.0f}
+        : glm::inverse(target_world) * controller_world;
+    attachment.is_default = is_default;
     controller_attachments_[controller.value] = attachment;
     target_controllers_[target.value] = controller;
-    if (auto* value = components_.controller(controller)) {
-        value->xform = controller_world;
-        value->input_xform = glm::mat4{1.0f};
+    sync_locator_controller(controller, controller_world);
+    if (!locator_attachment) {
+        if (auto* value = components_.controller(controller)) {
+            value->xform = controller_world;
+            value->input_xform = glm::mat4{1.0f};
+        }
     }
     touch_revision();
     return true;
@@ -595,6 +748,58 @@ AuthoringDocument::ComponentId AuthoringDocument::attached_controller(
     return found == target_controllers_.end() ? ComponentId{} : found->second;
 }
 
+AuthoringDocument::ComponentId AuthoringDocument::default_controller(
+    ComponentId target) const
+{
+    const auto controller = attached_controller(target);
+    return controller && is_default_controller(controller)
+        ? controller : ComponentId{};
+}
+
+bool AuthoringDocument::is_default_controller(ComponentId controller) const {
+    const auto* attachment = controller_attachment(controller);
+    return attachment != nullptr && attachment->is_default;
+}
+
+AuthoringDocument::ComponentId
+AuthoringDocument::ensure_locator_default_controller(
+    ComponentId locator,
+    std::string* error)
+{
+    const auto* meta = components_.find(locator);
+    if (meta == nullptr
+        || meta->kind != orlrig::ComponentKind::Locator)
+    {
+        set_error(error, "Default controller target must be a locator");
+        return {};
+    }
+    if (const auto existing = attached_controller(locator)) {
+        if (is_default_controller(existing)) {
+            return existing;
+        }
+        set_error(error, "Locator already has a user controller");
+        return {};
+    }
+    const auto* value = components_.locator(locator);
+    if (value == nullptr) {
+        set_error(error, "Locator transform is unavailable");
+        return {};
+    }
+    const auto controller = create_controller(
+        unique_name(meta->name + "_ctrl"),
+        orlrig::make_controller(glm::vec3{value->xform[3]}),
+        "cross",
+        error);
+    if (!controller) {
+        return {};
+    }
+    if (!attach_default_controller(controller, locator, error)) {
+        destroy(controller);
+        return {};
+    }
+    return controller;
+}
+
 bool AuthoringDocument::validate_controller_attachments(
     std::string* error) const
 {
@@ -621,6 +826,23 @@ bool AuthoringDocument::validate_controller_attachments(
         if (attachment.target_kind != expected_kind) {
             return set_error(
                 error, "Attachment target kind is inconsistent");
+        }
+        if (attachment.is_default
+            && attachment.target_kind != AttachmentTargetKind::Locator)
+        {
+            return set_error(
+                error, "Default controller must target a locator");
+        }
+        if (attachment.target_kind == AttachmentTargetKind::Locator) {
+            const auto* value = components_.controller(controller);
+            if (!is_identity_matrix(attachment.xform)
+                || value == nullptr
+                || !is_identity_matrix(value->input_xform))
+            {
+                return set_error(
+                    error,
+                    "Locator controller must use the locator transform directly");
+            }
         }
         const auto reverse = target_controllers_.find(
             attachment.target.value);
@@ -650,6 +872,15 @@ bool AuthoringDocument::validate_controller_attachments(
 glm::mat4 AuthoringDocument::controller_world_xform(
     ComponentId controller) const
 {
+    if (is_locator_controller_attachment(controller)) {
+        const auto* attachment = controller_attachment(controller);
+        glm::mat4 world{1.0f};
+        if (attachment != nullptr
+            && target_world_xform(attachment->target, world))
+        {
+            return world;
+        }
+    }
     const auto* value = components_.controller(controller);
     return value == nullptr
         ? glm::mat4{1.0f} : value->xform * value->input_xform;
@@ -664,14 +895,29 @@ bool AuthoringDocument::set_controller_world_xform(
     if (value == nullptr) {
         return set_error(error, "Transform target is not a controller");
     }
-    if (controller_attachment(controller) == nullptr) {
+    const auto* attachment = controller_attachment(controller);
+    if (attachment == nullptr) {
         value->input_xform = glm::inverse(value->xform) * world;
         touch_revision();
         return true;
     }
+    if (attachment->target_kind == AttachmentTargetKind::Locator) {
+        if (!set_locator_world_xform_internal(
+                attachment->target, world, true, false, error))
+        {
+            return false;
+        }
+        auto* mutable_attachment =
+            &controller_attachments_.at(controller.value);
+        mutable_attachment->xform = glm::mat4{1.0f};
+        mutable_attachment->input_drives_target = true;
+        sync_locator_controller(controller, world);
+        touch_revision();
+        return true;
+    }
     value->input_xform = glm::inverse(value->xform) * world;
-    auto* attachment = &controller_attachments_.at(controller.value);
-    attachment->input_drives_target = true;
+    auto* mutable_attachment = &controller_attachments_.at(controller.value);
+    mutable_attachment->input_drives_target = true;
     touch_revision();
     return true;
 }
@@ -689,6 +935,21 @@ bool AuthoringDocument::set_controller_setup_world_xform(
     if (attachment == nullptr) {
         value->xform = world;
         value->input_xform = glm::mat4{1.0f};
+        touch_revision();
+        return true;
+    }
+    if (attachment->target_kind == AttachmentTargetKind::Locator) {
+        if (!set_locator_world_xform_internal(
+                attachment->target, world, true, false, error))
+        {
+            return false;
+        }
+        auto* mutable_attachment =
+            &controller_attachments_.at(controller.value);
+        mutable_attachment->xform = glm::mat4{1.0f};
+        mutable_attachment->input_drives_target = false;
+        sync_locator_controller(controller, world);
+        touch_revision();
         return true;
     }
     const glm::mat4 target_setup_world =
@@ -711,6 +972,19 @@ bool AuthoringDocument::apply_controller_inputs(std::string* error) {
         if (controller == nullptr) {
             return set_error(
                 error, "Controller input source is no longer available");
+        }
+        if (attachment.target_kind == AttachmentTargetKind::Locator) {
+            glm::mat4 target_world{1.0f};
+            if (!target_world_xform(attachment.target, target_world)) {
+                return set_error(
+                    error, "Locator controller target is no longer available");
+            }
+            // Locator transforms are authoritative. There is no controller
+            // input/offset to apply; keep the payload mirror canonical for
+            // serialization and legacy consumers.
+            sync_locator_controller(
+                ComponentId{controller_id}, target_world);
+            continue;
         }
         const glm::mat4 controller_world =
             controller->xform * controller->input_xform;
@@ -1033,12 +1307,10 @@ bool AuthoringDocument::create_two_bone_ik(
     if (!target_locator) {
         return false;
     }
-    const auto target = create_controller(
-        unique_name("ik_target"), chain->end_world, "circle", error);
-    if (!target || !attach_controller(target, target_locator, error)) {
-        if (target) {
-            destroy(target);
-        }
+    const auto target = default_controller(target_locator);
+    if (!target
+        || !set_controller_shape(target, "circle", error))
+    {
         destroy(target_locator);
         return set_error(error, "Failed to create IK target controller");
     }
@@ -1048,18 +1320,14 @@ bool AuthoringDocument::create_two_bone_ik(
     const auto pole_locator = create_locator(
         unique_name("ik_pole_locator"), pole_position, error);
     if (!pole_locator) {
-        destroy(target);
         destroy(target_locator);
         return false;
     }
-    const auto pole = create_controller(
-        unique_name("ik_pole"), pole_position, "polygon", error);
-    if (!pole || !attach_controller(pole, pole_locator, error)) {
-        if (pole) {
-            destroy(pole);
-        }
+    const auto pole = default_controller(pole_locator);
+    if (!pole
+        || !set_controller_shape(pole, "polygon", error))
+    {
         destroy(pole_locator);
-        destroy(target);
         destroy(target_locator);
         return set_error(error, "Failed to create IK pole controller");
     }
@@ -1076,9 +1344,7 @@ bool AuthoringDocument::create_two_bone_ik(
     const auto constraint = components_.create_constraint(
         unique_name("ik_two_bone"), data);
     if (!constraint) {
-        destroy(pole);
         destroy(pole_locator);
-        destroy(target);
         destroy(target_locator);
         return set_error(error, "Failed to create IK constraint");
     }
@@ -1110,7 +1376,12 @@ bool AuthoringDocument::convert_coordinate_frame(
         return false;
     }
     for (auto& [_, attachment] : controller_attachments_) {
-        attachment.xform = frame_convert_matrix(from, to, attachment.xform);
+        if (attachment.target_kind == AttachmentTargetKind::Joint) {
+            attachment.xform =
+                frame_convert_matrix(from, to, attachment.xform);
+        } else if (attachment.target_kind == AttachmentTargetKind::Locator) {
+            attachment.xform = glm::mat4{1.0f};
+        }
     }
     coordinate_frame_ = to;
     touch_revision();
@@ -1426,12 +1697,15 @@ bool AuthoringDocument::set_locator_world_xform_internal(
     if (value == nullptr) {
         return set_error(error, "Locator transform is unavailable");
     }
+    const auto attached = attached_controller(locator);
+    const auto* attachment = attached
+        ? controller_attachment(attached) : nullptr;
     const auto* existing = components_.transform_parent(locator);
     const bool parented = existing != nullptr
         && existing->enabled
         && existing->parent_kind != orlrig::TransformParentKind::World;
-    if (!driven_write
-        && attached_controller(locator))
+    if (!driven_write && attached
+        && (attachment == nullptr || !attachment->is_default))
     {
         return set_error(
             error, "Controller-owned locator cannot be edited directly");
@@ -1459,8 +1733,45 @@ bool AuthoringDocument::set_locator_world_xform_internal(
         }
     }
     value->xform = world;
+    auto* mutable_attachment = attached
+        ? controller_attachment(attached) : nullptr;
+    if (attached && mutable_attachment != nullptr
+        && mutable_attachment->target_kind
+            == AttachmentTargetKind::Locator)
+    {
+        // Every locator controller is a representation of this transform.
+        // Keep the legacy controller payload synchronized, but never let it
+        // introduce an independent setup or input offset.
+        mutable_attachment->xform = glm::mat4{1.0f};
+        sync_locator_controller(attached, world);
+    }
     touch_revision();
     return true;
+}
+
+bool AuthoringDocument::is_locator_controller_attachment(
+    ComponentId controller) const
+{
+    const auto* attachment = controller_attachment(controller);
+    return attachment != nullptr
+        && attachment->target_kind == AttachmentTargetKind::Locator;
+}
+
+void AuthoringDocument::sync_locator_controller(
+    ComponentId controller,
+    const glm::mat4& world)
+{
+    auto* attachment = controller_attachment(controller);
+    if (attachment == nullptr
+        || attachment->target_kind != AttachmentTargetKind::Locator)
+    {
+        return;
+    }
+    attachment->xform = glm::mat4{1.0f};
+    if (auto* value = components_.controller(controller)) {
+        value->xform = world;
+        value->input_xform = glm::mat4{1.0f};
+    }
 }
 
 std::string AuthoringDocument::unique_name(std::string_view prefix) const {

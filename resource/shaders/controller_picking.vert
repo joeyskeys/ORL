@@ -5,15 +5,15 @@ layout(binding = 0) uniform CameraUBO {
     mat4 proj;
 } camera;
 
-layout(binding = 1) uniform ModelUBO {
+layout(push_constant) uniform ControllerPickModel {
     mat4 model;
-} model_buf;
+} draw;
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 0) flat out uint element_id;
 
 void main() {
     element_id = 0u;
-    gl_Position = camera.proj * camera.view * model_buf.model
+    gl_Position = camera.proj * camera.view * draw.model
         * vec4(inPosition, 1.0);
 }
