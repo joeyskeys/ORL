@@ -109,6 +109,10 @@ public:
         ComponentId component,
         const glm::vec3& world,
         std::string* error = nullptr);
+    bool set_world_xform(
+        ComponentId component,
+        const glm::mat4& world,
+        std::string* error = nullptr);
 
     bool select(
         const std::vector<ComponentId>& ids,

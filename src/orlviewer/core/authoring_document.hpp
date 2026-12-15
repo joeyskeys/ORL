@@ -124,6 +124,10 @@ public:
         ComponentId joint,
         const glm::vec3& world,
         std::string* error = nullptr);
+    bool set_joint_world_xform(
+        ComponentId joint,
+        const glm::mat4& world,
+        std::string* error = nullptr);
 
     bool attach_controller(
         ComponentId controller,

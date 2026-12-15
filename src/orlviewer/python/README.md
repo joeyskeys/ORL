@@ -72,6 +72,22 @@ print(s.list("joint"))
 preserving its stable component ID. The same operation is available through
 embedded `orlviewer_live.rename(...)` and `LiveSession.rename(...)`.
 
+`LiveSession.set_transform(name, translation=...)` keeps the compact
+translation form. To author a complete world transform, pass a nested
+row-major matrix instead:
+
+```python
+viewer.set_transform(
+    "ik_target_locator1_l",
+    matrix=[
+        [1.0, 0.0, 0.0, -0.94],
+        [0.0, 0.0, -1.0, -0.44],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ],
+)
+```
+
 ## Unified scene queries
 
 The headless binding, the embedded `orlviewer_live` module, and

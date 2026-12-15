@@ -65,7 +65,10 @@ ScriptEditorWindow::ScriptEditorWindow(
     script_editor_->setPlaceholderText(
         QStringLiteral("Write Python using the current ORL session..."));
     script_editor_->setPlainText(
-        QStringLiteral("import orlviewer_live as orl\n\n"));
+        QStringLiteral(
+            "import orlviewer_live as orl\n"
+            "orl.start_live_control()\n"
+            "print(orl.live_control_status())\n\n"));
 
     const auto add_run_selection_shortcut = [this](Qt::Key key) {
         auto* shortcut = new QShortcut(

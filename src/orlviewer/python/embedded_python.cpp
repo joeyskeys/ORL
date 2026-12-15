@@ -447,6 +447,68 @@ bool parse_vec3(PyObject* object, glm::vec3& value) {
     return true;
 }
 
+bool parse_mat4(PyObject* object, glm::mat4& value) {
+    PyObject* sequence = PySequence_Fast(
+        object, "matrix must be a 4x4 or flat 16-number sequence");
+    if (sequence == nullptr) {
+        return false;
+    }
+    const auto count = PySequence_Fast_GET_SIZE(sequence);
+    if (count == 16) {
+        for (Py_ssize_t index = 0; index < count; ++index) {
+            const auto number = PyFloat_AsDouble(
+                PySequence_Fast_GET_ITEM(sequence, index));
+            if (PyErr_Occurred()) {
+                Py_DECREF(sequence);
+                return false;
+            }
+            const auto row = static_cast<int>(index / 4);
+            const auto column = static_cast<int>(index % 4);
+            value[column][row] = static_cast<float>(number);
+        }
+        Py_DECREF(sequence);
+        return true;
+    }
+    if (count != 4) {
+        Py_DECREF(sequence);
+        PyErr_SetString(
+            PyExc_ValueError,
+            "matrix must contain four rows or exactly 16 numbers");
+        return false;
+    }
+    for (Py_ssize_t row = 0; row < 4; ++row) {
+        PyObject* row_sequence = PySequence_Fast(
+            PySequence_Fast_GET_ITEM(sequence, row),
+            "matrix rows must be Python lists or tuples of four numbers");
+        if (row_sequence == nullptr) {
+            Py_DECREF(sequence);
+            return false;
+        }
+        if (PySequence_Fast_GET_SIZE(row_sequence) != 4) {
+            Py_DECREF(row_sequence);
+            Py_DECREF(sequence);
+            PyErr_SetString(
+                PyExc_ValueError,
+                "matrix rows must contain exactly four numbers");
+            return false;
+        }
+        for (Py_ssize_t column = 0; column < 4; ++column) {
+            const auto number = PyFloat_AsDouble(
+                PySequence_Fast_GET_ITEM(row_sequence, column));
+            if (PyErr_Occurred()) {
+                Py_DECREF(row_sequence);
+                Py_DECREF(sequence);
+                return false;
+            }
+            value[static_cast<int>(column)][static_cast<int>(row)] =
+                static_cast<float>(number);
+        }
+        Py_DECREF(row_sequence);
+    }
+    Py_DECREF(sequence);
+    return true;
+}
+
 Commands* require_commands(PyObject* self) {
     auto* commands = commands_from_module(self);
     if (commands == nullptr) {
@@ -712,11 +774,13 @@ PyObject* py_set_transform(
 {
     const char* name = nullptr;
     PyObject* position = nullptr;
-    static const char* keywords[] = {"name", "position", nullptr};
+    PyObject* matrix = nullptr;
+    static const char* keywords[] = {
+        "name", "position", "matrix", nullptr};
     if (!PyArg_ParseTupleAndKeywords(
-            args, kwargs, "sO:set_transform",
+            args, kwargs, "s|OO:set_transform",
             const_cast<char**>(keywords),
-            &name, &position))
+            &name, &position, &matrix))
     {
         return nullptr;
     }
@@ -728,13 +792,37 @@ PyObject* py_set_transform(
     if (component == nullptr) {
         return runtime_error("Transform target was not found");
     }
-    glm::vec3 value;
-    if (!parse_vec3(position, value)) {
+    std::string error;
+    if (position != nullptr && matrix != nullptr) {
+        PyErr_SetString(
+            PyExc_ValueError,
+            "set_transform accepts either position or matrix, not both");
         return nullptr;
     }
-    std::string error;
-    if (!commands->set_world_translation(component->id, value, &error)) {
-        return runtime_error(error);
+    if (matrix != nullptr) {
+        glm::mat4 value{1.0f};
+        if (!parse_mat4(matrix, value)) {
+            return nullptr;
+        }
+        if (!commands->set_world_xform(component->id, value, &error)) {
+            return runtime_error(error);
+        }
+    } else {
+        if (position == nullptr) {
+            PyErr_SetString(
+                PyExc_TypeError,
+                "set_transform requires position or matrix");
+            return nullptr;
+        }
+        glm::vec3 value;
+        if (!parse_vec3(position, value)) {
+            return nullptr;
+        }
+        if (!commands->set_world_translation(
+                component->id, value, &error))
+        {
+            return runtime_error(error);
+        }
     }
     Py_RETURN_NONE;
 }
@@ -1775,7 +1863,8 @@ PyMethodDef module_methods[] = {
         METH_VARARGS | METH_KEYWORDS, "Select components."},
     {"set_transform",
         reinterpret_cast<PyCFunction>(py_set_transform),
-        METH_VARARGS | METH_KEYWORDS, "Set a world-space translation."},
+        METH_VARARGS | METH_KEYWORDS,
+        "Set a world-space translation or 4x4 transform matrix."},
     {"list_components",
         reinterpret_cast<PyCFunction>(py_list_components),
         METH_VARARGS | METH_KEYWORDS, "List shared components."},

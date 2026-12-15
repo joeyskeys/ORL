@@ -571,16 +571,35 @@ bool AuthoringDocument::set_joint_world_translation(
     }
     const auto index = components_.joint_index(joint);
     const auto packed = components_.packed_joints();
-    auto* value = components_.joint(joint);
-    if (value == nullptr || index < 0
+    if (index < 0
         || static_cast<std::size_t>(index) >= packed.size())
     {
         return set_error(error, "Joint transform is unavailable");
     }
     auto world_matrix = orlrig::joint_world_matrix(packed, index);
     world_matrix[3] = glm::vec4{world, 1.0f};
+    return set_joint_world_xform(joint, world_matrix, error);
+}
+
+bool AuthoringDocument::set_joint_world_xform(
+    ComponentId joint,
+    const glm::mat4& world,
+    std::string* error)
+{
+    const auto* meta = components_.find(joint);
+    if (meta == nullptr || meta->kind != orlrig::ComponentKind::Joint) {
+        return set_error(error, "Transform target must be a joint");
+    }
+    const auto index = components_.joint_index(joint);
+    const auto packed = components_.packed_joints();
+    auto* value = components_.joint(joint);
+    if (value == nullptr || index < 0
+        || static_cast<std::size_t>(index) >= packed.size())
+    {
+        return set_error(error, "Joint transform is unavailable");
+    }
     if (!orlrig::write_joint_world_matrix(
-            packed, index, world_matrix, *value))
+            packed, index, world, *value))
     {
         return set_error(error, "Joint world transform cannot be decomposed");
     }

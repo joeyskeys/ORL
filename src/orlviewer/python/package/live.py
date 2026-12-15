@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import socket
 import struct
+from collections.abc import Sequence
 from typing import Any
 
 
@@ -267,6 +268,17 @@ class LiveSession:
             params["name"] = name
         return dict(self._mutate("create_controller", params))
 
+    def attach_controller(self, controller: str, target: str) -> dict[str, Any]:
+        return dict(self._mutate(
+            "attach_controller",
+            {"controller": controller, "target": target},
+        ))
+
+    def detach_controller(self, controller: str) -> dict[str, Any]:
+        return dict(self._mutate(
+            "detach_controller", {"controller": controller}
+        ))
+
     def rename(self, name: str, new_name: str) -> dict[str, Any]:
         return dict(self._mutate(
             "rename", {"name": name, "new_name": new_name}
@@ -295,8 +307,24 @@ class LiveSession:
     def set_transform(
         self,
         name: str,
-        translation: tuple[float, float, float] | list[float],
+        translation: Sequence[float] | None = None,
+        *,
+        matrix: Sequence[Sequence[float]] | Sequence[float] | None = None,
     ) -> None:
+        if translation is not None and matrix is not None:
+            raise ValueError(
+                "set_transform accepts either translation or matrix, not both"
+            )
+        if matrix is not None:
+            self._mutate(
+                "set_transform",
+                {"name": name, "matrix": matrix},
+            )
+            return
+        if translation is None:
+            raise ValueError(
+                "set_transform requires translation or matrix"
+            )
         self._mutate(
             "set_transform",
             {"name": name, "translation": list(translation)},

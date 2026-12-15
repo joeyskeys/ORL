@@ -248,6 +248,22 @@ TEST_CASE("live bridge dispatches on the owner thread and checks revisions",
     REQUIRE(component["result"]["id"].GetUint64()
         == created["result"]["id"].GetUint64());
 
+    auto matrix_locator = dispatch("test-token", 23, "create_locator",
+        R"({"name":"matrix_locator","translation":[0,0,0]})");
+    REQUIRE(matrix_locator["ok"].GetBool());
+    auto matrix_transform = dispatch("test-token", 24, "set_transform",
+        R"({"name":"matrix_locator","matrix":[[1,0,0,2],[0,0,-1,3],[0,1,0,4],[0,0,0,1]]})");
+    REQUIRE(matrix_transform["ok"].GetBool());
+    auto matrix_component = dispatch("test-token", 25, "get_component",
+        R"({"name":"matrix_locator","include_data":true})");
+    REQUIRE(matrix_component["ok"].GetBool());
+    REQUIRE(matrix_component["result"]["locator"]["world_matrix"][0][3]
+        .GetDouble() == Catch::Approx(2.0));
+    REQUIRE(matrix_component["result"]["locator"]["world_matrix"][1][2]
+        .GetDouble() == Catch::Approx(-1.0));
+    REQUIRE(matrix_component["result"]["locator"]["world_matrix"][2][1]
+        .GetDouble() == Catch::Approx(1.0));
+
     auto selection = dispatch("test-token", 8, "get_selection");
     REQUIRE(selection["ok"].GetBool());
     REQUIRE(selection["result"]["selection"].IsArray());

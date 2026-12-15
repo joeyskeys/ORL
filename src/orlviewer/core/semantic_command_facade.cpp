@@ -202,6 +202,35 @@ bool SemanticCommandFacade::set_world_translation(
         "Transform target must be a joint, locator, or controller");
 }
 
+bool SemanticCommandFacade::set_world_xform(
+    ComponentId component,
+    const glm::mat4& world,
+    std::string* error)
+{
+    const auto* meta = document_.components().find(component);
+    if (meta == nullptr) {
+        return set_error(error, "Transform target was not found");
+    }
+
+    if (meta->kind == orlrig::ComponentKind::Joint) {
+        return document_.set_joint_world_xform(component, world, error);
+    }
+
+    if (meta->kind == orlrig::ComponentKind::Locator) {
+        return document_.set_locator_world_xform(
+            component, world, false, false, error);
+    }
+
+    if (meta->kind == orlrig::ComponentKind::Controller) {
+        return document_.set_controller_world_xform(
+            component, world, error);
+    }
+
+    return set_error(
+        error,
+        "Transform target must be a joint, locator, or controller");
+}
+
 bool SemanticCommandFacade::select(
     const std::vector<ComponentId>& ids,
     bool add,

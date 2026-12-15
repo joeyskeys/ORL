@@ -291,6 +291,46 @@ bool vector_member(
     return true;
 }
 
+bool matrix_member(
+    const Json* object, const char* name, glm::mat4& value)
+{
+    const auto* entry = member(object, name);
+    if (entry == nullptr || !entry->IsArray()) {
+        return false;
+    }
+
+    if (entry->Size() == 16) {
+        for (rapidjson::SizeType index = 0; index < 16; ++index) {
+            if (!(*entry)[index].IsNumber()) {
+                return false;
+            }
+            const auto row = index / 4;
+            const auto column = index % 4;
+            value[column][row] = static_cast<float>(
+                (*entry)[index].GetDouble());
+        }
+        return true;
+    }
+
+    if (entry->Size() != 4) {
+        return false;
+    }
+    for (rapidjson::SizeType row = 0; row < 4; ++row) {
+        const auto& values = (*entry)[row];
+        if (!values.IsArray() || values.Size() != 4) {
+            return false;
+        }
+        for (rapidjson::SizeType column = 0; column < 4; ++column) {
+            if (!values[column].IsNumber()) {
+                return false;
+            }
+            value[column][row] = static_cast<float>(
+                values[column].GetDouble());
+        }
+    }
+    return true;
+}
+
 bool translation_member(
     const Json* object, glm::vec3& value)
 {
@@ -1404,6 +1444,54 @@ CommandResult execute_command(
         return success();
     }
 
+    if (method == "attach_controller") {
+        const auto controller = require_component("controller");
+        const auto target = require_component("target");
+        if (!controller || !target) {
+            return failure(
+                "not_found",
+                "Controller and attachment target are required");
+        }
+        std::string error;
+        if (!commands.attach_controller(controller, target, &error)) {
+            return failure(
+                "operation_failed",
+                error.empty()
+                    ? "Failed to attach controller" : error);
+        }
+        const auto* component =
+            session.document().components().find(controller);
+        if (component == nullptr) {
+            return failure(
+                "operation_failed",
+                "Attached controller disappeared");
+        }
+        result = component_value(
+            session, *component, allocator);
+        changed = true;
+        return success();
+    }
+
+    if (method == "detach_controller") {
+        const auto controller = require_component("controller");
+        if (!controller) {
+            return failure("not_found", "Controller is required");
+        }
+        if (!commands.detach_controller(controller)) {
+            return failure(
+                "operation_failed",
+                "Controller has no attachment");
+        }
+        const auto* component =
+            session.document().components().find(controller);
+        if (component != nullptr) {
+            result = component_value(
+                session, *component, allocator);
+        }
+        changed = true;
+        return success();
+    }
+
     if (method == "rename") {
         const auto component = require_component("name");
         std::string new_name;
@@ -1515,11 +1603,23 @@ CommandResult execute_command(
         if (!target) {
             return failure("not_found", "Transform target was not found");
         }
+        glm::mat4 world{1.0f};
+        if (matrix_member(arguments, "matrix", world)
+            || matrix_member(arguments, "world_matrix", world))
+        {
+            std::string error;
+            if (!commands.set_world_xform(target, world, &error)) {
+                return failure("operation_failed", error);
+            }
+            changed = true;
+            return success();
+        }
         glm::vec3 translation{0.0f};
         if (!translation_member(arguments, translation)) {
             return failure(
                 "invalid_argument",
-                "Translation must be an array or x/y/z numbers");
+                "Transform must provide a 4x4 matrix or a translation "
+                "array/x/y/z numbers");
         }
         std::string error;
         const bool ok = commands.set_world_translation(
