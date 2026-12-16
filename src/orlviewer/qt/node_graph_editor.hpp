@@ -7,6 +7,7 @@
 #include <optional>
 
 #include <QColor>
+#include <QFont>
 #include <QHash>
 #include <QPoint>
 #include <QPointF>
@@ -176,6 +177,7 @@ private:
     struct FrameControl {
         QString frame_id;
         QLineEdit* title = nullptr;
+        QFont base_font;
     };
 
     struct Frame {
@@ -249,6 +251,7 @@ private:
     void draw_pending_connection(QPainter& painter) const;
     void draw_selection_box(QPainter& painter) const;
     void draw_frame(QPainter& painter, int index) const;
+    void draw_frame_header(QPainter& painter, int index) const;
     void draw_node(QPainter& painter, int index) const;
     bool node_is_selected(int index) const;
     bool frame_is_selected(int index) const;

@@ -57,6 +57,261 @@ namespace
 
 constexpr double kMinimumGraphZoom = 0.2;
 constexpr double kMaximumGraphZoom = 2.5;
+constexpr double kConnectionSocketStub = 24.0;
+constexpr double kConnectionCornerRadius = 30.0;
+constexpr double kConnectionHorizontalTolerance = 6.0;
+constexpr double kPi = 3.14159265358979323846;
+
+void append_circular_arc(QPainterPath& path,
+    const QPointF& center,
+    const QPointF& start,
+    const QPointF& end,
+    double sweep)
+{
+    const double radius = std::hypot(
+        start.x() - center.x(), start.y() - center.y());
+    if (radius <= 1.0e-6 || std::abs(sweep) <= 1.0e-6) {
+        path.lineTo(end);
+        return;
+    }
+
+    const int segment_count = std::max(
+        1, static_cast<int>(std::ceil(std::abs(sweep) / (kPi * 0.5))));
+    const double segment_sweep = sweep / segment_count;
+    const double sweep_direction = segment_sweep >= 0.0 ? 1.0 : -1.0;
+    const double control_length = radius
+        * (4.0 / 3.0)
+        * std::tan(std::abs(segment_sweep) * 0.25);
+    const double start_angle = std::atan2(
+        start.y() - center.y(), start.x() - center.x());
+
+    QPointF previous = start;
+    for (int segment = 0; segment < segment_count; ++segment) {
+        const double angle = start_angle + segment * segment_sweep;
+        const double next_angle = angle + segment_sweep;
+        const QPointF next = segment + 1 == segment_count
+            ? end
+            : center + QPointF{
+                  radius * std::cos(next_angle),
+                  radius * std::sin(next_angle)};
+        const QPointF tangent{
+            -std::sin(angle) * sweep_direction,
+            std::cos(angle) * sweep_direction};
+        const QPointF next_tangent{
+            -std::sin(next_angle) * sweep_direction,
+            std::cos(next_angle) * sweep_direction};
+        path.cubicTo(
+            previous + tangent * control_length,
+            next - next_tangent * control_length,
+            next);
+        previous = next;
+    }
+}
+
+QPointF rotate_point(const QPointF& point, double angle)
+{
+    const double cosine = std::cos(angle);
+    const double sine = std::sin(angle);
+    return {
+        point.x() * cosine - point.y() * sine,
+        point.x() * sine + point.y() * cosine};
+}
+
+QPointF normalize_point(const QPointF& point)
+{
+    const double length = std::hypot(point.x(), point.y());
+    if (length <= 1.0e-6) {
+        return {};
+    }
+    return {point.x() / length, point.y() / length};
+}
+
+double signed_angle(const QPointF& first, const QPointF& second)
+{
+    return std::atan2(
+        first.x() * second.y() - first.y() * second.x(),
+        first.x() * second.x() + first.y() * second.y());
+}
+
+QPointF circular_arc_end(const QPointF& start,
+    const QPointF& start_direction,
+    const QPointF& end_direction,
+    double radius)
+{
+    const double sweep = signed_angle(start_direction, end_direction);
+    if (std::abs(sweep) <= 1.0e-6) {
+        return start;
+    }
+    const double sweep_direction = sweep >= 0.0 ? 1.0 : -1.0;
+    const QPointF normal{
+        -start_direction.y(), start_direction.x()};
+    const QPointF center =
+        start + normal * (sweep_direction * radius);
+    const QPointF start_radius = start - center;
+    return center + rotate_point(start_radius, sweep);
+}
+
+QPointF circular_arc_start(const QPointF& end,
+    const QPointF& start_direction,
+    const QPointF& end_direction,
+    double radius)
+{
+    const double sweep = signed_angle(start_direction, end_direction);
+    if (std::abs(sweep) <= 1.0e-6) {
+        return end;
+    }
+    const double sweep_direction = sweep >= 0.0 ? 1.0 : -1.0;
+    const QPointF end_normal{
+        -end_direction.y(), end_direction.x()};
+    const QPointF end_radius =
+        end_normal * (-sweep_direction * radius);
+    const QPointF center = end - end_radius;
+    return center + rotate_point(end_radius, -sweep);
+}
+
+QPainterPath make_connection_path(const QPointF& source,
+    const QPointF& destination,
+    const QPointF& horizontal)
+{
+    // Both ends use the same fixed-radius circle.  The middle direction is
+    // solved from the two tangent points, so even a backward or nearly
+    // vertical connection keeps a horizontal socket tangent rather than
+    // collapsing into a variable-radius fallback.
+    constexpr int kTangentIterations = 24;
+    const QPointF source_arc_start =
+        source + horizontal * kConnectionSocketStub;
+    const QPointF destination_arc_end =
+        destination - horizontal * kConnectionSocketStub;
+    const double vertical_delta = destination.y() - source.y();
+    const double horizontal_delta =
+        (destination.x() - source.x()) * horizontal.x();
+    const bool nearly_horizontal = std::abs(vertical_delta)
+        <= kConnectionHorizontalTolerance
+        && horizontal_delta > 0.0;
+    const auto direction_toward_destination =
+        [&](const QPointF& candidate) {
+            QPointF result = normalize_point(candidate);
+            if (!nearly_horizontal
+                && std::abs(vertical_delta)
+                    > kConnectionHorizontalTolerance
+                && result.y() * vertical_delta < 0.0)
+            {
+                result.setY(-result.y());
+            }
+            return result;
+        };
+    QPointF middle_direction = direction_toward_destination(
+        destination_arc_end - source_arc_start);
+    if (std::hypot(
+            destination_arc_end.x() - source_arc_start.x(),
+            destination_arc_end.y() - source_arc_start.y())
+        <= 1.0e-6)
+    {
+        QPainterPath path(source);
+        path.lineTo(destination);
+        return path;
+    }
+
+    QPointF source_arc_end;
+    QPointF destination_arc_start;
+    if (!nearly_horizontal) {
+        for (int iteration = 0;
+             iteration < kTangentIterations;
+             ++iteration)
+        {
+            source_arc_end = circular_arc_end(
+                source_arc_start,
+                horizontal,
+                middle_direction,
+                kConnectionCornerRadius);
+            destination_arc_start = circular_arc_start(
+                destination_arc_end,
+                middle_direction,
+                horizontal,
+                kConnectionCornerRadius);
+            const QPointF next_direction = direction_toward_destination(
+                destination_arc_start - source_arc_end);
+            if (std::hypot(
+                    next_direction.x() - middle_direction.x(),
+                    next_direction.y() - middle_direction.y())
+                <= 1.0e-6)
+            {
+                break;
+            }
+            middle_direction = direction_toward_destination(
+                middle_direction + next_direction);
+        }
+    }
+    else
+    {
+        // A nearly level wire should not repeatedly switch between two
+        // tangent solutions while its nodes are being dragged.
+        source_arc_end = circular_arc_end(
+            source_arc_start,
+            horizontal,
+            middle_direction,
+            kConnectionCornerRadius);
+        destination_arc_start = circular_arc_start(
+            destination_arc_end,
+            middle_direction,
+            horizontal,
+            kConnectionCornerRadius);
+    }
+
+    source_arc_end = circular_arc_end(
+        source_arc_start,
+        horizontal,
+        middle_direction,
+        kConnectionCornerRadius);
+    destination_arc_start = circular_arc_start(
+        destination_arc_end,
+        middle_direction,
+        horizontal,
+        kConnectionCornerRadius);
+    const double middle_length = std::hypot(
+        destination_arc_start.x() - source_arc_end.x(),
+        destination_arc_start.y() - source_arc_end.y());
+    if (middle_length <= 1.0e-6) {
+        QPainterPath path(source);
+        path.lineTo(destination);
+        return path;
+    }
+
+    const double source_sweep =
+        signed_angle(horizontal, middle_direction);
+    const double destination_sweep =
+        signed_angle(middle_direction, horizontal);
+    const double source_sweep_direction =
+        source_sweep >= 0.0 ? 1.0 : -1.0;
+    const QPointF source_normal{
+        -horizontal.y(), horizontal.x()};
+    const QPointF source_center =
+        source_arc_start
+        + source_normal * (source_sweep_direction
+            * kConnectionCornerRadius);
+    const double destination_sweep_direction =
+        destination_sweep >= 0.0 ? 1.0 : -1.0;
+    const QPointF destination_normal{
+        -horizontal.y(), horizontal.x()};
+    const QPointF destination_end_radius =
+        destination_normal * (-destination_sweep_direction
+            * kConnectionCornerRadius);
+    const QPointF destination_center =
+        destination_arc_end - destination_end_radius;
+
+    QPainterPath path(source);
+    path.lineTo(source_arc_start);
+    append_circular_arc(
+        path, source_center, source_arc_start, source_arc_end, source_sweep);
+    path.lineTo(destination_arc_start);
+    append_circular_arc(path,
+        destination_center,
+        destination_arc_start,
+        destination_arc_end,
+        destination_sweep);
+    path.lineTo(destination);
+    return path;
+}
 
 std::optional<SceneElementKind> find_element_kind(
     std::string_view qualified_name)
@@ -1770,9 +2025,12 @@ void NodeGraphEditor::rebuild_frame_controls()
         title->setText(frames[index].title);
         title->setPlaceholderText(QStringLiteral("Frame"));
         title->setFrame(false);
+        title->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        title->setTextMargins(0, 0, 0, 0);
         title->setStyleSheet(QStringLiteral(
-            "QLineEdit { background: transparent; color: #f6f6f6; border: none; }"
-            "QLineEdit:focus { background: #1b1b1b; border: 1px solid #3d3d3d; }"));
+            "QLineEdit { background: transparent; color: transparent; border: none; }"
+            "QLineEdit:focus { background: #1b1b1b; color: #f6f6f6; "
+            "border: 1px solid #3d3d3d; }"));
         const QString frame_id = frames[index].id;
         QObject::connect(title, &QLineEdit::textChanged, this,
             [this, frame_id](const QString& text) {
@@ -1788,7 +2046,7 @@ void NodeGraphEditor::rebuild_frame_controls()
                     return;
                 }
             });
-        frameControls.push_back(FrameControl{frame_id, title});
+        frameControls.push_back(FrameControl{frame_id, title, title->font()});
     }
     position_frame_controls();
 }
@@ -1810,17 +2068,34 @@ void NodeGraphEditor::position_frame_controls()
         }
         const QRectF header = frame_header_rect(*frame_iterator);
         const QRectF button = collapse_button_rect(*frame_iterator);
-        const QRectF local{
-            button.right() + 8.0,
-            header.top() + 6.0,
-            std::max(40.0, header.right() - 10.0 - (button.right() + 8.0)),
-            header.height() - 12.0};
-        const QRectF viewport{
-            pan_.x() + local.left() * zoom_,
-            pan_.y() + local.top() * zoom_,
-            local.width() * zoom_,
-            std::max(16.0, local.height() * zoom_)};
-        control.title->setGeometry(viewport.toRect());
+        QFont scaled_font = control.base_font;
+        if (control.base_font.pointSizeF() > 0.0) {
+            scaled_font.setPointSizeF(std::max(
+                1.0, control.base_font.pointSizeF() * zoom_));
+        } else if (control.base_font.pixelSize() > 0) {
+            scaled_font.setPixelSize(std::max(
+                1, static_cast<int>(std::lround(
+                       control.base_font.pixelSize() * zoom_))));
+        }
+        control.title->setFont(scaled_font);
+        const QFontMetrics metrics(control.title->font());
+        const QString display_title = frame_iterator->title.isEmpty()
+            ? QStringLiteral("Frame") : frame_iterator->title;
+        const int minimum_width =
+            metrics.horizontalAdvance(display_title) + 12;
+        const int left = static_cast<int>(std::lround(
+            pan_.x() + (button.right() + 8.0) * zoom_));
+        const int header_right = static_cast<int>(std::lround(
+            pan_.x() + (header.right() - 10.0) * zoom_));
+        const int width = std::max(
+            minimum_width, std::max(40, header_right - left));
+        const int height = std::max(
+            metrics.height() + 4,
+            static_cast<int>(std::lround((header.height() - 12.0) * zoom_)));
+        const int center_y = static_cast<int>(std::lround(
+            pan_.y() + header.center().y() * zoom_));
+        const int top = center_y - height / 2;
+        control.title->setGeometry(left, top, width, height);
         control.title->setVisible(true);
         control.title->raise();
     }
@@ -2493,13 +2768,8 @@ void NodeGraphEditor::draw_link(QPainter& painter, const Link& link) const
         const QPointF destination{
             points_right ? destination_rect.left() : destination_rect.right(),
             destination_rect.center().y()};
-        const double distance = std::max(
-            60.0, std::abs(destination.x() - source.x()) * 0.5);
-        QPainterPath path(source);
-        path.cubicTo(
-            source + QPointF{direction * distance, 0.0},
-            destination - QPointF{direction * distance, 0.0},
-            destination);
+        const QPainterPath path = make_connection_path(
+            source, destination, QPointF{direction, 0.0});
         painter.setPen(QPen(
             QColor{QStringLiteral("#6fb7e9")}, 2.0 / zoom_, Qt::DashLine));
         painter.setBrush(Qt::NoBrush);
@@ -2528,10 +2798,8 @@ void NodeGraphEditor::draw_link(QPainter& painter, const Link& link) const
     const QPointF destination = destination_frame >= 0
         ? frame_socket_position(frames[destination_frame], false)
         : port_position(destination_node, false, link.destination_port);
-    const double distance = std::max(60.0, std::abs(destination.x() - source.x()) * 0.5);
-    QPainterPath path(source);
-    path.cubicTo(source + QPointF{distance, 0.0},
-        destination - QPointF{distance, 0.0}, destination);
+    const QPainterPath path = make_connection_path(
+        source, destination, QPointF{1.0, 0.0});
     painter.setPen(QPen(QColor{QStringLiteral("#e4b85c")}, 2.5 / zoom_));
     painter.setBrush(Qt::NoBrush);
     painter.drawPath(path);
@@ -2571,11 +2839,12 @@ void NodeGraphEditor::draw_pending_connection(QPainter& painter) const
             pending_connection_.start.output, pending_connection_.start.port);
     }
     const QPointF end = pending_connection_.current;
-    const double distance = std::max(
-        50.0, std::abs(end.x() - start.x()) * 0.5);
-    QPainterPath path(start);
-    path.cubicTo(start + QPointF{distance, 0.0},
-        end - QPointF{distance, 0.0}, end);
+    const QPainterPath path = make_connection_path(
+        start,
+        end,
+        pending_connection_.start.output
+            ? QPointF{1.0, 0.0}
+            : QPointF{-1.0, 0.0});
 
     QColor color{QStringLiteral("#8b8b8b")};
     if (pending_connection_.hovering_socket) {
@@ -2701,8 +2970,6 @@ void NodeGraphEditor::draw_frame(QPainter& painter, int index) const
     const auto& frames = current_frames();
     const Frame& frame = frames[index];
     const QRectF rect = frame_rect(frame);
-    const QRectF header = frame_header_rect(frame);
-    const QRectF button = collapse_button_rect(frame);
     const bool selected = frame_is_selected(index);
 
     painter.setPen(QPen(selected
@@ -2712,7 +2979,15 @@ void NodeGraphEditor::draw_frame(QPainter& painter, int index) const
         ? QColor{36, 36, 36, 220}
         : QColor{36, 36, 36, 80});
     painter.drawRoundedRect(rect, 7.0, 7.0);
+}
 
+void NodeGraphEditor::draw_frame_header(
+    QPainter& painter, int index) const
+{
+    const auto& frames = current_frames();
+    const Frame& frame = frames[index];
+    const QRectF header = frame_header_rect(frame);
+    const QRectF button = collapse_button_rect(frame);
     painter.setPen(Qt::NoPen);
     painter.setBrush(QColor{QStringLiteral("#242424")});
     painter.drawRoundedRect(header, 7.0, 7.0);
@@ -2740,6 +3015,28 @@ void NodeGraphEditor::draw_frame(QPainter& painter, int index) const
         painter.setBrush(QColor{QStringLiteral("#d7d7d7")});
         painter.drawEllipse(input, 5.0, 5.0);
         painter.drawEllipse(output, 5.0, 5.0);
+    }
+
+    const auto title_control = std::find_if(
+        frameControls.cbegin(), frameControls.cend(),
+        [&frame](const FrameControl& control) {
+            return control.frame_id == frame.id;
+        });
+    if (title_control == frameControls.cend()
+        || title_control->title == nullptr
+        || !title_control->title->hasFocus())
+    {
+        const QString title = frame.title.isEmpty()
+            ? QStringLiteral("Frame") : frame.title;
+        const QRectF title_rect{
+            button.right() + 8.0,
+            header.top(),
+            std::max(0.0, header.right() - 10.0
+                - (button.right() + 8.0)),
+            header.height()};
+        painter.setPen(QColor{QStringLiteral("#f6f6f6")});
+        painter.drawText(title_rect,
+            Qt::AlignLeft | Qt::AlignVCenter, title);
     }
 }
 
@@ -2877,8 +3174,14 @@ void NodeGraphEditor::paintEvent(QPaintEvent*)
         }
     }
     for (int index = 0; index < frames.size(); ++index) {
+        if (!frames[index].collapsed) {
+            draw_frame_header(painter, index);
+        }
+    }
+    for (int index = 0; index < frames.size(); ++index) {
         if (frames[index].collapsed) {
             draw_frame(painter, index);
+            draw_frame_header(painter, index);
         }
     }
     draw_selection_box(painter);
@@ -2991,7 +3294,16 @@ void NodeGraphEditor::mousePressEvent(QMouseEvent* event)
         }
         const int hit = node_at(scene);
         if (hit >= 0) {
-            select_only(hit);
+            // Preserve a box selection when dragging one of its members.
+            // Clicking an unselected node still starts a fresh single-node
+            // selection.
+            if (!selectedNodes.contains(hit)) {
+                select_only(hit);
+            } else {
+                selected_node_ = hit;
+                selectedFrames.clear();
+                position_find_controls();
+            }
             dragging_node_ = hit;
             draggingFrame = -1;
             boxSelecting = false;
@@ -3064,7 +3376,19 @@ void NodeGraphEditor::mouseMoveEvent(QMouseEvent* event)
         return;
     }
     if (dragging_node_ >= 0 && (event->buttons() & Qt::LeftButton) != 0) {
-        nodes_[dragging_node_].position = scene_position(event->position()) - drag_offset_;
+        const QPointF next_position =
+            scene_position(event->position()) - drag_offset_;
+        const QPointF delta =
+            next_position - nodes_[dragging_node_].position;
+        if (!selectedNodes.contains(dragging_node_)) {
+            nodes_[dragging_node_].position = next_position;
+        } else {
+            for (const int index : selectedNodes) {
+                if (index >= 0 && index < nodes_.size()) {
+                    nodes_[index].position += delta;
+                }
+            }
+        }
         position_find_controls();
         position_frame_controls();
         update();
