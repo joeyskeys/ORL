@@ -2,9 +2,11 @@
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -173,6 +175,255 @@ struct StartupOptions {
     std::string live_control_token;
     std::filesystem::path live_control_file;
     std::filesystem::path embedded_python_script;
+};
+
+struct FrameTimingSample {
+    double whole_frame_ms = 0.0;
+    double frame_interval_ms = 0.0;
+    double rhi_phase_ms = 0.0;
+    double scene_input_refresh_ms = 0.0;
+    double node_graph_refresh_ms = 0.0;
+    double hierarchy_refresh_ms = 0.0;
+    double property_refresh_ms = 0.0;
+    double begin_frame_ms = 0.0;
+    double viewport_update_ms = 0.0;
+    double end_frame_ms = 0.0;
+    ORL::Rhi::FrameDiagnostics rhi;
+    ORL::SolverFeature::Diagnostics solver;
+};
+
+class FrameTimingReporter {
+public:
+    void record(const FrameTimingSample& sample) {
+        ++frame_count_;
+        whole_frame_total_ms_ += sample.whole_frame_ms;
+        frame_interval_total_ms_ += sample.frame_interval_ms;
+        rhi_phase_total_ms_ += sample.rhi_phase_ms;
+        scene_input_refresh_total_ms_ += sample.scene_input_refresh_ms;
+        node_graph_refresh_total_ms_ += sample.node_graph_refresh_ms;
+        hierarchy_refresh_total_ms_ += sample.hierarchy_refresh_ms;
+        property_refresh_total_ms_ += sample.property_refresh_ms;
+        begin_frame_total_ms_ += sample.begin_frame_ms;
+        viewport_update_total_ms_ += sample.viewport_update_ms;
+        end_frame_total_ms_ += sample.end_frame_ms;
+        whole_frame_max_ms_ =
+            std::max(whole_frame_max_ms_, sample.whole_frame_ms);
+        rhi_phase_max_ms_ =
+            std::max(rhi_phase_max_ms_, sample.rhi_phase_ms);
+        last_frame_ms_ = sample.whole_frame_ms;
+
+        fence_wait_total_ms_ += sample.rhi.fence_wait_ms;
+        acquire_total_ms_ += sample.rhi.acquire_ms;
+        image_fence_wait_total_ms_ += sample.rhi.image_fence_wait_ms;
+        command_record_total_ms_ += sample.rhi.command_record_ms;
+        submit_present_total_ms_ += sample.rhi.submit_present_ms;
+        joint_device_upload_total_ms_ +=
+            sample.rhi.joint_device_upload_ms;
+        joint_device_upload_calls_ += sample.rhi.joint_device_upload_calls;
+        joint_device_upload_bytes_ += sample.rhi.joint_device_upload_bytes;
+        controller_draw_calls_ += sample.rhi.controller_draw_calls;
+        controller_ssbo_upload_calls_ +=
+            sample.rhi.controller_ssbo_upload_calls;
+        controller_ssbo_upload_bytes_ +=
+            sample.rhi.controller_ssbo_upload_bytes;
+
+        solver_graph_update_total_ms_ += sample.solver.graph_update_ms;
+        solver_plan_rebuilds_ += sample.solver.graph.plan_rebuilt ? 1 : 0;
+        solver_fused_frames_ += sample.solver.graph.fused_execution ? 1 : 0;
+        solver_full_evaluation_frames_ +=
+            sample.solver.graph.full_evaluation ? 1 : 0;
+        solver_segments_ += sample.solver.graph.segment_count;
+        solver_evaluated_segments_ +=
+            sample.solver.graph.evaluated_segments;
+        solver_skipped_segments_ += sample.solver.graph.skipped_segments;
+        solver_dispatch_regions_ +=
+            sample.solver.graph.dispatch_region_count;
+        solver_orl_upload_total_ms_ += sample.solver.graph.orl_upload_ms;
+        solver_orl_kernel_total_ms_ += sample.solver.graph.orl_kernel_ms;
+        solver_orl_download_total_ms_ += sample.solver.graph.orl_download_ms;
+        solver_orl_total_ms_ += sample.solver.graph.orl_total_ms;
+        solver_orl_upload_calls_ += sample.solver.graph.orl_upload_calls;
+        solver_orl_upload_bytes_ += sample.solver.graph.orl_upload_bytes;
+        solver_orl_download_calls_ +=
+            sample.solver.graph.orl_download_calls;
+        solver_orl_download_bytes_ +=
+            sample.solver.graph.orl_download_bytes;
+
+        if (frame_count_ < kReportFrameCount) {
+            return;
+        }
+
+        const auto flags = std::cout.flags();
+        const auto precision = std::cout.precision();
+        const double frame_count =
+            static_cast<double>(frame_count_);
+        const auto average = [frame_count](double value) {
+            return value / frame_count;
+        };
+        std::cout << std::fixed << std::setprecision(2)
+                  << "Viewer frame timing (" << frame_count_
+                  << " frames): last=" << last_frame_ms_
+                  << " ms, whole_avg=" << average(whole_frame_total_ms_)
+                  << " ms, whole_max=" << whole_frame_max_ms_
+                  << " ms, frame_interval_avg="
+                  << average(frame_interval_total_ms_)
+                  << " ms, paced_fps="
+                  << (1000.0 / average(frame_interval_total_ms_))
+                  << ", rhi_phase_avg=" << average(rhi_phase_total_ms_)
+                  << " ms, rhi_phase_max=" << rhi_phase_max_ms_
+                  << " ms, fps="
+                  << (1000.0 / average(whole_frame_total_ms_))
+                  << '\n'
+                  << "  phases_avg_ms: scene_inputs="
+                  << average(scene_input_refresh_total_ms_)
+                  << ", node_graph=" << average(node_graph_refresh_total_ms_)
+                  << ", hierarchy=" << average(hierarchy_refresh_total_ms_)
+                  << ", property=" << average(property_refresh_total_ms_)
+                  << ", begin_frame=" << average(begin_frame_total_ms_)
+                  << ", viewport_update="
+                  << average(viewport_update_total_ms_)
+                  << ", end_frame=" << average(end_frame_total_ms_)
+                  << '\n'
+                  << "  vkkk_avg_ms: fence_wait="
+                  << average(fence_wait_total_ms_)
+                  << ", acquire=" << average(acquire_total_ms_)
+                  << ", image_fence_wait="
+                  << average(image_fence_wait_total_ms_)
+                  << ", command_record="
+                  << average(command_record_total_ms_)
+                  << ", submit_present="
+                  << average(submit_present_total_ms_)
+                  << '\n'
+                  << "  transfers: joint_cuda="
+                  << average(joint_device_upload_total_ms_)
+                  << " ms (calls_avg="
+                  << average(static_cast<double>(
+                      joint_device_upload_calls_))
+                  << ", bytes_avg="
+                  << average(static_cast<double>(
+                      joint_device_upload_bytes_))
+                  << "), controller_draws_avg="
+                  << average(static_cast<double>(controller_draw_calls_))
+                  << ", controller_ssbo_uploads_avg="
+                  << average(static_cast<double>(
+                      controller_ssbo_upload_calls_))
+                  << " (bytes_avg="
+                  << average(static_cast<double>(
+                      controller_ssbo_upload_bytes_))
+                  << ")"
+                  << '\n'
+                  << "  solver: graph_update_avg="
+                  << average(solver_graph_update_total_ms_)
+                  << " ms, plan_rebuilds=" << solver_plan_rebuilds_
+                  << ", fused_frames=" << solver_fused_frames_
+                  << ", full_eval_frames="
+                  << solver_full_evaluation_frames_
+                  << ", segments=" << solver_segments_
+                  << " (evaluated=" << solver_evaluated_segments_
+                  << ", skipped=" << solver_skipped_segments_
+                  << "), dispatch_regions="
+                  << solver_dispatch_regions_ << '\n'
+                  << "  orl_avg_ms: total="
+                  << average(solver_orl_total_ms_)
+                  << ", upload=" << average(solver_orl_upload_total_ms_)
+                  << ", kernel=" << average(solver_orl_kernel_total_ms_)
+                  << ", download="
+                  << average(solver_orl_download_total_ms_)
+                  << " (upload_calls=" << solver_orl_upload_calls_
+                  << ", upload_bytes=" << solver_orl_upload_bytes_
+                  << ", download_calls="
+                  << solver_orl_download_calls_
+                  << ", download_bytes=" << solver_orl_download_bytes_
+                  << ")\n";
+        std::cout.flags(flags);
+        std::cout.precision(precision);
+
+        frame_count_ = 0;
+        whole_frame_total_ms_ = 0.0;
+        frame_interval_total_ms_ = 0.0;
+        rhi_phase_total_ms_ = 0.0;
+        scene_input_refresh_total_ms_ = 0.0;
+        node_graph_refresh_total_ms_ = 0.0;
+        hierarchy_refresh_total_ms_ = 0.0;
+        property_refresh_total_ms_ = 0.0;
+        begin_frame_total_ms_ = 0.0;
+        viewport_update_total_ms_ = 0.0;
+        end_frame_total_ms_ = 0.0;
+        whole_frame_max_ms_ = 0.0;
+        rhi_phase_max_ms_ = 0.0;
+        last_frame_ms_ = 0.0;
+        fence_wait_total_ms_ = 0.0;
+        acquire_total_ms_ = 0.0;
+        image_fence_wait_total_ms_ = 0.0;
+        command_record_total_ms_ = 0.0;
+        submit_present_total_ms_ = 0.0;
+        joint_device_upload_total_ms_ = 0.0;
+        joint_device_upload_calls_ = 0;
+        joint_device_upload_bytes_ = 0;
+        controller_draw_calls_ = 0;
+        controller_ssbo_upload_calls_ = 0;
+        controller_ssbo_upload_bytes_ = 0;
+        solver_graph_update_total_ms_ = 0.0;
+        solver_plan_rebuilds_ = 0;
+        solver_fused_frames_ = 0;
+        solver_full_evaluation_frames_ = 0;
+        solver_segments_ = 0;
+        solver_evaluated_segments_ = 0;
+        solver_skipped_segments_ = 0;
+        solver_dispatch_regions_ = 0;
+        solver_orl_upload_total_ms_ = 0.0;
+        solver_orl_kernel_total_ms_ = 0.0;
+        solver_orl_download_total_ms_ = 0.0;
+        solver_orl_total_ms_ = 0.0;
+        solver_orl_upload_calls_ = 0;
+        solver_orl_upload_bytes_ = 0;
+        solver_orl_download_calls_ = 0;
+        solver_orl_download_bytes_ = 0;
+    }
+
+private:
+    static constexpr std::uint32_t kReportFrameCount = 30;
+    std::uint32_t frame_count_ = 0;
+    double whole_frame_total_ms_ = 0.0;
+    double frame_interval_total_ms_ = 0.0;
+    double rhi_phase_total_ms_ = 0.0;
+    double scene_input_refresh_total_ms_ = 0.0;
+    double node_graph_refresh_total_ms_ = 0.0;
+    double hierarchy_refresh_total_ms_ = 0.0;
+    double property_refresh_total_ms_ = 0.0;
+    double begin_frame_total_ms_ = 0.0;
+    double viewport_update_total_ms_ = 0.0;
+    double end_frame_total_ms_ = 0.0;
+    double whole_frame_max_ms_ = 0.0;
+    double rhi_phase_max_ms_ = 0.0;
+    double last_frame_ms_ = 0.0;
+    double fence_wait_total_ms_ = 0.0;
+    double acquire_total_ms_ = 0.0;
+    double image_fence_wait_total_ms_ = 0.0;
+    double command_record_total_ms_ = 0.0;
+    double submit_present_total_ms_ = 0.0;
+    double joint_device_upload_total_ms_ = 0.0;
+    std::uint64_t joint_device_upload_calls_ = 0;
+    std::uint64_t joint_device_upload_bytes_ = 0;
+    std::uint64_t controller_draw_calls_ = 0;
+    std::uint64_t controller_ssbo_upload_calls_ = 0;
+    std::uint64_t controller_ssbo_upload_bytes_ = 0;
+    double solver_graph_update_total_ms_ = 0.0;
+    std::uint64_t solver_plan_rebuilds_ = 0;
+    std::uint64_t solver_fused_frames_ = 0;
+    std::uint64_t solver_full_evaluation_frames_ = 0;
+    std::uint64_t solver_segments_ = 0;
+    std::uint64_t solver_evaluated_segments_ = 0;
+    std::uint64_t solver_skipped_segments_ = 0;
+    std::uint64_t solver_dispatch_regions_ = 0;
+    double solver_orl_upload_total_ms_ = 0.0;
+    double solver_orl_kernel_total_ms_ = 0.0;
+    double solver_orl_download_total_ms_ = 0.0;
+    double solver_orl_total_ms_ = 0.0;
+    std::uint64_t solver_orl_upload_calls_ = 0;
+    std::uint64_t solver_orl_upload_bytes_ = 0;
+    std::uint64_t solver_orl_download_calls_ = 0;
+    std::uint64_t solver_orl_download_bytes_ = 0;
 };
 
 StartupOptions parse_startup_options(int argc, char** argv) {
@@ -499,9 +750,10 @@ int main(int argc, char** argv) {
     ORL::MeshPickingFeature* mesh_pick_feature = nullptr;
     ORL::RigPickingFeature* rig_pick_feature = nullptr;
     ORL::JointPickingFeature* joint_pick_feature = nullptr;
-    if (auto* solver = viewport.find_feature(solver_handle);
-        solver != nullptr)
+    auto* solver_feature = viewport.find_feature(solver_handle);
+    if (solver_feature != nullptr)
     {
+        auto* solver = solver_feature;
         auto* deformer = viewport.find_feature(deformer_handle);
         auto* scene_mesh = viewport.find_feature(mesh_handle);
         auto* csr = viewport.find_feature(csr_handle);
@@ -1369,6 +1621,7 @@ int main(int argc, char** argv) {
         });
 #endif
     int exit_code = 0;
+    FrameTimingReporter frame_timing;
     while (!adapter.should_close()) {
         if (live_wake_requested.exchange(
                 false, std::memory_order_acq_rel))
@@ -1400,9 +1653,18 @@ int main(int argc, char** argv) {
             continue;
         }
         frame_requested = false;
+        const auto whole_frame_start = std::chrono::steady_clock::now();
+        FrameTimingSample timing_sample;
 
 #if ORL_USE_QT6
+        const auto scene_input_refresh_start = std::chrono::steady_clock::now();
         scene_graph.refresh_scene_inputs();
+        timing_sample.scene_input_refresh_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now()
+                    - scene_input_refresh_start).count();
+
+        const auto node_graph_refresh_start = std::chrono::steady_clock::now();
         if (node_graph_editor != nullptr
             && ORL::runtime_config.evaluation_phase
                 == ORL::OrlEvaluationPhase::AwaitingOrder)
@@ -1412,9 +1674,21 @@ int main(int argc, char** argv) {
         if (node_graph_editor != nullptr) {
             node_graph_editor->refresh_scene_inputs();
         }
+        timing_sample.node_graph_refresh_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now()
+                    - node_graph_refresh_start).count();
+
+        const auto hierarchy_refresh_start = std::chrono::steady_clock::now();
         if (hierarchy_outliner != nullptr) {
             hierarchy_outliner->refresh();
         }
+        timing_sample.hierarchy_refresh_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now()
+                    - hierarchy_refresh_start).count();
+
+        const auto property_refresh_start = std::chrono::steady_clock::now();
         if (property_editor != nullptr) {
             if (panel_has_focus(node_graph_editor)) {
                 property_editor->set_context(
@@ -1427,8 +1701,14 @@ int main(int argc, char** argv) {
             }
             property_editor->refresh();
         }
+        timing_sample.property_refresh_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now()
+                    - property_refresh_start).count();
 #endif
         ORL::Rhi::FrameState frame;
+        const auto rhi_phase_start = std::chrono::steady_clock::now();
+        const auto begin_frame_start = rhi_phase_start;
         if (const auto status = viewport.begin_frame(frame); !status) {
             if (status.code == ORL::Rhi::StatusCode::drawable_unavailable) {
                 continue;
@@ -1437,6 +1717,12 @@ int main(int argc, char** argv) {
             exit_code = 1;
             break;
         }
+        timing_sample.begin_frame_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now()
+                    - begin_frame_start).count();
+        timing_sample.frame_interval_ms =
+            static_cast<double>(frame.dt) * 1000.0;
 
         camera.ratio = static_cast<float>(frame.extent.width) /
                        static_cast<float>(frame.extent.height == 0 ? 1 : frame.extent.height);
@@ -1451,7 +1737,15 @@ int main(int argc, char** argv) {
             grid->visible = show_grid && !navigator.orthographic;
         }
 
+        const auto viewport_update_start = std::chrono::steady_clock::now();
         viewport.update(frame);
+        timing_sample.viewport_update_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now()
+                    - viewport_update_start).count();
+        if (solver_feature != nullptr) {
+            timing_sample.solver = solver_feature->diagnostics();
+        }
 #if ORL_USE_QT6
         sync_graph_editor_evaluation_state();
         if (ORL::runtime_config.evaluation_phase
@@ -1462,11 +1756,27 @@ int main(int argc, char** argv) {
             frame_requested = true;
         }
 #endif
+        const auto end_frame_start = std::chrono::steady_clock::now();
         if (const auto status = viewport.end_frame(frame); !status) {
             std::cerr << "Viewer frame could not be submitted: " << status.message << '\n';
             exit_code = 1;
             break;
         }
+        timing_sample.end_frame_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now()
+                    - end_frame_start).count();
+        timing_sample.rhi = adapter.last_frame_diagnostics();
+        const auto frame_end = std::chrono::steady_clock::now();
+        timing_sample.whole_frame_ms =
+            std::chrono::duration<double, std::milli>(
+                frame_end - whole_frame_start).count();
+        // vkkk begin_frame waits for the prior Vulkan fence and end_frame
+        // records, submits, and presents the current command buffer.
+        timing_sample.rhi_phase_ms =
+            std::chrono::duration<double, std::milli>(
+                frame_end - rhi_phase_start).count();
+        frame_timing.record(timing_sample);
         if (always_hot || active_input) {
             frame_requested = true;
         }

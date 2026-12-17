@@ -52,6 +52,28 @@ public:
     void on_update(vkkk::Context& context);
     bool has_active_graph_content() const;
 
+    struct Diagnostics {
+        bool plan_rebuilt = false;
+        bool fused_execution = false;
+        bool full_evaluation = false;
+        std::size_t segment_count = 0;
+        std::size_t evaluated_segments = 0;
+        std::size_t skipped_segments = 0;
+        std::size_t dispatch_region_count = 0;
+        double orl_upload_ms = 0.0;
+        double orl_kernel_ms = 0.0;
+        double orl_download_ms = 0.0;
+        double orl_total_ms = 0.0;
+        std::size_t orl_upload_calls = 0;
+        std::size_t orl_upload_bytes = 0;
+        std::size_t orl_download_calls = 0;
+        std::size_t orl_download_bytes = 0;
+    };
+
+    const Diagnostics& diagnostics() const noexcept {
+        return diagnostics_;
+    }
+
 private:
     struct OrlSegment {
         orlgraph::GraphModule graph;
@@ -228,6 +250,7 @@ private:
     std::string fusion_diagnostic_;
     bool owns_device_views_ = true;
     bool device_state_materialized_ = false;
+    Diagnostics diagnostics_{};
 };
 
 } // namespace ORL

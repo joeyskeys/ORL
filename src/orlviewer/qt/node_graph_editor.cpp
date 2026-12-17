@@ -2977,7 +2977,7 @@ void NodeGraphEditor::draw_frame(QPainter& painter, int index) const
             : QColor{QStringLiteral("#3d3d3d")}, 1.5 / zoom_));
     painter.setBrush(frame.collapsed
         ? QColor{36, 36, 36, 220}
-        : QColor{36, 36, 36, 80});
+        : QColor{128, 128, 128, 56});
     painter.drawRoundedRect(rect, 7.0, 7.0);
 }
 

@@ -247,6 +247,7 @@ struct VkkkAdapter::Impl {
     vkkk_detail::SceneMeshState scene_meshes;
     vkkk_detail::JointState joints;
     vkkk_detail::ControllerState controllers;
+    FrameDiagnostics frame_diagnostics;
     std::array<vkkk_detail::PickLayerState, 3> pick_layers{};
     vkkk_detail::LocatorState locators;
     bool ortho_grid_prepared = false;

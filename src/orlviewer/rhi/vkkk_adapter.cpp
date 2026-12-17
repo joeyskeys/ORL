@@ -134,6 +134,20 @@ Capabilities VkkkAdapter::capabilities() const noexcept {
     return impl_->caps;
 }
 
+FrameDiagnostics VkkkAdapter::last_frame_diagnostics() const noexcept {
+    if (impl_ == nullptr || impl_->context == nullptr) {
+        return {};
+    }
+    auto result = impl_->frame_diagnostics;
+    const auto& timing = impl_->context->last_frame_timing();
+    result.fence_wait_ms = timing.fence_wait_ms;
+    result.acquire_ms = timing.acquire_ms;
+    result.image_fence_wait_ms = timing.image_fence_wait_ms;
+    result.command_record_ms = timing.command_record_ms;
+    result.submit_present_ms = timing.submit_present_ms;
+    return result;
+}
+
 void VkkkAdapter::poll_events() {
     if (impl_->window != nullptr) {
         impl_->window->poll_events();
@@ -172,6 +186,7 @@ Status VkkkAdapter::begin_frame(FrameState& frame) {
     }
 
     try {
+        impl_->frame_diagnostics = {};
         impl_->active_frame.emplace();
         if (!impl_->context->begin_frame(*impl_->active_frame)) {
             impl_->active_frame.reset();
@@ -184,6 +199,7 @@ Status VkkkAdapter::begin_frame(FrameState& frame) {
                 "vkkk could not acquire a swapchain image");
         }
         frame.serial = impl_->active_frame->serial;
+        frame.dt = impl_->active_frame->dt;
         const auto extent = impl_->context->extent();
         frame.extent = {extent.width, extent.height};
         frame.drawable = true;

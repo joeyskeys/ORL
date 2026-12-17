@@ -128,6 +128,10 @@ Capabilities MtAdapter::capabilities() const noexcept {
     return impl_->caps;
 }
 
+FrameDiagnostics MtAdapter::last_frame_diagnostics() const noexcept {
+    return {};
+}
+
 void MtAdapter::poll_events() {}
 
 void MtAdapter::wait_events() {}

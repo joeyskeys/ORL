@@ -472,6 +472,7 @@ GraphSceneRuntime::GraphSceneRuntime(GraphSceneRuntime&& other) noexcept
     , fusion_diagnostic_(std::move(other.fusion_diagnostic_))
     , owns_device_views_(true)
     , device_state_materialized_(other.device_state_materialized_)
+    , diagnostics_(other.diagnostics_)
 {
     // Device views are borrowed by SceneInputCatalog. The moved-to runtime
     // keeps ownership of the segment allocations; the moved-from feature must
@@ -900,6 +901,7 @@ bool GraphSceneRuntime::prepare_coordinate_frame_switch(
 }
 
 void GraphSceneRuntime::on_update(vkkk::Context& context) {
+    diagnostics_ = {};
     const bool solver_stage = stage_.has_value()
         && *stage_ == orlgraph::GraphStage::Solver;
     if (solver_stage && !runtime_config.evaluate_orl
@@ -1348,6 +1350,10 @@ bool GraphSceneRuntime::dispatch_graph(vkkk::Context& context, bool capture)
         }
         active_dispatch_data_ =
             orlrig::pack_dynamic_dispatch_plan(active_dispatch_);
+        diagnostics_.segment_count = orl_segments_.size();
+        diagnostics_.full_evaluation = active_dispatch_.full_evaluation;
+        diagnostics_.dispatch_region_count =
+            active_dispatch_.region_indices.size();
     }
     const auto validation = stage_.has_value()
         ? graph_context_.validate(*stage_)
@@ -1409,6 +1415,7 @@ bool GraphSceneRuntime::dispatch_graph(vkkk::Context& context, bool capture)
             + ": graph execution plan failed: " + plan_error);
         return false;
     }
+    diagnostics_.segment_count = orl_segments_.size();
 
     bool saw_capture = false;
     bool saw_evaluate = false;
@@ -2441,6 +2448,7 @@ bool GraphSceneRuntime::ensure_execution_plan(
         return true;
     }
 
+    diagnostics_.plan_rebuilt = true;
     execution_plan_ready_ = false;
     const bool has_solver_graph =
         graph_context_.has_stage_graphs()
@@ -3078,10 +3086,13 @@ bool GraphSceneRuntime::execute_orl_segment(
         return report_failure("ORL graph segment is unavailable");
     }
     if (segment_is_clean(segment_index)) {
+        ++diagnostics_.skipped_segments;
         return true;
     }
 
     auto& segment = orl_segments_[segment_index];
+    diagnostics_.fused_execution =
+        diagnostics_.fused_execution || segment.fused_solver;
     if (stage_.has_value()
         && *stage_ == orlgraph::GraphStage::Solver
         && evaluation_plan_ != nullptr)
@@ -3335,9 +3346,9 @@ bool GraphSceneRuntime::execute_orl_segment(
                     ? std::string{"unknown evaluation error"}
                     : execution.errors().front()));
         }
-        const auto telemetry = execution.last_execution_telemetry();
-        if (telemetry.download_calls != 0
-            || telemetry.download_bytes != 0)
+        const auto device_telemetry = execution.last_execution_telemetry();
+        if (device_telemetry.download_calls != 0
+            || device_telemetry.download_bytes != 0)
         {
             return report_failure(
                 deformer_device_evaluation
@@ -3346,7 +3357,7 @@ bool GraphSceneRuntime::execute_orl_segment(
         }
         if (fused_device_evaluation && !logged_fused_execution) {
             std::cout << "Solver: fused CUDA execution launch "
-                      << telemetry.evaluation_count
+                      << device_telemetry.evaluation_count
                       << " completed with zero host readback\n";
             logged_fused_execution = true;
         }
@@ -3372,6 +3383,16 @@ bool GraphSceneRuntime::execute_orl_segment(
                     : result->errors.front()));
         }
     }
+    const auto telemetry = execution.last_execution_telemetry();
+    ++diagnostics_.evaluated_segments;
+    diagnostics_.orl_upload_ms += telemetry.upload_ms;
+    diagnostics_.orl_kernel_ms += telemetry.kernel_ms;
+    diagnostics_.orl_download_ms += telemetry.download_ms;
+    diagnostics_.orl_total_ms += telemetry.total_ms;
+    diagnostics_.orl_upload_calls += telemetry.upload_calls;
+    diagnostics_.orl_upload_bytes += telemetry.upload_bytes;
+    diagnostics_.orl_download_calls += telemetry.download_calls;
+    diagnostics_.orl_download_bytes += telemetry.download_bytes;
     if (solver_device_evaluation) {
         device_state_materialized_ = false;
     }

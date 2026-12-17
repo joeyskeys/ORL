@@ -77,6 +77,7 @@ struct AdapterConfig {
 struct FrameState {
     std::uint64_t serial = 0;
     Extent2D extent{};
+    float dt = 0.0f;
     bool drawable = false;
 };
 

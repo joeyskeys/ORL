@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -423,6 +424,7 @@ Status VkkkAdapter::upload_device_joints(DeviceBuffer device, std::uint32_t coun
     auto& context = *impl_->context;
     const auto image_index = impl_->active_frame->image_index;
     try {
+        const auto upload_start = std::chrono::steady_clock::now();
         const bool uploaded = context.resize_pipeline_ssbo(
                 kJointPointPipeline, kJointsBlock, count)
             && context.resize_pipeline_ssbo(kJointLinePipeline, kJointsBlock, count)
@@ -430,10 +432,16 @@ Status VkkkAdapter::upload_device_joints(DeviceBuffer device, std::uint32_t coun
                 image_index, device.device_ptr, bytes)
             && context.write_pipeline_ssbo_from_cuda(kJointLinePipeline, kJointsBlock,
                 image_index, device.device_ptr, bytes);
+        impl_->frame_diagnostics.joint_device_upload_ms +=
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - upload_start).count();
         if (!uploaded) {
             return Status::failure(StatusCode::resource_failure,
                 "vkkk could not copy device joints into the joint buffers");
         }
+        impl_->frame_diagnostics.joint_device_upload_calls += 2;
+        impl_->frame_diagnostics.joint_device_upload_bytes +=
+            static_cast<std::size_t>(bytes) * 2;
     }
     catch (const std::exception& error) {
         return exception_status(StatusCode::resource_failure, error);
@@ -597,6 +605,7 @@ Status VkkkAdapter::draw_controller(const ShapeInstanceDraw& draw) {
         impl_->controller_draw_records.size());
     impl_->controller_draw_records.push_back({
         to_glm(draw.model), to_glm(draw.color)});
+    ++impl_->frame_diagnostics.controller_draw_calls;
     impl_->queue(Pass::scene,
         [impl = impl_.get(), lines, pipeline, shape = draw.shape, record_index](
             vk::raii::CommandBuffer& cmd, std::uint32_t image_index) {
@@ -615,6 +624,9 @@ Status VkkkAdapter::draw_controller(const ShapeInstanceDraw& draw) {
             {
                 return;
             }
+            ++impl->frame_diagnostics.controller_ssbo_upload_calls;
+            impl->frame_diagnostics.controller_ssbo_upload_bytes +=
+                records.size() * sizeof(records.front());
             context.sync_ubo(pipeline, vkkk::buf::CameraUBO, &impl->camera_ubo, image_index);
             if (!context.bind(*cmd, pipeline, image_index)) {
                 return;

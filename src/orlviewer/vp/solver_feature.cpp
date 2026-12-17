@@ -1,5 +1,6 @@
 #include "vp/solver_feature.hpp"
 
+#include <chrono>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -48,16 +49,27 @@ bool SolverFeature::prepare_coordinate_frame_switch(
 void SolverFeature::on_update(
     vkkk::Context& context, const vkkk::Context::Frame&)
 {
+    const auto graph_update_start = std::chrono::steady_clock::now();
     if (!runtime_config.evaluate_orl) {
         // Let GraphSceneRuntime flush/materialize its persistent CUDA arena
         // before disabling the scene bindings.
         graph_runtime.on_update(context);
+        diagnostics_.graph_update_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now()
+                    - graph_update_start).count();
+        diagnostics_.graph = graph_runtime.diagnostics();
         return;
     }
     // A populated solver-stage graph is authoritative. Keep the component
     // constraint path as a compatibility fallback for scenes authored before
     // staged graphs existed.
     graph_runtime.on_update(context);
+    diagnostics_.graph_update_ms =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now()
+                - graph_update_start).count();
+    diagnostics_.graph = graph_runtime.diagnostics();
     if (!runtime_config.evaluate_orl
         || graph_runtime.has_active_graph_content())
     {

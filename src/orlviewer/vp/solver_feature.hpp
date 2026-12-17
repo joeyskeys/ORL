@@ -13,12 +13,18 @@ namespace ORL
 // constraint runner remains as a compatibility fallback for older scenes.
 class SolverFeature final : public vkkk::vp::ViewportFeature<vkkk::vp::ViewportPhase::Scene> {
 public:
+    struct Diagnostics {
+        double graph_update_ms = 0.0;
+        GraphSceneRuntime::Diagnostics graph;
+    };
+
     SolverFeature(SceneGraphContext& graph_context,
         ComponentManager& components, const Selection& selection);
 
     bool prepare_coordinate_frame_switch(
         vkkk::Context& context, std::string* error = nullptr);
     void on_update(vkkk::Context&, const vkkk::Context::Frame&);
+    const Diagnostics& diagnostics() const noexcept { return diagnostics_; }
 
 private:
     bool evaluate_two_bone(ConstraintData& constraint);
@@ -27,6 +33,7 @@ private:
     ComponentManager& components;
     orlrig::SolverRunner runner;
     GraphSceneRuntime graph_runtime;
+    Diagnostics diagnostics_{};
 };
 
 } // namespace ORL

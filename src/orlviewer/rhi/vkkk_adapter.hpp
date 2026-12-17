@@ -23,6 +23,7 @@ public:
 
     Status initialize(const AdapterConfig& config);
     Capabilities capabilities() const noexcept;
+    FrameDiagnostics last_frame_diagnostics() const noexcept;
     void poll_events();
     void wait_events();
     bool should_close() const;

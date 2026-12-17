@@ -89,6 +89,23 @@ struct DeviceBuffer {
     std::size_t bytes = 0;
 };
 
+// Per-frame backend diagnostics. The selected adapter resets this at
+// begin_frame and exposes the completed sample after end_frame. Backends that
+// do not have a windowed Vulkan path can leave the values at zero.
+struct FrameDiagnostics {
+    double fence_wait_ms = 0.0;
+    double acquire_ms = 0.0;
+    double image_fence_wait_ms = 0.0;
+    double command_record_ms = 0.0;
+    double submit_present_ms = 0.0;
+    double joint_device_upload_ms = 0.0;
+    std::uint32_t joint_device_upload_calls = 0;
+    std::size_t joint_device_upload_bytes = 0;
+    std::uint32_t controller_draw_calls = 0;
+    std::uint32_t controller_ssbo_upload_calls = 0;
+    std::size_t controller_ssbo_upload_bytes = 0;
+};
+
 // Joints are packed ORL rig joints; the adapter treats them as opaque records
 // of joint_stride bytes that the joint shaders decode.
 struct JointDisplaySetup {
