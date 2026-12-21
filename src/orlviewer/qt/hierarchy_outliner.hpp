@@ -79,6 +79,8 @@ private:
     std::unordered_map<std::uint64_t, QTreeWidgetItem*> items_;
     DropProposal drop_;
     std::uint64_t selection_revision_ = 0;
+    std::uint64_t inventory_revision_ = 0;
+    std::uint64_t relation_revision_ = 0;
     bool syncing_ = false;
     bool dragging_ = false;
 };

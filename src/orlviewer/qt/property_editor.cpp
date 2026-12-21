@@ -384,6 +384,30 @@ void PropertyEditor::refresh() {
         refresh_node_graph_context();
         return;
     }
+    if (graphContext != nullptr) {
+        const auto selection_revision = selection_.revision();
+        const auto inventory_revision =
+            graphContext->inventory_revision();
+        const auto relation_revision =
+            graphContext->relation_revision();
+        const auto authoring_revision =
+            graphContext->authoring_input_revision();
+        const auto runtime_revision =
+            graphContext->runtime_pose_revision();
+        if (observed_selection_revision_ == selection_revision
+            && observed_inventory_revision_ == inventory_revision
+            && observed_relation_revision_ == relation_revision
+            && observed_authoring_input_revision_ == authoring_revision
+            && observed_runtime_pose_revision_ == runtime_revision)
+        {
+            return;
+        }
+        observed_selection_revision_ = selection_revision;
+        observed_inventory_revision_ = inventory_revision;
+        observed_relation_revision_ = relation_revision;
+        observed_authoring_input_revision_ = authoring_revision;
+        observed_runtime_pose_revision_ = runtime_revision;
+    }
     refresh_scene_context();
 }
 

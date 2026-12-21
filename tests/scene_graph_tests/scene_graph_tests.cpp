@@ -637,6 +637,7 @@ TEST_CASE("controller attachments preserve target-local transforms",
 TEST_CASE("controlled locators reject direct transform edits",
     "[scene-graph][attachment][transform]")
 {
+    vkkk::Scene scene;
     ORL::ComponentManager components;
     const auto locator = components.create_locator(
         "locator", orlrig::make_locator(glm::vec3{2.0f, 0.0f, 0.0f}));
@@ -644,6 +645,9 @@ TEST_CASE("controlled locators reject direct transform edits",
         "controller", orlrig::make_controller(glm::vec3{2.0f, 0.0f, 0.0f}));
     std::string error;
     REQUIRE(components.attach_controller(controller, locator, &error));
+    ORL::SceneGraphContext context(scene, components);
+    context.refresh_scene_inputs();
+    (void)context.take_change_set();
 
     glm::mat4 direct_edit{1.0f};
     direct_edit[3] = glm::vec4{8.0f, 0.0f, 0.0f, 1.0f};
@@ -662,6 +666,19 @@ TEST_CASE("controlled locators reject direct transform edits",
     REQUIRE(components.apply_controller_inputs(&error));
     REQUIRE(components.locator(locator)->xform[3].x
         == Catch::Approx(8.0f));
+    context.synchronize_scene_input_values();
+    const auto pose_change = context.take_change_set();
+    REQUIRE(std::find(
+        pose_change.locators.begin(), pose_change.locators.end(), locator)
+        != pose_change.locators.end());
+    ORL::exec::GraphInputBinding locator_binding;
+    REQUIRE(context.scene_inputs().resolve_binding(
+        orlrig::kSceneLocatorsBinding, locator_binding, &error));
+    REQUIRE(locator_binding.buffer != nullptr);
+    const auto* packed_locator =
+        static_cast<const double*>(locator_binding.buffer->data());
+    REQUIRE(packed_locator != nullptr);
+    REQUIRE(packed_locator[3] == Catch::Approx(8.0));
 
     glm::mat4 setup_edit{1.0f};
     setup_edit[3] = glm::vec4{11.0f, 0.0f, 0.0f, 1.0f};
@@ -1416,6 +1433,10 @@ TEST_CASE("scene graph context packs the compiled hierarchy layout",
 TEST_CASE("scene graph change sets separate pose edits from topology edits",
     "[scene-graph][partial][changes]")
 {
+    ORL::ChangeSet uncategorized_pose;
+    uncategorized_pose.pose_revision = 1;
+    REQUIRE_FALSE(uncategorized_pose.empty());
+
     vkkk::Scene scene;
     ORL::ComponentManager components;
     const auto root = components.create_joint("root");
@@ -1445,6 +1466,43 @@ TEST_CASE("scene graph change sets separate pose edits from topology edits",
     REQUIRE(topology_change.topology_revision
         > pose_change.topology_revision);
     REQUIRE(root);
+}
+
+TEST_CASE("eval value sync updates packed pose without rebuilding catalog",
+    "[scene-graph][eval][pose-sync]")
+{
+    vkkk::Scene scene;
+    ORL::ComponentManager components;
+    const auto locator = components.create_locator("target");
+    ORL::SceneGraphContext context(scene, components);
+    context.refresh_scene_inputs();
+    (void)context.take_change_set();
+
+    const auto catalog_revision = context.scene_input_revision();
+    glm::mat4 moved{1.0f};
+    moved[3].x = 2.0f;
+    REQUIRE(components.set_locator_world_xform(locator, moved));
+
+    context.synchronize_scene_input_values();
+    REQUIRE(context.scene_input_revision() == catalog_revision);
+    const auto pose_change = context.take_change_set();
+    REQUIRE(std::find(
+        pose_change.locators.begin(), pose_change.locators.end(), locator)
+        != pose_change.locators.end());
+
+    std::string error;
+    ORL::exec::GraphInputBinding binding;
+    REQUIRE(context.scene_inputs().resolve_binding(
+        orlrig::kSceneLocatorsBinding, binding, &error));
+    REQUIRE(binding.buffer != nullptr);
+    const auto* packed =
+        static_cast<const double*>(binding.buffer->data());
+    REQUIRE(packed != nullptr);
+    REQUIRE(packed[3] == Catch::Approx(2.0));
+
+    context.synchronize_scene_input_values();
+    REQUIRE(context.take_change_set().empty());
+    REQUIRE(context.scene_input_revision() == catalog_revision);
 }
 
 TEST_CASE("stable scene handles survive packed index changes",

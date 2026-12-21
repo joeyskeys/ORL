@@ -7,6 +7,9 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <glm/mat4x4.hpp>
+#include <glm/vec4.hpp>
+
 #include "ORL/frame.h"
 #include "headless_session.hpp"
 #include "orlrig/joint.hpp"
@@ -45,6 +48,46 @@ TEST_CASE("headless sessions own independent authoring state",
     REQUIRE(second_root);
     REQUIRE(second.document().components().find("root") != nullptr);
     REQUIRE(second.document().components().find("root")->id == second_root);
+}
+
+TEST_CASE("authoring document journals semantic input changes once",
+    "[headless][core][dirty]")
+{
+    ORL::viewer_core::AuthoringDocument document;
+    const auto joint = document.create_joint(
+        "root", glm::vec3{0.0f, 0.0f, 0.0f});
+    REQUIRE(joint);
+    auto changes = document.take_change_journal();
+    REQUIRE(changes.inventory_changed);
+    REQUIRE(document.take_change_journal().empty());
+
+    const auto before_authoring = document.authoring_input_revision();
+    REQUIRE(document.set_joint_world_translation(
+        joint, glm::vec3{0.0f, 0.0f, 0.0f}));
+    REQUIRE(document.authoring_input_revision() == before_authoring);
+    REQUIRE(document.take_change_journal().empty());
+
+    REQUIRE(document.set_joint_world_translation(
+        joint, glm::vec3{1.0f, 2.0f, 3.0f}));
+    changes = document.take_change_journal();
+    REQUIRE(changes.joints == std::vector{joint});
+    REQUIRE(document.authoring_input_revision() > before_authoring);
+
+    const auto controller = document.create_controller(
+        "root_ctrl", glm::vec3{1.0f, 2.0f, 3.0f});
+    REQUIRE(controller);
+    REQUIRE(document.attach_controller(controller, joint));
+    (void)document.take_change_journal();
+    const auto runtime_before = document.runtime_pose_revision();
+    glm::mat4 controller_world{1.0f};
+    controller_world[3] = glm::vec4{2.0f, 3.0f, 4.0f, 1.0f};
+    REQUIRE(document.set_controller_world_xform(
+        controller, controller_world));
+    changes = document.take_change_journal();
+    REQUIRE(changes.controllers == std::vector{controller});
+    REQUIRE(document.apply_controller_inputs());
+    REQUIRE(document.runtime_pose_revision() > runtime_before);
+    REQUIRE(document.take_change_journal().empty());
 }
 
 TEST_CASE("headless and core APIs preserve equivalent logical state",

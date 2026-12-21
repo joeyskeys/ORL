@@ -238,6 +238,13 @@ public:
         solver_skipped_segments_ += sample.solver.graph.skipped_segments;
         solver_dispatch_regions_ +=
             sample.solver.graph.dispatch_region_count;
+        solver_clean_fast_paths_ +=
+            sample.solver.graph.clean_fast_path ? 1 : 0;
+        solver_dirty_joints_ += sample.solver.graph.dirty_joint_count;
+        solver_dirty_controllers_ +=
+            sample.solver.graph.dirty_controller_count;
+        solver_dirty_locators_ +=
+            sample.solver.graph.dirty_locator_count;
         solver_orl_upload_total_ms_ += sample.solver.graph.orl_upload_ms;
         solver_orl_kernel_total_ms_ += sample.solver.graph.orl_kernel_ms;
         solver_orl_download_total_ms_ += sample.solver.graph.orl_download_ms;
@@ -315,6 +322,7 @@ public:
                   << "  solver: graph_update_avg="
                   << average(solver_graph_update_total_ms_)
                   << " ms, plan_rebuilds=" << solver_plan_rebuilds_
+                  << ", clean_fast_paths=" << solver_clean_fast_paths_
                   << ", fused_frames=" << solver_fused_frames_
                   << ", full_eval_frames="
                   << solver_full_evaluation_frames_
@@ -322,7 +330,10 @@ public:
                   << " (evaluated=" << solver_evaluated_segments_
                   << ", skipped=" << solver_skipped_segments_
                   << "), dispatch_regions="
-                  << solver_dispatch_regions_ << '\n'
+                  << solver_dispatch_regions_
+                  << ", dirty_inputs=(joints=" << solver_dirty_joints_
+                  << ", controllers=" << solver_dirty_controllers_
+                  << ", locators=" << solver_dirty_locators_ << ")\n"
                   << "  orl_avg_ms: total="
                   << average(solver_orl_total_ms_)
                   << ", upload=" << average(solver_orl_upload_total_ms_)
@@ -371,6 +382,10 @@ public:
         solver_evaluated_segments_ = 0;
         solver_skipped_segments_ = 0;
         solver_dispatch_regions_ = 0;
+        solver_clean_fast_paths_ = 0;
+        solver_dirty_joints_ = 0;
+        solver_dirty_controllers_ = 0;
+        solver_dirty_locators_ = 0;
         solver_orl_upload_total_ms_ = 0.0;
         solver_orl_kernel_total_ms_ = 0.0;
         solver_orl_download_total_ms_ = 0.0;
@@ -416,6 +431,10 @@ private:
     std::uint64_t solver_evaluated_segments_ = 0;
     std::uint64_t solver_skipped_segments_ = 0;
     std::uint64_t solver_dispatch_regions_ = 0;
+    std::uint64_t solver_clean_fast_paths_ = 0;
+    std::uint64_t solver_dirty_joints_ = 0;
+    std::uint64_t solver_dirty_controllers_ = 0;
+    std::uint64_t solver_dirty_locators_ = 0;
     double solver_orl_upload_total_ms_ = 0.0;
     double solver_orl_kernel_total_ms_ = 0.0;
     double solver_orl_download_total_ms_ = 0.0;
@@ -1191,6 +1210,18 @@ int main(int argc, char** argv) {
             if (--edit_scope_depth == 0 && edit_scope_was_enabled) {
                 ORL::runtime_config.evaluate_orl = true;
                 selection.set_controller_input_mode(true);
+                scene_graph.refresh_scene_inputs();
+#if ORL_USE_QT6
+                if (node_graph_editor != nullptr) {
+                    node_graph_editor->refresh_scene_inputs();
+                }
+                if (hierarchy_outliner != nullptr) {
+                    hierarchy_outliner->refresh();
+                }
+                if (property_editor != nullptr) {
+                    property_editor->refresh();
+                }
+#endif
                 scene_graph.request_evaluation();
             }
         });
@@ -1389,13 +1420,17 @@ int main(int argc, char** argv) {
     controls.bind_edit_op("cycle_controller_curve", cycle_controller_curve);
     controls.bind_edit_op("create_ik", create_ik);
     controls.bind_op("toggle_orl_evaluation", [&](const ORL::InputEvent&) {
-        ORL::runtime_config.evaluate_orl = !ORL::runtime_config.evaluate_orl;
+        const bool enabling = !ORL::runtime_config.evaluate_orl;
+        ORL::runtime_config.evaluate_orl = enabling;
         ORL::runtime_config.evaluation_phase =
             ORL::runtime_config.evaluate_orl
             ? ORL::OrlEvaluationPhase::Compiling
             : ORL::OrlEvaluationPhase::Disabled;
         selection.set_controller_input_mode(ORL::runtime_config.evaluate_orl);
-        if (ORL::runtime_config.evaluate_orl) {
+        if (enabling) {
+            // Freeze the authored scene/catalog boundary once when posing
+            // starts. Later eval frames update only pose values.
+            scene_graph.refresh_scene_inputs();
             scene_graph.request_evaluation();
         }
         std::cout << "ORL evaluation: "
@@ -1403,6 +1438,17 @@ int main(int argc, char** argv) {
                   << '\n';
 #if ORL_USE_QT6
         sync_graph_editor_evaluation_state();
+        if (enabling) {
+            if (node_graph_editor != nullptr) {
+                node_graph_editor->refresh_scene_inputs();
+            }
+            if (hierarchy_outliner != nullptr) {
+                hierarchy_outliner->refresh();
+            }
+            if (property_editor != nullptr) {
+                property_editor->refresh();
+            }
+        }
         if (ORL::runtime_config.evaluation_phase
                 == ORL::OrlEvaluationPhase::Compiling
             && node_graph_editor != nullptr)
@@ -1464,14 +1510,18 @@ int main(int argc, char** argv) {
     live_control.set_changed_callback(
         [&scene_graph, &selection, &components,
             &refresh_gui_roles, &live_wake_requested] {
-            // Commands are already executing on this GUI thread. Refresh
-            // logical scene inputs and viewport selection after each
-            // semantic mutation before the next frame is built.
-            refresh_gui_roles();
-            components.prune_display_state();
-            scene_graph.sync_graph_revision();
-            scene_graph.refresh_scene_inputs();
-            selection.sync_from_document();
+            // Commands are already executing on this GUI thread. In eval
+            // mode only propagate posing values; catalog and GUI refreshes
+            // belong to edit mode or eval activation.
+            if (ORL::runtime_config.evaluate_orl) {
+                scene_graph.synchronize_scene_input_values();
+            } else {
+                refresh_gui_roles();
+                components.prune_display_state();
+                scene_graph.sync_graph_revision();
+                scene_graph.refresh_scene_inputs();
+                selection.sync_from_document();
+            }
             live_wake_requested.store(
                 true, std::memory_order_release);
         });
@@ -1598,11 +1648,15 @@ int main(int argc, char** argv) {
                 script_editor = std::make_unique<ORL::ScriptEditorWindow>(
                     *embedded_python,
                     [&] {
-                        refresh_gui_roles();
-                        components.prune_display_state();
-                        scene_graph.sync_graph_revision();
-                        scene_graph.refresh_scene_inputs();
-                        selection.sync_from_document();
+                        if (ORL::runtime_config.evaluate_orl) {
+                            scene_graph.synchronize_scene_input_values();
+                        } else {
+                            refresh_gui_roles();
+                            components.prune_display_state();
+                            scene_graph.sync_graph_revision();
+                            scene_graph.refresh_scene_inputs();
+                            selection.sync_from_document();
+                        }
                         frame_requested = true;
                     },
                     window_backend.main_window());
@@ -1658,21 +1712,27 @@ int main(int argc, char** argv) {
 
 #if ORL_USE_QT6
         const auto scene_input_refresh_start = std::chrono::steady_clock::now();
-        scene_graph.refresh_scene_inputs();
+        // The active graph runtime synchronizes after controller inputs are
+        // applied. Authoring mode still owns the catalog refresh here.
+        if (!ORL::runtime_config.evaluate_orl) {
+            scene_graph.refresh_scene_inputs();
+        }
         timing_sample.scene_input_refresh_ms =
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now()
                     - scene_input_refresh_start).count();
 
         const auto node_graph_refresh_start = std::chrono::steady_clock::now();
-        if (node_graph_editor != nullptr
-            && ORL::runtime_config.evaluation_phase
-                == ORL::OrlEvaluationPhase::AwaitingOrder)
-        {
-            node_graph_editor->resolve_order_conflicts();
-        }
-        if (node_graph_editor != nullptr) {
-            node_graph_editor->refresh_scene_inputs();
+        if (!ORL::runtime_config.evaluate_orl) {
+            if (node_graph_editor != nullptr
+                && ORL::runtime_config.evaluation_phase
+                    == ORL::OrlEvaluationPhase::AwaitingOrder)
+            {
+                node_graph_editor->resolve_order_conflicts();
+            }
+            if (node_graph_editor != nullptr) {
+                node_graph_editor->refresh_scene_inputs();
+            }
         }
         timing_sample.node_graph_refresh_ms =
             std::chrono::duration<double, std::milli>(
@@ -1680,7 +1740,9 @@ int main(int argc, char** argv) {
                     - node_graph_refresh_start).count();
 
         const auto hierarchy_refresh_start = std::chrono::steady_clock::now();
-        if (hierarchy_outliner != nullptr) {
+        if (!ORL::runtime_config.evaluate_orl
+            && hierarchy_outliner != nullptr)
+        {
             hierarchy_outliner->refresh();
         }
         timing_sample.hierarchy_refresh_ms =
@@ -1689,7 +1751,9 @@ int main(int argc, char** argv) {
                     - hierarchy_refresh_start).count();
 
         const auto property_refresh_start = std::chrono::steady_clock::now();
-        if (property_editor != nullptr) {
+        if (!ORL::runtime_config.evaluate_orl
+            && property_editor != nullptr)
+        {
             if (panel_has_focus(node_graph_editor)) {
                 property_editor->set_context(
                     ORL::PropertyEditor::Context::NodeGraph);

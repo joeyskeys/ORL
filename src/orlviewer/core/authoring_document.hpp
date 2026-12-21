@@ -55,12 +55,40 @@ class AuthoringDocument {
 public:
     using ComponentId = orlrig::ComponentId;
 
+    struct ChangeJournal {
+        std::uint64_t generation = 0;
+        std::vector<ComponentId> joints;
+        std::vector<ComponentId> controllers;
+        std::vector<ComponentId> locators;
+        bool inventory_changed = false;
+        bool relations_changed = false;
+
+        bool empty() const {
+            return joints.empty() && controllers.empty()
+                && locators.empty() && !inventory_changed
+                && !relations_changed;
+        }
+    };
+
     AuthoringDocument() = default;
 
     void clear();
     // Monotonic logical-state revision. It covers semantic mutations,
     // including payload edits that do not change ComponentStore topology.
     std::uint64_t revision() const { return revision_; }
+    std::uint64_t inventory_revision() const {
+        return inventory_revision_;
+    }
+    std::uint64_t relation_revision() const {
+        return relation_revision_;
+    }
+    std::uint64_t authoring_input_revision() const {
+        return authoring_input_revision_;
+    }
+    std::uint64_t runtime_pose_revision() const {
+        return runtime_pose_revision_;
+    }
+    ChangeJournal take_change_journal();
 
     ComponentId create_joint(
         std::string name,
@@ -294,6 +322,10 @@ public:
 
 private:
     void touch_revision() { ++revision_; }
+    void record_inventory_change();
+    void record_relation_change();
+    void record_authoring_change(ComponentId id);
+    void record_runtime_pose_change();
     bool set_error(std::string* error, std::string message) const;
     ComponentId create_locator_impl(
         std::string name,
@@ -341,6 +373,12 @@ private:
     std::uint64_t graph_revision_ = 1;
     std::uint64_t selection_revision_ = 1;
     std::uint64_t revision_ = 1;
+    std::uint64_t inventory_revision_ = 1;
+    std::uint64_t relation_revision_ = 1;
+    std::uint64_t authoring_input_revision_ = 1;
+    std::uint64_t runtime_pose_revision_ = 1;
+    std::uint64_t change_generation_ = 0;
+    ChangeJournal pending_changes_;
 };
 
 } // namespace ORL::viewer_core

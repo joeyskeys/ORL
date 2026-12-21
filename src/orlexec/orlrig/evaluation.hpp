@@ -74,6 +74,10 @@ struct SolverDispatchRuntimeData {
     std::vector<std::int64_t> data;
 };
 
+struct DynamicRegionMask {
+    std::vector<std::uint64_t> words;
+};
+
 struct EvaluationPlan {
     std::uint64_t topology_revision = 0;
     std::uint64_t dependency_revision = 0;
@@ -97,6 +101,18 @@ struct EvaluationPlan {
     // rebuilding the evaluation plan.
     std::map<std::uint64_t, std::vector<ComponentId>>
         transform_children;
+
+    // Compiled dirty-dispatch metadata. Bits use the dense index in
+    // `regions`; successor masks include the source and preserve the
+    // runtime's forward-pass-then-dependency-closure semantics.
+    std::map<std::uint64_t, DynamicRegionMask> joint_seed_masks;
+    std::map<std::uint64_t, DynamicRegionMask> controller_seed_masks;
+    std::map<std::uint64_t, DynamicRegionMask> locator_seed_masks;
+    DynamicRegionMask global_region_mask;
+    DynamicRegionMask stateful_region_mask;
+    DynamicRegionMask sparse_unsupported_mask;
+    std::vector<DynamicRegionMask> successor_closure_masks;
+    std::vector<std::vector<std::size_t>> batch_region_indices;
 
     const SolverRegion* region(
         const orlgraph::StableId& node_id) const;

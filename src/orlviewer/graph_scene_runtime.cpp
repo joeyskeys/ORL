@@ -957,14 +957,17 @@ void GraphSceneRuntime::on_update(vkkk::Context& context) {
 
     const bool graph_invalidated =
         observed_graph_edit_revision_
-            != graph_context_.graph_edit_revision()
-        || observed_evaluation_revision_
+            != graph_context_.graph_edit_revision();
+    const bool evaluation_requested =
+        observed_evaluation_revision_
             != graph_context_.evaluation_revision();
-    if (graph_invalidated) {
+    if (graph_invalidated || evaluation_requested) {
         observed_graph_edit_revision_ =
             graph_context_.graph_edit_revision();
         observed_evaluation_revision_ =
             graph_context_.evaluation_revision();
+    }
+    if (graph_invalidated) {
         if (solver_stage) {
             std::string materialize_error;
             if (!materialize_device_state(false, &materialize_error)
@@ -1126,7 +1129,7 @@ bool GraphSceneRuntime::prepare_lbs_inputs(std::string* error)
         return false;
     }
 
-    graph_context_.refresh_scene_inputs();
+    graph_context_.synchronize_scene_inputs();
     graph_context_.clear_input_mappings();
     if (!graph_context_.map_input_by_binding(
             "bind_positions",
@@ -1217,7 +1220,7 @@ bool GraphSceneRuntime::setup(vkkk::Context& context) {
         return false;
     }
     if (!has_lbs_nodes()) {
-        graph_context_.refresh_scene_inputs();
+        graph_context_.synchronize_scene_inputs();
         return true;
     }
 
@@ -1287,10 +1290,29 @@ bool GraphSceneRuntime::setup(vkkk::Context& context) {
 
 bool GraphSceneRuntime::dispatch_graph(vkkk::Context& context, bool capture)
 {
-    graph_context_.refresh_scene_inputs();
+    // The catalog is built when eval mode is entered. During posing this
+    // updates only changed values and packed dirty ranges; clean ticks do not
+    // refresh scene descriptors or graph inputs.
+    graph_context_.synchronize_scene_input_values();
     const bool solver_stage = stage_.has_value()
         && *stage_ == orlgraph::GraphStage::Solver;
     if (solver_stage) {
+        active_change_set_ = graph_context_.take_change_set();
+        diagnostics_.dirty_joint_count =
+            active_change_set_.joints.size();
+        diagnostics_.dirty_controller_count =
+            active_change_set_.controllers.size();
+        diagnostics_.dirty_locator_count =
+            active_change_set_.locators.size();
+        if (!capture && execution_plan_ready_
+            && evaluation_plan_ != nullptr
+            && !evaluation_plan_->stateful_evaluation_required
+            && active_change_set_.empty())
+        {
+            diagnostics_.segment_count = orl_segments_.size();
+            diagnostics_.clean_fast_path = true;
+            return true;
+        }
         std::string transaction_error;
         if (!graph_context_.ensure_stage_transaction_plan(
                 &transaction_error))
@@ -1308,10 +1330,18 @@ bool GraphSceneRuntime::dispatch_graph(vkkk::Context& context, bool capture)
             return false;
         }
         evaluation_plan_ = graph_context_.evaluation_plan();
-        active_change_set_ = graph_context_.take_change_set();
         orlrig::DirtyInputs dirty;
+        const bool has_categorized_pose_change =
+            !active_change_set_.joints.empty()
+            || !active_change_set_.controllers.empty()
+            || !active_change_set_.locators.empty();
+        // A pose revision without a stable component category is still a
+        // mutation. Do not let it fall through to DirtyInputs::empty() and
+        // the clean fast path; use the conservative full dispatch fallback.
         dirty.full_evaluation = active_change_set_.full_evaluation
-            || active_change_set_.plan_invalidated;
+            || active_change_set_.plan_invalidated
+            || (active_change_set_.pose_revision != 0
+                && !has_categorized_pose_change);
         dirty.joints = active_change_set_.joints;
         dirty.controllers = active_change_set_.controllers;
         dirty.locators = active_change_set_.locators;
@@ -1336,7 +1366,7 @@ bool GraphSceneRuntime::dispatch_graph(vkkk::Context& context, bool capture)
                 std::string hierarchy_error;
                 (void)graph_context_.apply_transform_hierarchy(
                     &hierarchy_error);
-                graph_context_.scene_inputs().refresh();
+                (void)graph_context_.scene_inputs().refresh_pose_values();
             }
         }
         if (evaluation_plan_ == nullptr) {
@@ -1354,6 +1384,15 @@ bool GraphSceneRuntime::dispatch_graph(vkkk::Context& context, bool capture)
         diagnostics_.full_evaluation = active_dispatch_.full_evaluation;
         diagnostics_.dispatch_region_count =
             active_dispatch_.region_indices.size();
+        if (!capture && execution_plan_ready_
+            && active_dispatch_.region_indices.empty())
+        {
+            // A clean evaluation tick preserves the previously published
+            // host/device outputs. Validation and execution artifacts are
+            // structural and therefore need no per-frame work.
+            diagnostics_.clean_fast_path = true;
+            return true;
+        }
     }
     const auto validation = stage_.has_value()
         ? graph_context_.validate(*stage_)
@@ -1505,7 +1544,7 @@ bool GraphSceneRuntime::resolve_scene_input_node(
 {
     const std::string_view runtime_name =
         definition.implementation.runtime_name;
-    graph_context_.refresh_scene_inputs();
+    graph_context_.synchronize_scene_input_values();
 
     if (runtime_name
             == std::string{orlrig::kComputedJointsNodeDefinition})
@@ -3132,7 +3171,8 @@ bool GraphSceneRuntime::execute_orl_segment(
             return report_failure(
                 "solver segment is not present in the execution order");
         }
-        graph_context_.refresh_scene_inputs_preserving(preserve_locators);
+        graph_context_.synchronize_scene_input_values_preserving(
+            preserve_locators);
     }
     auto& execution = *segment.execution;
     const exec::GraphInputResolver deformer_input_resolver =
@@ -3735,7 +3775,7 @@ bool GraphSceneRuntime::execute_orl_segment(
                     }
                 }
             }
-            graph_context_.refresh_scene_inputs_preserving(
+            graph_context_.synchronize_scene_input_values_preserving(
                 preserve_locators);
             graph_context_.clear_computed_locators_device();
         }

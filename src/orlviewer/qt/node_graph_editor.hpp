@@ -289,6 +289,7 @@ private:
     ProjectSceneLoader project_scene_loader;
     orlgraph::GraphStage stage_ = orlgraph::GraphStage::Solver;
     std::size_t attached_graph_revision_ = 0;
+    std::size_t attached_scene_input_revision_ = 0;
     NodeColorTheme node_color_theme_ = NodeColorTheme::default_theme();
     std::optional<QString> graph_file_path_;
     const SceneInputCatalog* scene_input_catalog_ = nullptr;

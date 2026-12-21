@@ -503,10 +503,19 @@ void HierarchyOutliner::refresh()
     if (dragging_) {
         return;
     }
-    const auto current = collect_entries();
-    const bool rebuilt = !entries_equal(current);
-    if (rebuilt) {
-        rebuild(current);
+    const auto& document = components_.document();
+    const bool structure_changed =
+        inventory_revision_ != document.inventory_revision()
+        || relation_revision_ != document.relation_revision();
+    bool rebuilt = false;
+    if (structure_changed) {
+        const auto current = collect_entries();
+        rebuilt = !entries_equal(current);
+        if (rebuilt) {
+            rebuild(current);
+        }
+        inventory_revision_ = document.inventory_revision();
+        relation_revision_ = document.relation_revision();
     }
     if (rebuilt || selection_revision_ != selection_.revision()) {
         sync_selection();

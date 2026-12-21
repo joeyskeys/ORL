@@ -398,6 +398,7 @@ void NodeGraphEditor::set_graph(const orlgraph::GraphModule& module,
     registry_ = &registry_storage_;
     scene_graph_context_ = nullptr;
     attached_graph_revision_ = 0;
+    attached_scene_input_revision_ = 0;
     graph_file_path_.reset();
     clear_stage_layouts();
     nodes_.clear();
@@ -415,6 +416,7 @@ void NodeGraphEditor::set_graph(orlgraph::GraphModule& module,
     registry_ = &registry_storage_;
     scene_graph_context_ = nullptr;
     attached_graph_revision_ = 0;
+    attached_scene_input_revision_ = 0;
     graph_file_path_.reset();
     clear_stage_layouts();
     nodes_.clear();
@@ -430,12 +432,17 @@ void NodeGraphEditor::set_scene_graph_context(SceneGraphContext* context)
         registry_ = &registry_storage_;
         scene_input_catalog_ = nullptr;
         attached_graph_revision_ = 0;
+        attached_scene_input_revision_ = 0;
     } else {
         scene_graph_context_->ensure_stage_graphs();
         graph_ = &scene_graph_context_->stage_graph(stage_);
         registry_ = &scene_graph_context_->registry();
         scene_input_catalog_ = &scene_graph_context_->scene_inputs();
         attached_graph_revision_ = scene_graph_context_->graph_revision();
+        attached_scene_input_revision_ =
+            scene_graph_context_->scene_input_revision();
+        attached_scene_input_revision_ =
+            scene_graph_context_->scene_input_revision();
     }
     graph_file_path_.reset();
     clear_stage_layouts();
@@ -481,6 +488,7 @@ void NodeGraphEditor::new_project()
         registry_ = &registry_storage_;
         scene_input_catalog_ = nullptr;
         attached_graph_revision_ = 0;
+        attached_scene_input_revision_ = 0;
     }
 
     graph_file_path_.reset();
@@ -739,6 +747,8 @@ bool NodeGraphEditor::load_project_file()
         project_selection->sync_from_document();
     }
     attached_graph_revision_ = scene_graph_context_->graph_revision();
+    attached_scene_input_revision_ =
+        scene_graph_context_->scene_input_revision();
     graph_file_path_ = path;
     import_node_graph_layout(loaded.node_graph_layout);
     nodes_.clear();
@@ -1189,15 +1199,24 @@ void NodeGraphEditor::paste_nodes()
 
 void NodeGraphEditor::refresh_scene_inputs()
 {
+    bool graph_rebuilt = false;
     if (scene_graph_context_ != nullptr
         && attached_graph_revision_ != scene_graph_context_->graph_revision())
     {
         attached_graph_revision_ = scene_graph_context_->graph_revision();
         rebuild_view();
+        graph_rebuilt = true;
     }
-    refresh_find_controls();
-    position_find_controls();
-    position_frame_controls();
+    if (scene_graph_context_ != nullptr
+        && (graph_rebuilt
+            || attached_scene_input_revision_
+                != scene_graph_context_->scene_input_revision()))
+    {
+        attached_scene_input_revision_ =
+            scene_graph_context_->scene_input_revision();
+        refresh_find_controls();
+        position_find_controls();
+    }
 }
 
 void NodeGraphEditor::notify_graph_changed()

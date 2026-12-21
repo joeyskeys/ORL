@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -141,6 +142,11 @@ private:
     QPushButton* clear_transform_parent_button_ = nullptr;
     QLabel* draft_note_ = nullptr;
     QScrollArea* scroll_area_ = nullptr;
+    std::uint64_t observed_selection_revision_ = 0;
+    std::uint64_t observed_inventory_revision_ = 0;
+    std::uint64_t observed_relation_revision_ = 0;
+    std::uint64_t observed_authoring_input_revision_ = 0;
+    std::uint64_t observed_runtime_pose_revision_ = 0;
 };
 
 } // namespace ORL

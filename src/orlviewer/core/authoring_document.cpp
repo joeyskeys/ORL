@@ -41,6 +41,21 @@ bool is_identity_matrix(const glm::mat4& matrix) {
     return true;
 }
 
+bool matrices_equal(
+    const glm::mat4& lhs,
+    const glm::mat4& rhs,
+    float epsilon = 1.0e-6f)
+{
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) {
+            if (std::abs(lhs[column][row] - rhs[column][row]) > epsilon) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 glm::vec3 mirrored_position(
     const glm::vec3& position,
     MirrorAxis axis)
@@ -61,6 +76,46 @@ glm::vec3 mirrored_position(
 }
 
 } // namespace
+
+AuthoringDocument::ChangeJournal AuthoringDocument::take_change_journal() {
+    ChangeJournal result = std::move(pending_changes_);
+    pending_changes_ = {};
+    return result;
+}
+
+void AuthoringDocument::record_inventory_change() {
+    ++inventory_revision_;
+    pending_changes_.inventory_changed = true;
+    pending_changes_.generation = ++change_generation_;
+}
+
+void AuthoringDocument::record_relation_change() {
+    ++relation_revision_;
+    pending_changes_.relations_changed = true;
+    pending_changes_.generation = ++change_generation_;
+}
+
+void AuthoringDocument::record_authoring_change(ComponentId id) {
+    const auto* component = components_.find(id);
+    if (component == nullptr) {
+        return;
+    }
+    auto* ids = &pending_changes_.locators;
+    if (component->kind == orlrig::ComponentKind::Joint) {
+        ids = &pending_changes_.joints;
+    } else if (component->kind == orlrig::ComponentKind::Controller) {
+        ids = &pending_changes_.controllers;
+    }
+    if (!contains_id(*ids, id)) {
+        ids->push_back(id);
+    }
+    ++authoring_input_revision_;
+    pending_changes_.generation = ++change_generation_;
+}
+
+void AuthoringDocument::record_runtime_pose_change() {
+    ++runtime_pose_revision_;
+}
 
 void AuthoringDocument::clear() {
     std::vector<ComponentId> ids;
@@ -83,6 +138,8 @@ void AuthoringDocument::clear() {
     ++graph_revision_;
     ++selection_revision_;
     coordinate_frame_ = frame_gl;
+    record_inventory_change();
+    record_relation_change();
     touch_revision();
 }
 
@@ -124,6 +181,7 @@ AuthoringDocument::ComponentId AuthoringDocument::create_joint(
     if (!id) {
         set_error(error, "A component with that name already exists");
     } else {
+        record_inventory_change();
         touch_revision();
     }
     return id;
@@ -135,6 +193,7 @@ AuthoringDocument::ComponentId AuthoringDocument::create_joint(
 {
     const auto id = components_.create_joint(std::move(name), joint);
     if (id) {
+        record_inventory_change();
         touch_revision();
     }
     return id;
@@ -189,6 +248,7 @@ AuthoringDocument::ComponentId AuthoringDocument::create_locator_impl(
         set_error(error, "A component with that name already exists");
         return {};
     }
+    record_inventory_change();
     touch_revision();
 
     if (!create_default_controller) {
@@ -226,6 +286,7 @@ AuthoringDocument::ComponentId AuthoringDocument::create_controller(
         return {};
     }
     controller_shapes_.emplace(id.value, std::move(shape));
+    record_inventory_change();
     touch_revision();
     return id;
 }
@@ -252,6 +313,7 @@ AuthoringDocument::ComponentId AuthoringDocument::create_controller(
         return {};
     }
     controller_shapes_[id.value] = std::move(shape);
+    record_inventory_change();
     touch_revision();
     return id;
 }
@@ -261,6 +323,7 @@ AuthoringDocument::ComponentId AuthoringDocument::create_curve(
 {
     const auto id = components_.create_curve(std::move(name));
     if (id) {
+        record_inventory_change();
         touch_revision();
     }
     return id;
@@ -273,6 +336,7 @@ AuthoringDocument::ComponentId AuthoringDocument::create_weight(
     const auto id = components_.create_weight(
         std::move(name), std::move(weight));
     if (id) {
+        record_inventory_change();
         touch_revision();
     }
     return id;
@@ -285,6 +349,7 @@ AuthoringDocument::ComponentId AuthoringDocument::create_constraint(
     const auto id = components_.create_constraint(
         std::move(name), std::move(constraint));
     if (id) {
+        record_inventory_change();
         touch_revision();
     }
     return id;
@@ -297,6 +362,7 @@ AuthoringDocument::ComponentId AuthoringDocument::create_deformer(
     const auto id = components_.create_deformer(
         std::move(name), std::move(deformer));
     if (id) {
+        record_inventory_change();
         touch_revision();
     }
     return id;
@@ -324,6 +390,7 @@ bool AuthoringDocument::rename(
     if (!components_.rename(id, std::move(new_name))) {
         return set_error(error, "Unable to rename component");
     }
+    record_inventory_change();
     touch_revision();
     return true;
 }
@@ -425,6 +492,8 @@ bool AuthoringDocument::destroy(ComponentId id) {
     if (selected_components_.size() != old_selection_size) {
         ++selection_revision_;
     }
+    record_inventory_change();
+    record_relation_change();
     touch_revision();
     return true;
 }
@@ -556,6 +625,8 @@ bool AuthoringDocument::set_joint_parent(
     }
     updated.parent = parent_index;
     *child_value = updated;
+    record_relation_change();
+    record_authoring_change(child);
     touch_revision();
     return true;
 }
@@ -598,11 +669,17 @@ bool AuthoringDocument::set_joint_world_xform(
     {
         return set_error(error, "Joint transform is unavailable");
     }
+    const glm::mat4 previous_world =
+        orlrig::joint_world_matrix(packed, index);
+    if (matrices_equal(previous_world, world)) {
+        return true;
+    }
     if (!orlrig::write_joint_world_matrix(
             packed, index, world, *value))
     {
         return set_error(error, "Joint world transform cannot be decomposed");
     }
+    record_authoring_change(joint);
     touch_revision();
     return true;
 }
@@ -720,6 +797,7 @@ bool AuthoringDocument::attach_controller_impl(
             value->input_xform = glm::mat4{1.0f};
         }
     }
+    record_relation_change();
     touch_revision();
     return true;
 }
@@ -741,6 +819,7 @@ bool AuthoringDocument::detach_controller(ComponentId controller) {
         target_controllers_.erase(target_controller);
     }
     controller_attachments_.erase(found);
+    record_relation_change();
     touch_revision();
     return true;
 }
@@ -916,11 +995,21 @@ bool AuthoringDocument::set_controller_world_xform(
     }
     const auto* attachment = controller_attachment(controller);
     if (attachment == nullptr) {
+        if (matrices_equal(
+                value->xform * value->input_xform, world))
+        {
+            return true;
+        }
         value->input_xform = glm::inverse(value->xform) * world;
+        record_authoring_change(controller);
         touch_revision();
         return true;
     }
     if (attachment->target_kind == AttachmentTargetKind::Locator) {
+        const auto* locator = components_.locator(attachment->target);
+        if (locator != nullptr && matrices_equal(locator->xform, world)) {
+            return true;
+        }
         if (!set_locator_world_xform_internal(
                 attachment->target, world, true, false, error))
         {
@@ -930,13 +1019,30 @@ bool AuthoringDocument::set_controller_world_xform(
             &controller_attachments_.at(controller.value);
         mutable_attachment->xform = glm::mat4{1.0f};
         mutable_attachment->input_drives_target = true;
+        // The locator is the canonical runtime input for this attachment.
+        // The controller is also journaled for its packed representation, but
+        // dirty propagation must include the locator so graphs that read the
+        // IK target are dispatched and its packed value is refreshed.
+        record_authoring_change(attachment->target);
         sync_locator_controller(controller, world);
+        record_authoring_change(controller);
         touch_revision();
+        return true;
+    }
+    if (matrices_equal(
+            value->xform * value->input_xform, world))
+    {
         return true;
     }
     value->input_xform = glm::inverse(value->xform) * world;
     auto* mutable_attachment = &controller_attachments_.at(controller.value);
     mutable_attachment->input_drives_target = true;
+    // A controller edit is applied to the attached target at the beginning
+    // of the next evaluation tick. Journal the target as well as the
+    // controller so both controller-driven and direct target graph inputs
+    // receive the same dirty event.
+    record_authoring_change(attachment->target);
+    record_authoring_change(controller);
     touch_revision();
     return true;
 }
@@ -952,8 +1058,14 @@ bool AuthoringDocument::set_controller_setup_world_xform(
     }
     auto* attachment = controller_attachment(controller);
     if (attachment == nullptr) {
+        if (matrices_equal(value->xform, world)
+            && is_identity_matrix(value->input_xform))
+        {
+            return true;
+        }
         value->xform = world;
         value->input_xform = glm::mat4{1.0f};
+        record_authoring_change(controller);
         touch_revision();
         return true;
     }
@@ -967,7 +1079,9 @@ bool AuthoringDocument::set_controller_setup_world_xform(
             &controller_attachments_.at(controller.value);
         mutable_attachment->xform = glm::mat4{1.0f};
         mutable_attachment->input_drives_target = false;
+        record_authoring_change(attachment->target);
         sync_locator_controller(controller, world);
+        record_authoring_change(controller);
         touch_revision();
         return true;
     }
@@ -977,11 +1091,13 @@ bool AuthoringDocument::set_controller_setup_world_xform(
     value->xform = world;
     value->input_xform = glm::mat4{1.0f};
     attachment->input_drives_target = false;
+    record_authoring_change(controller);
     touch_revision();
     return true;
 }
 
 bool AuthoringDocument::apply_controller_inputs(std::string* error) {
+    bool changed = false;
     for (const auto& [controller_id, attachment] : controller_attachments_) {
         if (!attachment.input_drives_target) {
             continue;
@@ -1009,13 +1125,23 @@ bool AuthoringDocument::apply_controller_inputs(std::string* error) {
             controller->xform * controller->input_xform;
         const glm::mat4 target_world =
             controller_world * glm::inverse(attachment.xform);
+        glm::mat4 previous_world{1.0f};
+        if (target_world_xform(attachment.target, previous_world)
+            && matrices_equal(previous_world, target_world))
+        {
+            continue;
+        }
         if (!set_target_world_xform(
                 attachment.target, target_world, error))
         {
             return false;
         }
+        changed = true;
     }
-    touch_revision();
+    if (changed) {
+        record_runtime_pose_change();
+        touch_revision();
+    }
     return true;
 }
 
@@ -1086,6 +1212,8 @@ bool AuthoringDocument::bind_transform_parent(
     const bool result = components_.set_transform_parent(
         std::move(relation), error);
     if (result) {
+        record_relation_change();
+        record_authoring_change(child);
         touch_revision();
     }
     return result;
@@ -1125,6 +1253,8 @@ bool AuthoringDocument::clear_transform_parent(
     if (maintain_world) {
         child_value->xform = world;
     }
+    record_relation_change();
+    record_authoring_change(child);
     touch_revision();
     return true;
 }
@@ -1699,9 +1829,15 @@ bool AuthoringDocument::set_target_world_xform(
     {
         return set_error(error, "Joint transform is unavailable");
     }
+    if (matrices_equal(
+            orlrig::joint_world_matrix(packed, index), world))
+    {
+        return true;
+    }
     if (!orlrig::write_joint_world_matrix(packed, index, world, *joint)) {
         return set_error(error, "Joint world transform cannot be decomposed");
     }
+    record_runtime_pose_change();
     return true;
 }
 
@@ -1715,6 +1851,9 @@ bool AuthoringDocument::set_locator_world_xform_internal(
     auto* value = components_.locator(locator);
     if (value == nullptr) {
         return set_error(error, "Locator transform is unavailable");
+    }
+    if (matrices_equal(value->xform, world)) {
+        return true;
     }
     const auto attached = attached_controller(locator);
     const auto* attachment = attached
@@ -1763,6 +1902,11 @@ bool AuthoringDocument::set_locator_world_xform_internal(
         // introduce an independent setup or input offset.
         mutable_attachment->xform = glm::mat4{1.0f};
         sync_locator_controller(attached, world);
+    }
+    if (driven_write) {
+        record_runtime_pose_change();
+    } else {
+        record_authoring_change(locator);
     }
     touch_revision();
     return true;

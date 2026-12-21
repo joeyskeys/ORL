@@ -52,6 +52,19 @@ std::size_t align_up(std::size_t value, std::size_t alignment) {
         : value + padding;
 }
 
+std::uint64_t combine_revisions(
+    std::uint64_t first,
+    std::uint64_t second,
+    std::uint64_t third)
+{
+    std::uint64_t result = first;
+    result ^= second + 0x9e3779b97f4a7c15ull
+        + (result << 6) + (result >> 2);
+    result ^= third + 0x9e3779b97f4a7c15ull
+        + (result << 6) + (result >> 2);
+    return result == 0 ? 1 : result;
+}
+
 } // namespace
 
 SceneInputCatalog::SceneInputCatalog(vkkk::Scene& scene,
@@ -72,6 +85,9 @@ void SceneInputCatalog::set_coordinate_frame_revision(
         return;
     }
     coordinate_frame_revision_ = revision;
+    packed_joint_source_revision_ = 0;
+    packed_locator_source_revision_ = 0;
+    packed_controller_source_revision_ = 0;
     packed_solver_inputs.ready = false;
     persistent_device_state_ = false;
     ++packed_solver_inputs.version;
@@ -90,6 +106,131 @@ void SceneInputCatalog::refresh() {
     pack_controllers();
     prepare_packed_inputs();
     add_descriptors();
+}
+
+bool SceneInputCatalog::refresh_pose_values()
+{
+    // Keep the catalog topology and descriptor storage untouched. The pack
+    // functions are revision-gated, so this path only rebuilds the source
+    // values whose semantic revisions changed and then republishes the
+    // changed packed ranges.
+    if (!pack_joints() || !pack_locators() || !pack_controllers()) {
+        return false;
+    }
+    packed_solver_inputs.ready = false;
+    return prepare_packed_inputs();
+}
+
+bool SceneInputCatalog::refresh_pose_values(
+    const std::vector<ComponentId>& joints,
+    const std::vector<ComponentId>& locators,
+    const std::vector<ComponentId>& controllers)
+{
+    const auto find_index = [](
+        const std::vector<ComponentId>& ids,
+        ComponentId id) -> std::optional<std::size_t> {
+        const auto found = std::find(ids.begin(), ids.end(), id);
+        if (found == ids.end()) {
+            return std::nullopt;
+        }
+        return static_cast<std::size_t>(
+            std::distance(ids.begin(), found));
+    };
+
+    // A value-only update is valid only while the catalog layout is stable.
+    // Let the caller fall back to the full refresh if an edit changed the
+    // component inventory or packed ordering.
+    if (components_.rigging().packed_joint_ids() != joint_ids_
+        || components_.rigging().packed_locator_ids() != locator_ids_)
+    {
+        return false;
+    }
+    for (const ComponentId id : joints) {
+        if (!find_index(joint_ids_, id).has_value()
+            || components_.joint(id) == nullptr)
+        {
+            return false;
+        }
+    }
+    for (const ComponentId id : locators) {
+        if (!find_index(locator_ids_, id).has_value()
+            || components_.locator(id) == nullptr)
+        {
+            return false;
+        }
+    }
+    for (const ComponentId id : controllers) {
+        if (!find_index(controller_ids_, id).has_value()
+            || components_.controller(id) == nullptr)
+        {
+            return false;
+        }
+    }
+
+    bool changed = false;
+    for (const ComponentId id : joints) {
+        const auto index = *find_index(joint_ids_, id);
+        const auto* joint = components_.joint(id);
+        auto* destination = static_cast<std::byte*>(joints_.data())
+            + index * orlrig::kJointStride;
+        if (std::memcmp(destination, joint, orlrig::kJointStride) != 0) {
+            if (computed_joints_device_.has_value()) {
+                clear_computed_joints_device();
+            }
+            std::memcpy(destination, joint, orlrig::kJointStride);
+            changed = true;
+        }
+    }
+    for (const ComponentId id : locators) {
+        const auto index = *find_index(locator_ids_, id);
+        const auto* locator = components_.locator(id);
+        double values[orlrig::kLocatorStride / sizeof(double)]{};
+        orlrig::pack_xform(*locator, values);
+        auto* destination = static_cast<std::byte*>(locators_.data())
+            + index * orlrig::kLocatorStride;
+        if (std::memcmp(
+                destination, values, orlrig::kLocatorStride) != 0)
+        {
+            if (computed_locators_device_.has_value()) {
+                clear_computed_locators_device();
+            }
+            std::memcpy(destination, values, orlrig::kLocatorStride);
+            changed = true;
+        }
+    }
+    for (const ComponentId id : controllers) {
+        const auto index = *find_index(controller_ids_, id);
+        const auto* controller = components_.controller(id);
+        auto resolved = *controller;
+        resolved.xform = components_.controller_world_xform(id);
+        double values[orlrig::kMatrixStride / sizeof(double)]{};
+        orlrig::pack_xform(resolved, values);
+        auto* destination = static_cast<std::byte*>(controllers_.data())
+            + index * orlrig::kMatrixStride;
+        if (std::memcmp(
+                destination, values, orlrig::kMatrixStride) != 0)
+        {
+            std::memcpy(destination, values, orlrig::kMatrixStride);
+            changed = true;
+        }
+    }
+
+    const auto& document = components_.document();
+    const auto source_revision = combine_revisions(
+        document.inventory_revision(),
+        document.authoring_input_revision(),
+        document.runtime_pose_revision());
+    packed_joint_source_revision_ = source_revision;
+    packed_locator_source_revision_ = source_revision;
+    packed_controller_source_revision_ = source_revision;
+    if (!changed) {
+        return packed_solver_inputs.ready || prepare_packed_inputs();
+    }
+
+    // prepare_packed_inputs compares the updated source arrays against the
+    // persistent arena and emits dirty ranges for only the changed records.
+    packed_solver_inputs.ready = false;
+    return prepare_packed_inputs();
 }
 
 const SceneInputDescriptor* SceneInputCatalog::find(
@@ -1530,6 +1671,14 @@ exec::PackedBufferView SceneInputCatalog::packed_view(
 }
 
 bool SceneInputCatalog::pack_joints() {
+    const auto& document = components_.document();
+    const std::uint64_t source_revision = combine_revisions(
+        document.inventory_revision(),
+        document.authoring_input_revision(),
+        document.runtime_pose_revision());
+    if (packed_joint_source_revision_ == source_revision) {
+        return true;
+    }
     const auto previous_ids = joint_ids_;
     joint_ids_ = components_.packed_joint_ids();
     packed_joint_ids_ = joint_ids_;
@@ -1542,6 +1691,7 @@ bool SceneInputCatalog::pack_joints() {
         return false;
     }
     if (packed.empty()) {
+        packed_joint_source_revision_ = source_revision;
         return true;
     }
     const std::size_t bytes = packed.size() * orlrig::kJointStride;
@@ -1550,6 +1700,7 @@ bool SceneInputCatalog::pack_joints() {
             static_cast<const exec::OrlBuffer&>(joints_).data(),
             packed.data(), bytes) == 0)
     {
+        packed_joint_source_revision_ = source_revision;
         return true;
     }
     // A host edit supersedes a previously published device result. Do not
@@ -1559,10 +1710,19 @@ bool SceneInputCatalog::pack_joints() {
         clear_computed_joints_device();
     }
     std::memcpy(joints_.data(), packed.data(), bytes);
+    packed_joint_source_revision_ = source_revision;
     return true;
 }
 
 bool SceneInputCatalog::pack_locators() {
+    const auto& document = components_.document();
+    const std::uint64_t source_revision = combine_revisions(
+        document.inventory_revision(),
+        document.authoring_input_revision(),
+        document.runtime_pose_revision());
+    if (packed_locator_source_revision_ == source_revision) {
+        return true;
+    }
     const auto previous_ids = locator_ids_;
     locator_ids_ = components_.packed_locator_ids();
     if (locator_ids_ != previous_ids) {
@@ -1587,16 +1747,26 @@ bool SceneInputCatalog::pack_locators() {
                 static_cast<const exec::OrlBuffer&>(locators_).data(),
                 values.data(), bytes) == 0))
     {
+        packed_locator_source_revision_ = source_revision;
         return true;
     }
     if (computed_locators_device_.has_value()) {
         clear_computed_locators_device();
     }
     std::memcpy(locators_.data(), values.data(), bytes);
+    packed_locator_source_revision_ = source_revision;
     return true;
 }
 
 bool SceneInputCatalog::pack_controllers() {
+    const auto& document = components_.document();
+    const std::uint64_t source_revision = combine_revisions(
+        document.inventory_revision(),
+        document.authoring_input_revision(),
+        document.runtime_pose_revision());
+    if (packed_controller_source_revision_ == source_revision) {
+        return true;
+    }
     std::vector<std::pair<std::string, ComponentId>> controllers;
     components_.for_each([&controllers](const Component& component) {
         if (component.kind == ComponentKind::Controller) {
@@ -1638,9 +1808,11 @@ bool SceneInputCatalog::pack_controllers() {
                 static_cast<const exec::OrlBuffer&>(controllers_).data(),
                 values.data(), bytes) == 0))
     {
+        packed_controller_source_revision_ = source_revision;
         return true;
     }
     std::memcpy(controllers_.data(), values.data(), bytes);
+    packed_controller_source_revision_ = source_revision;
     return true;
 }
 

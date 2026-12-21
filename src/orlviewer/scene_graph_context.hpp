@@ -36,6 +36,7 @@ struct ChangeSet {
 
     bool empty() const {
         return !full_evaluation && !plan_invalidated
+            && pose_revision == 0
             && joints.empty() && controllers.empty() && locators.empty();
     }
 };
@@ -96,6 +97,18 @@ public:
     std::size_t scene_input_revision() const {
         return scene_inputs_.revision();
     }
+    std::uint64_t inventory_revision() const {
+        return document().inventory_revision();
+    }
+    std::uint64_t relation_revision() const {
+        return document().relation_revision();
+    }
+    std::uint64_t authoring_input_revision() const {
+        return document().authoring_input_revision();
+    }
+    std::uint64_t runtime_pose_revision() const {
+        return document().runtime_pose_revision();
+    }
     ChangeSet take_change_set();
 
     orlgraph::GraphModule& graph() { return graph_; }
@@ -140,8 +153,21 @@ public:
 
     SceneInputCatalog& scene_inputs() { return scene_inputs_; }
     const SceneInputCatalog& scene_inputs() const { return scene_inputs_; }
+    // Forced compatibility refresh for integrations that mutate component
+    // payloads directly instead of using AuthoringDocument setters.
     void refresh_scene_inputs();
     void refresh_scene_inputs_preserving(
+        const std::vector<ComponentId>& preserve_locators);
+    // Compatibility name for value-only synchronization. Clean semantic
+    // revisions are a no-op; this never rebuilds the scene-input catalog.
+    void synchronize_scene_inputs();
+    void synchronize_scene_inputs_preserving(
+        const std::vector<ComponentId>& preserve_locators);
+    // Eval-mode value propagation. The catalog/layout and graph descriptors
+    // are expected to have been built when evaluation was enabled; only pose
+    // values and packed dirty ranges are updated after that point.
+    void synchronize_scene_input_values();
+    void synchronize_scene_input_values_preserving(
         const std::vector<ComponentId>& preserve_locators);
     bool ensure_hierarchy_plan(std::string* error = nullptr);
     const std::optional<orlrig::HierarchyPlan>& hierarchy_plan() const {
@@ -269,8 +295,11 @@ private:
     std::size_t evaluation_signature(orlgraph::GraphStage stage) const;
     std::map<std::uint64_t, std::size_t> capture_pose_snapshot() const;
     void invalidate_evaluation_plan();
-    void update_change_set();
+    void update_change_set(bool force_compatibility_scan = false);
     void mark_plan_invalidated();
+    void refresh_scene_inputs_impl(
+        const std::vector<ComponentId>& preserve_locators,
+        bool force_compatibility_scan);
 
     struct PoseBlueprint {
         struct JointChannel {
@@ -333,6 +362,17 @@ private:
     std::optional<PoseBlueprint> pose_blueprint_;
     std::size_t observed_topology_signature_ = 0;
     std::size_t observed_scene_input_revision_ = 0;
+    std::uint64_t observed_document_revision_ = 0;
+    std::uint64_t observed_inventory_revision_ = 0;
+    std::uint64_t observed_relation_revision_ = 0;
+    std::uint64_t observed_authoring_input_revision_ = 0;
+    std::uint64_t observed_runtime_pose_revision_ = 0;
+    std::uint64_t synchronized_inventory_revision_ = 0;
+    std::uint64_t synchronized_relation_revision_ = 0;
+    std::uint64_t synchronized_authoring_input_revision_ = 0;
+    std::uint64_t synchronized_runtime_pose_revision_ = 0;
+    std::uint64_t synchronized_scene_revision_ = 0;
+    std::uint64_t synchronized_coordinate_frame_revision_ = 0;
 };
 
 } // namespace ORL

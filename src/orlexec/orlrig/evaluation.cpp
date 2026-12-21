@@ -3,6 +3,7 @@
 #include "graph_validation.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <functional>
 #include <iterator>
 #include <utility>
@@ -427,6 +428,206 @@ bool resource_intersects(const SolverRegion& left,
         }
     }
     return false;
+}
+
+DynamicRegionMask make_region_mask(std::size_t region_count)
+{
+    return DynamicRegionMask{
+        std::vector<std::uint64_t>((region_count + 63) / 64, 0)};
+}
+
+void set_region_bit(DynamicRegionMask* mask, std::size_t index)
+{
+    const std::size_t word = index / 64;
+    if (word >= mask->words.size()) {
+        mask->words.resize(word + 1, 0);
+    }
+    mask->words[word] |= std::uint64_t{1} << (index % 64);
+}
+
+bool region_bit(const DynamicRegionMask& mask, std::size_t index)
+{
+    const std::size_t word = index / 64;
+    return word < mask.words.size()
+        && (mask.words[word] & (std::uint64_t{1} << (index % 64))) != 0;
+}
+
+void union_region_mask(
+    DynamicRegionMask* destination, const DynamicRegionMask& source)
+{
+    if (destination->words.size() < source.words.size()) {
+        destination->words.resize(source.words.size(), 0);
+    }
+    for (std::size_t word = 0; word < source.words.size(); ++word) {
+        destination->words[word] |= source.words[word];
+    }
+}
+
+std::size_t region_bit_count(const DynamicRegionMask& mask)
+{
+    std::size_t result = 0;
+    for (const std::uint64_t word : mask.words) {
+        result += static_cast<std::size_t>(std::popcount(word));
+    }
+    return result;
+}
+
+void add_seed(std::map<std::uint64_t, DynamicRegionMask>* seeds,
+    ComponentId id, std::size_t region_index, std::size_t region_count)
+{
+    auto found = seeds->try_emplace(
+        id.value, make_region_mask(region_count)).first;
+    set_region_bit(&found->second, region_index);
+}
+
+void compile_dirty_dispatch_metadata(EvaluationPlan* plan)
+{
+    const std::size_t region_count = plan->regions.size();
+    plan->joint_seed_masks.clear();
+    plan->controller_seed_masks.clear();
+    plan->locator_seed_masks.clear();
+    plan->global_region_mask = make_region_mask(region_count);
+    plan->stateful_region_mask = make_region_mask(region_count);
+    plan->sparse_unsupported_mask = make_region_mask(region_count);
+
+    for (std::size_t index = 0; index < region_count; ++index) {
+        const auto& region = plan->regions[index];
+        for (const ComponentId id : region.read_joints) {
+            add_seed(
+                &plan->joint_seed_masks, id, index, region_count);
+        }
+        for (const ComponentId id : region.affected_joints) {
+            add_seed(
+                &plan->joint_seed_masks, id, index, region_count);
+        }
+        for (const ComponentId id : region.read_controllers) {
+            add_seed(
+                &plan->controller_seed_masks, id, index, region_count);
+        }
+        for (const ComponentId id : region.read_locators) {
+            add_seed(
+                &plan->locator_seed_masks, id, index, region_count);
+        }
+        for (const ComponentId id : region.write_locators) {
+            add_seed(
+                &plan->locator_seed_masks, id, index, region_count);
+        }
+        if (region.global) {
+            set_region_bit(&plan->global_region_mask, index);
+        }
+        if (region.stateful) {
+            set_region_bit(&plan->stateful_region_mask, index);
+        }
+        if (!region.supports_sparse_dispatch) {
+            set_region_bit(&plan->sparse_unsupported_mask, index);
+        }
+    }
+
+    // A dirty transform parent makes all descendant locators dirty. Fold
+    // those locator seeds into both input categories because the caller's
+    // dirty list determines whether a parent is presented as a joint or
+    // locator.
+    for (const auto& [parent_value, children] : plan->transform_children) {
+        DynamicRegionMask descendants = make_region_mask(region_count);
+        std::vector<ComponentId> pending = children;
+        for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
+            const ComponentId child = pending[cursor];
+            const auto locator_seed =
+                plan->locator_seed_masks.find(child.value);
+            if (locator_seed != plan->locator_seed_masks.end()) {
+                union_region_mask(&descendants, locator_seed->second);
+            }
+            const auto nested = plan->transform_children.find(child.value);
+            if (nested == plan->transform_children.end()) {
+                continue;
+            }
+            for (const ComponentId nested_child : nested->second) {
+                if (std::find(
+                        pending.begin(), pending.end(), nested_child)
+                    == pending.end())
+                {
+                    pending.push_back(nested_child);
+                }
+            }
+        }
+        auto joint = plan->joint_seed_masks.try_emplace(parent_value,
+            make_region_mask(region_count)).first;
+        union_region_mask(&joint->second, descendants);
+        auto locator = plan->locator_seed_masks.try_emplace(parent_value,
+            make_region_mask(region_count)).first;
+        union_region_mask(&locator->second, descendants);
+    }
+
+    std::vector<DynamicRegionMask> forward_closure(
+        region_count, make_region_mask(region_count));
+    std::vector<DynamicRegionMask> dependency_closure(
+        region_count, make_region_mask(region_count));
+    for (std::size_t index = 0; index < region_count; ++index) {
+        set_region_bit(&forward_closure[index], index);
+        set_region_bit(&dependency_closure[index], index);
+        for (const std::size_t dependency :
+             plan->regions[index].dependencies)
+        {
+            if (dependency < region_count) {
+                set_region_bit(&dependency_closure[dependency], index);
+                if (dependency < index) {
+                    set_region_bit(&forward_closure[dependency], index);
+                }
+            }
+        }
+        for (std::size_t previous = 0; previous < index; ++previous) {
+            const auto& prior = plan->regions[previous];
+            const auto& region = plan->regions[index];
+            if (intersects(prior.affected_joints, region.read_joints)
+                || intersects(
+                    prior.affected_joints, region.affected_joints)
+                || resource_intersects(prior, region))
+            {
+                set_region_bit(&forward_closure[previous], index);
+            }
+        }
+    }
+    for (std::size_t via = 0; via < region_count; ++via) {
+        for (std::size_t source = 0; source < region_count; ++source) {
+            if (region_bit(forward_closure[source], via)) {
+                union_region_mask(
+                    &forward_closure[source], forward_closure[via]);
+            }
+            if (region_bit(dependency_closure[source], via)) {
+                union_region_mask(&dependency_closure[source],
+                    dependency_closure[via]);
+            }
+        }
+    }
+    plan->successor_closure_masks.assign(
+        region_count, make_region_mask(region_count));
+    for (std::size_t source = 0; source < region_count; ++source) {
+        for (std::size_t forward = 0; forward < region_count; ++forward) {
+            if (region_bit(forward_closure[source], forward)) {
+                union_region_mask(
+                    &plan->successor_closure_masks[source],
+                    dependency_closure[forward]);
+            }
+        }
+    }
+
+    std::map<orlgraph::StableId, std::size_t> indices;
+    for (std::size_t index = 0; index < region_count; ++index) {
+        indices.emplace(plan->regions[index].node_id, index);
+    }
+    plan->batch_region_indices.clear();
+    plan->batch_region_indices.reserve(plan->batches.size());
+    for (const auto& batch : plan->batches) {
+        std::vector<std::size_t> dense_batch;
+        dense_batch.reserve(batch.size());
+        for (const auto& node_id : batch) {
+            const auto found = indices.find(node_id);
+            if (found != indices.end()) {
+                dense_batch.push_back(found->second);
+            }
+        }
+        plan->batch_region_indices.push_back(std::move(dense_batch));
+    }
 }
 
 void build_packed_indices(const ComponentStore& components,
@@ -1316,6 +1517,7 @@ EvaluationPlanCompileResult compile_evaluation_plan(
         }
         return result;
     }
+    compile_dirty_dispatch_metadata(&plan);
     result.plan = std::move(plan);
     return result;
 }
@@ -1328,116 +1530,41 @@ DynamicDispatchPlan build_dynamic_dispatch_plan(
     if (dirty.empty() && !plan.stateful_evaluation_required) {
         return result;
     }
-    std::vector<ComponentId> effective_joints = dirty.joints;
-    std::vector<ComponentId> effective_locators = dirty.locators;
-    std::vector<ComponentId> pending_parents;
-    pending_parents.reserve(
-        effective_joints.size() + effective_locators.size());
-    pending_parents.insert(
-        pending_parents.end(),
-        effective_joints.begin(), effective_joints.end());
-    pending_parents.insert(
-        pending_parents.end(),
-        effective_locators.begin(), effective_locators.end());
-    for (std::size_t cursor = 0;
-         cursor < pending_parents.size(); ++cursor)
-    {
-        const auto found = plan.transform_children.find(
-            pending_parents[cursor].value);
-        if (found == plan.transform_children.end()) {
-            continue;
-        }
-        for (const ComponentId child : found->second) {
-            if (std::find(
-                    effective_locators.begin(),
-                    effective_locators.end(), child)
-                == effective_locators.end())
-            {
-                effective_locators.push_back(child);
-                pending_parents.push_back(child);
-            }
-        }
-    }
-    std::vector<bool> selected(plan.regions.size(), false);
+    DynamicRegionMask selected = make_region_mask(plan.regions.size());
     if (dirty.empty() || dirty.full_evaluation
         || plan.full_evaluation_required
         || plan.stateful_evaluation_required)
     {
         result.full_evaluation = true;
         for (std::size_t index = 0; index < plan.regions.size(); ++index) {
-            selected[index] = true;
+            set_region_bit(&selected, index);
         }
     } else {
-        for (std::size_t index = 0; index < plan.regions.size(); ++index) {
-            const auto& region = plan.regions[index];
-            bool is_dirty = region.global;
-            if (!effective_joints.empty()) {
-                is_dirty = is_dirty
-                    || intersects(region.affected_joints, effective_joints)
-                    || intersects(region.read_joints, effective_joints);
-            }
-            if (!dirty.controllers.empty()) {
-                is_dirty = is_dirty
-                    || intersects(region.read_controllers,
-                        dirty.controllers);
-            }
-            if (!effective_locators.empty()) {
-                is_dirty = is_dirty
-                    || intersects(region.read_locators, effective_locators)
-                    || intersects(
-                        region.write_locators, effective_locators);
-            }
-            for (const std::size_t dependency : region.dependencies) {
-                if (dependency < selected.size() && selected[dependency]) {
-                    is_dirty = true;
-                    break;
+        selected = plan.global_region_mask;
+        const auto add_component_seeds = [&](
+            const auto& masks, const std::vector<ComponentId>& ids) {
+            for (const ComponentId id : ids) {
+                const auto found = masks.find(id.value);
+                if (found != masks.end()) {
+                    union_region_mask(&selected, found->second);
                 }
             }
-            if (!is_dirty) {
-                for (std::size_t previous = 0; previous < index; ++previous) {
-                    if (!selected[previous]) {
-                        continue;
-                    }
-                    const auto& prior = plan.regions[previous];
-                    if (intersects(prior.affected_joints,
-                            region.read_joints)
-                        || intersects(prior.affected_joints,
-                            region.affected_joints)
-                        || resource_intersects(prior, region))
-                    {
-                        is_dirty = true;
-                        break;
-                    }
-                }
-            }
-            selected[index] = is_dirty;
-        }
-        bool closure_changed = true;
-        while (closure_changed) {
-            closure_changed = false;
-            for (std::size_t index = 0;
-                 index < plan.regions.size(); ++index)
-            {
-                if (selected[index]) {
-                    continue;
-                }
-                const auto& region = plan.regions[index];
-                const bool dependency_selected =
-                    std::any_of(
-                        region.dependencies.begin(),
-                        region.dependencies.end(),
-                        [&](std::size_t dependency) {
-                            return dependency < selected.size()
-                                && selected[dependency];
-                        });
-                if (dependency_selected) {
-                    selected[index] = true;
-                    closure_changed = true;
-                }
+        };
+        add_component_seeds(plan.joint_seed_masks, dirty.joints);
+        add_component_seeds(
+            plan.controller_seed_masks, dirty.controllers);
+        add_component_seeds(plan.locator_seed_masks, dirty.locators);
+
+        const DynamicRegionMask seeds = selected;
+        for (std::size_t index = 0;
+             index < plan.successor_closure_masks.size(); ++index)
+        {
+            if (region_bit(seeds, index)) {
+                union_region_mask(
+                    &selected, plan.successor_closure_masks[index]);
             }
         }
-        const std::size_t selected_count = static_cast<std::size_t>(
-            std::count(selected.begin(), selected.end(), true));
+        const std::size_t selected_count = region_bit_count(selected);
         const double density = plan.regions.empty()
             ? 0.0
             : static_cast<double>(selected_count)
@@ -1446,25 +1573,19 @@ DynamicDispatchPlan build_dynamic_dispatch_plan(
             && density > std::clamp(full_evaluation_threshold, 0.0, 1.0))
         {
             result.full_evaluation = true;
-            std::fill(selected.begin(), selected.end(), true);
+            for (std::size_t index = 0;
+                 index < plan.regions.size(); ++index)
+            {
+                set_region_bit(&selected, index);
+            }
         }
     }
 
-    for (const auto& batch : plan.batches) {
+    for (const auto& batch : plan.batch_region_indices) {
         std::vector<std::size_t> level;
-        for (const auto& node_id : batch) {
-            const auto found = std::find_if(plan.regions.begin(),
-                plan.regions.end(),
-                [&](const SolverRegion& region) {
-                    return region.node_id == node_id;
-                });
-            if (found == plan.regions.end()) {
-                continue;
-            }
-            const auto index = static_cast<std::size_t>(
-                std::distance(plan.regions.begin(), found));
-            if (index < selected.size() && selected[index])
-            {
+        for (const std::size_t index : batch) {
+            if (index < plan.regions.size()
+                && region_bit(selected, index)) {
                 level.push_back(index);
             }
         }
@@ -1500,7 +1621,7 @@ DynamicDispatchPlan build_cuda_dispatch_plan(
         result.region_indices.begin(), result.region_indices.end(),
         [&](std::uint32_t index) {
             return index >= plan.regions.size()
-                || !plan.regions[index].supports_sparse_dispatch;
+                || region_bit(plan.sparse_unsupported_mask, index);
         });
     if (!sparse_unsupported) {
         return result;
@@ -1510,17 +1631,11 @@ DynamicDispatchPlan build_cuda_dispatch_plan(
     result.levels.clear();
     result.region_indices.clear();
     result.cuda_ranges.clear();
-    for (const auto& batch : plan.batches) {
+    for (const auto& batch : plan.batch_region_indices) {
         std::vector<std::size_t> level;
-        for (const auto& node_id : batch) {
-            const auto found = std::find_if(plan.regions.begin(),
-                plan.regions.end(),
-                [&](const SolverRegion& region) {
-                    return region.node_id == node_id;
-                });
-            if (found != plan.regions.end()) {
-                level.push_back(static_cast<std::size_t>(
-                    std::distance(plan.regions.begin(), found)));
+        for (const std::size_t index : batch) {
+            if (index < plan.regions.size()) {
+                level.push_back(index);
             }
         }
         if (!level.empty()) {

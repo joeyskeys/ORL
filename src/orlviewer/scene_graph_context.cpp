@@ -431,12 +431,175 @@ const orlgraph::GraphModule& SceneGraphContext::stage_graph(
 
 void SceneGraphContext::refresh_scene_inputs()
 {
-    refresh_scene_inputs_preserving({});
+    refresh_scene_inputs_impl({}, true);
 }
 
 void SceneGraphContext::refresh_scene_inputs_preserving(
     const std::vector<ComponentId>& preserve_locators)
 {
+    refresh_scene_inputs_impl(preserve_locators, true);
+}
+
+void SceneGraphContext::synchronize_scene_inputs()
+{
+    synchronize_scene_input_values();
+}
+
+void SceneGraphContext::synchronize_scene_inputs_preserving(
+    const std::vector<ComponentId>& preserve_locators)
+{
+    synchronize_scene_input_values_preserving(preserve_locators);
+}
+
+void SceneGraphContext::synchronize_scene_input_values()
+{
+    synchronize_scene_input_values_preserving({});
+}
+
+void SceneGraphContext::synchronize_scene_input_values_preserving(
+    const std::vector<ComponentId>& preserve_locators)
+{
+    const auto& authored_document = components_.document();
+    const bool layout_changed =
+        synchronized_inventory_revision_
+            != authored_document.inventory_revision()
+        || synchronized_relation_revision_
+            != authored_document.relation_revision()
+        || synchronized_scene_revision_ != authored_document.scene().revision()
+        || synchronized_coordinate_frame_revision_
+            != coordinate_frame_revision_;
+    if (layout_changed) {
+        // A structural edit is outside the eval-mode posing contract. Keep a
+        // safe compatibility path for integrations that mutate the document
+        // directly, but do the expensive catalog rebuild only in that case.
+        refresh_scene_inputs_impl(preserve_locators, false);
+        return;
+    }
+
+    const bool authoring_changed =
+        synchronized_authoring_input_revision_
+            != authored_document.authoring_input_revision();
+    const bool runtime_changed =
+        synchronized_runtime_pose_revision_
+            != authored_document.runtime_pose_revision();
+    if (!authoring_changed && !runtime_changed) {
+        update_change_set();
+        return;
+    }
+
+    std::vector<ComponentId> effective_preserve = preserve_locators;
+    if (scene_inputs_.computed_locators_device().has_value()) {
+        for (const ComponentId id :
+             components_.rigging().packed_locator_ids())
+        {
+            if (std::find(
+                    effective_preserve.begin(),
+                    effective_preserve.end(), id)
+                == effective_preserve.end())
+            {
+                effective_preserve.push_back(id);
+            }
+        }
+    }
+    std::string hierarchy_error;
+    (void)apply_transform_hierarchy_preserving(
+        effective_preserve, &hierarchy_error);
+
+    // Consume the journal after the hierarchy base is current. This keeps
+    // the dirty component set aligned with the value buffers while avoiding
+    // the old full pose snapshot scan on every clean eval frame.
+    update_change_set();
+
+    std::vector<ComponentId> dirty_joints = pending_changes_.joints;
+    std::vector<ComponentId> dirty_locators = pending_changes_.locators;
+    std::vector<ComponentId> dirty_controllers = pending_changes_.controllers;
+    bool values_refreshed = false;
+    if (runtime_changed || (dirty_joints.empty()
+            && dirty_locators.empty() && dirty_controllers.empty()))
+    {
+        values_refreshed = scene_inputs_.refresh_pose_values();
+    } else {
+        // A hierarchy edit can change the world-space value of every
+        // descendant locator. Locator-attached controllers resolve that
+        // value too, so refresh those value sections together while keeping
+        // the catalog descriptors and graph topology untouched.
+        if (!dirty_joints.empty() || !dirty_locators.empty()) {
+            dirty_locators = components_.rigging().packed_locator_ids();
+            components_.for_each(
+                [&dirty_controllers](const Component& component) {
+                if (component.kind == ComponentKind::Controller) {
+                    dirty_controllers.push_back(component.id);
+                }
+            });
+        }
+        const auto sort_component_ids =
+            [](ComponentId left, ComponentId right) {
+            return left.value < right.value;
+        };
+        std::sort(
+            dirty_locators.begin(), dirty_locators.end(),
+            sort_component_ids);
+        dirty_locators.erase(
+            std::unique(dirty_locators.begin(), dirty_locators.end()),
+            dirty_locators.end());
+        std::sort(
+            dirty_controllers.begin(), dirty_controllers.end(),
+            sort_component_ids);
+        dirty_controllers.erase(
+            std::unique(
+                dirty_controllers.begin(), dirty_controllers.end()),
+            dirty_controllers.end());
+        values_refreshed = scene_inputs_.refresh_pose_values(
+            dirty_joints, dirty_locators, dirty_controllers);
+    }
+    if (!values_refreshed) {
+        // The component ordering changed behind the revision gate or a
+        // packed allocation failed. Rebuild once and retain the same
+        // pending change set.
+        refresh_scene_inputs_impl(preserve_locators, false);
+        return;
+    }
+
+    synchronized_inventory_revision_ =
+        authored_document.inventory_revision();
+    synchronized_relation_revision_ =
+        authored_document.relation_revision();
+    synchronized_authoring_input_revision_ =
+        authored_document.authoring_input_revision();
+    synchronized_runtime_pose_revision_ =
+        authored_document.runtime_pose_revision();
+    synchronized_scene_revision_ = authored_document.scene().revision();
+    synchronized_coordinate_frame_revision_ =
+        coordinate_frame_revision_;
+}
+
+void SceneGraphContext::refresh_scene_inputs_impl(
+    const std::vector<ComponentId>& preserve_locators,
+    bool force_compatibility_scan)
+{
+    const auto& authored_document = components_.document();
+    const bool needs_sync =
+        force_compatibility_scan
+        ||
+        synchronized_inventory_revision_
+            != authored_document.inventory_revision()
+        || synchronized_relation_revision_
+            != authored_document.relation_revision()
+        || synchronized_authoring_input_revision_
+            != authored_document.authoring_input_revision()
+        || synchronized_runtime_pose_revision_
+            != authored_document.runtime_pose_revision()
+        || synchronized_scene_revision_ != authored_document.scene().revision()
+        || synchronized_coordinate_frame_revision_
+            != coordinate_frame_revision_;
+    if (!needs_sync) {
+        update_change_set();
+        return;
+    }
+
+    if (force_compatibility_scan) {
+        scene_inputs_.invalidate_value_cache();
+    }
     std::vector<ComponentId> effective_preserve = preserve_locators;
     if (scene_inputs_.computed_locators_device().has_value()) {
         for (const ComponentId id :
@@ -460,7 +623,18 @@ void SceneGraphContext::refresh_scene_inputs_preserving(
         ++graph_revision_;
         mark_plan_invalidated();
     }
-    update_change_set();
+    synchronized_inventory_revision_ =
+        authored_document.inventory_revision();
+    synchronized_relation_revision_ =
+        authored_document.relation_revision();
+    synchronized_authoring_input_revision_ =
+        authored_document.authoring_input_revision();
+    synchronized_runtime_pose_revision_ =
+        authored_document.runtime_pose_revision();
+    synchronized_scene_revision_ = authored_document.scene().revision();
+    synchronized_coordinate_frame_revision_ =
+        coordinate_frame_revision_;
+    update_change_set(force_compatibility_scan);
 }
 
 ChangeSet SceneGraphContext::take_change_set()
@@ -673,68 +847,113 @@ SceneGraphContext::capture_pose_snapshot() const
     return current;
 }
 
-void SceneGraphContext::update_change_set()
+void SceneGraphContext::update_change_set(bool force_compatibility_scan)
 {
-    const auto current_topology = hierarchy_signature();
-    if (observed_topology_signature_ != 0
-        && current_topology != observed_topology_signature_)
-    {
+    auto& authored_document = components_.document();
+    const auto journal = authored_document.take_change_journal();
+    const auto inventory_revision =
+        authored_document.inventory_revision();
+    const auto relation_revision =
+        authored_document.relation_revision();
+    const bool structural_change =
+        (observed_inventory_revision_ != 0
+            && observed_inventory_revision_ != inventory_revision)
+        || (observed_relation_revision_ != 0
+            && observed_relation_revision_ != relation_revision)
+        || journal.inventory_changed || journal.relations_changed;
+    observed_inventory_revision_ = inventory_revision;
+    observed_relation_revision_ = relation_revision;
+
+    if (structural_change) {
         mark_plan_invalidated();
+        observed_topology_signature_ = hierarchy_signature();
+    } else if (observed_topology_signature_ == 0) {
+        observed_topology_signature_ = hierarchy_signature();
     }
-    observed_topology_signature_ = current_topology;
 
     if (observed_scene_input_revision_ != scene_inputs_.revision()) {
         observed_scene_input_revision_ = scene_inputs_.revision();
         mark_plan_invalidated();
     }
 
-    const auto current = capture_pose_snapshot();
-    for (const auto& [component_value, value] : current) {
-        const ComponentId id{component_value};
-        const auto previous = pose_snapshots_.find(id.value);
-        if (previous == pose_snapshots_.end() || previous->second == value) {
-            continue;
-        }
-        const auto* component = components_.rigging().find(id);
-        if (component == nullptr) {
-            continue;
-        }
-        if (component->kind == ComponentKind::Joint) {
-            if (std::find(pending_changes_.joints.begin(),
-                    pending_changes_.joints.end(), id)
-                == pending_changes_.joints.end())
+    const auto append_unique = [](std::vector<ComponentId>& destination,
+                                   const std::vector<ComponentId>& source) {
+        for (const ComponentId id : source) {
+            if (std::find(destination.begin(), destination.end(), id)
+                == destination.end())
             {
-                pending_changes_.joints.push_back(id);
-            }
-        } else if (component->kind == ComponentKind::Controller) {
-            if (std::find(pending_changes_.controllers.begin(),
-                    pending_changes_.controllers.end(), id)
-                == pending_changes_.controllers.end())
-            {
-                pending_changes_.controllers.push_back(id);
-            }
-        } else {
-            if (std::find(pending_changes_.locators.begin(),
-                    pending_changes_.locators.end(), id)
-                == pending_changes_.locators.end())
-            {
-                pending_changes_.locators.push_back(id);
+                destination.push_back(id);
             }
         }
+    };
+    append_unique(pending_changes_.joints, journal.joints);
+    append_unique(pending_changes_.controllers, journal.controllers);
+    append_unique(pending_changes_.locators, journal.locators);
+
+    const auto document_revision = authored_document.revision();
+    const auto runtime_pose_revision =
+        authored_document.runtime_pose_revision();
+    const bool runtime_only_change =
+        observed_runtime_pose_revision_ != 0
+        && observed_runtime_pose_revision_ != runtime_pose_revision
+        && journal.empty();
+    const bool needs_compatibility_scan =
+        force_compatibility_scan
+        || (observed_document_revision_ != 0
+            && observed_document_revision_ != document_revision
+            && journal.empty() && !runtime_only_change);
+
+    bool compatibility_pose_changed = false;
+    if (needs_compatibility_scan) {
+        const auto current = capture_pose_snapshot();
+        for (const auto& [component_value, value] : current) {
+            const ComponentId id{component_value};
+            const auto previous = pose_snapshots_.find(id.value);
+            if (previous == pose_snapshots_.end()
+                || previous->second == value)
+            {
+                continue;
+            }
+            const auto* component = components_.rigging().find(id);
+            if (component == nullptr) {
+                continue;
+            }
+            if (component->kind == ComponentKind::Joint) {
+                append_unique(pending_changes_.joints, {id});
+                compatibility_pose_changed = true;
+            } else if (component->kind == ComponentKind::Controller) {
+                append_unique(pending_changes_.controllers, {id});
+                compatibility_pose_changed = true;
+            } else if (component->kind == ComponentKind::Locator) {
+                append_unique(pending_changes_.locators, {id});
+                compatibility_pose_changed = true;
+            }
+        }
+        if (current.size() != pose_snapshots_.size()) {
+            mark_plan_invalidated();
+        }
+        pose_snapshots_ = current;
+    } else if (structural_change || !journal.empty()
+        || pose_snapshots_.empty())
+    {
+        // Keep the compatibility baseline current, but do not hash the
+        // complete scene on clean evaluation frames.
+        pose_snapshots_ = capture_pose_snapshot();
     }
 
-    if (current.size() != pose_snapshots_.size()) {
-        mark_plan_invalidated();
-    }
-    pose_snapshots_ = std::move(current);
-    if (!pending_changes_.joints.empty()
-        || !pending_changes_.controllers.empty()
-        || !pending_changes_.locators.empty())
+    const bool authored_pose_change = !journal.joints.empty()
+        || !journal.controllers.empty() || !journal.locators.empty()
+        || compatibility_pose_changed;
+    if (authored_pose_change)
     {
         ++pose_revision_;
         pending_changes_.pose_revision = pose_revision_;
         pending_changes_.generation = ++change_generation_;
     }
+    observed_document_revision_ = document_revision;
+    observed_authoring_input_revision_ =
+        authored_document.authoring_input_revision();
+    observed_runtime_pose_revision_ = runtime_pose_revision;
     pending_changes_.topology_revision = topology_revision_;
 }
 

@@ -46,6 +46,19 @@ public:
     SceneInputCatalog(vkkk::Scene& scene, ComponentManager& components);
 
     void refresh();
+    // Update only the value buffers used by an already-built catalog. This
+    // deliberately does not rebuild descriptors, bindings, or scene layout;
+    // it is the value propagation path used while the solver is posing.
+    bool refresh_pose_values();
+    bool refresh_pose_values(
+        const std::vector<ComponentId>& joints,
+        const std::vector<ComponentId>& locators,
+        const std::vector<ComponentId>& controllers);
+    void invalidate_value_cache() {
+        packed_joint_source_revision_ = 0;
+        packed_locator_source_revision_ = 0;
+        packed_controller_source_revision_ = 0;
+    }
     void set_coordinate_frame_revision(std::uint64_t revision);
     std::uint64_t coordinate_frame_revision() const {
         return coordinate_frame_revision_;
@@ -218,6 +231,9 @@ private:
     std::optional<exec::DeviceBufferView> computed_locators_device_;
     std::size_t computed_locators_device_count_ = 0;
     std::optional<exec::DeviceBufferView> computed_solver_context_device_;
+    std::uint64_t packed_joint_source_revision_ = 0;
+    std::uint64_t packed_locator_source_revision_ = 0;
+    std::uint64_t packed_controller_source_revision_ = 0;
     exec::OrlBuffer locators_;
     exec::OrlBuffer controllers_;
     std::vector<ComponentId> joint_ids_;

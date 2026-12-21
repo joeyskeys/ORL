@@ -1065,6 +1065,21 @@ TEST_CASE("evaluation plan resolves typed solver footprints and dirty levels",
     const std::vector<orlrig::ComponentId> expected_locators = {
         target, pole};
     REQUIRE(region.read_locators == expected_locators);
+    REQUIRE(compiled.plan->joint_seed_masks.at(root.value).words
+        == std::vector<std::uint64_t>{1});
+    REQUIRE(compiled.plan->locator_seed_masks.at(target.value).words
+        == std::vector<std::uint64_t>{1});
+    REQUIRE(compiled.plan->global_region_mask.words
+        == std::vector<std::uint64_t>{0});
+    REQUIRE(compiled.plan->stateful_region_mask.words
+        == std::vector<std::uint64_t>{0});
+    REQUIRE(compiled.plan->sparse_unsupported_mask.words
+        == std::vector<std::uint64_t>{1});
+    REQUIRE(compiled.plan->successor_closure_masks.size() == 1);
+    REQUIRE(compiled.plan->successor_closure_masks.front().words
+        == std::vector<std::uint64_t>{1});
+    REQUIRE(compiled.plan->batch_region_indices
+        == std::vector<std::vector<std::size_t>>{{0}});
 
     orlrig::DirtyInputs clean;
     const auto clean_dispatch =
