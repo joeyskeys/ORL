@@ -311,3 +311,16 @@ QSplitter::handle {
 QSplitter::handle:hover {
     background-color: #e4b85c;
 }
+
+/* QSplitter uses QRubberBand while opaque resizing is disabled. Keep the
+ * expensive Vulkan viewport frozen during a drag, but make the pending
+ * boundary obvious. */
+QRubberBand {
+    background-color: #e4b85c;
+    border: 1px solid #f4d18a;
+}
+
+#viewportDragFill {
+    background-color: #171c24;
+    border: 1px solid #344151;
+}

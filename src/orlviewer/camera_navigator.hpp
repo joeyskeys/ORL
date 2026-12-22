@@ -94,8 +94,54 @@ struct CameraNavigator {
         return right_handed ? 1.0f : -1.0f;
     }
 
+    glm::vec3 stable_view_up(const glm::vec3& front) const {
+        glm::vec3 up = camera.up;
+        const float up_length = glm::length(up);
+        if (up_length > 1.0e-6f) {
+            up /= up_length;
+            up -= front * glm::dot(up, front);
+            const float orthogonal_length = glm::length(up);
+            if (orthogonal_length > 1.0e-6f) {
+                return up / orthogonal_length;
+            }
+        }
+
+        // Recover from a legacy/persisted camera state whose up vector is
+        // parallel to the view direction. Choose the semantic axis least
+        // aligned with the view so the fallback remains well-conditioned.
+        const glm::vec3 candidates[] = {
+            semantic_up, semantic_right, semantic_in,
+            glm::vec3{0.0f, 1.0f, 0.0f},
+            glm::vec3{1.0f, 0.0f, 0.0f},
+            glm::vec3{0.0f, 0.0f, 1.0f},
+        };
+        glm::vec3 best = candidates[0];
+        float best_alignment = 1.0f;
+        for (const glm::vec3 candidate : candidates) {
+            const float candidate_length = glm::length(candidate);
+            if (candidate_length <= 1.0e-6f) {
+                continue;
+            }
+            const glm::vec3 normalized = candidate / candidate_length;
+            const float alignment = std::abs(glm::dot(normalized, front));
+            if (alignment < best_alignment) {
+                best = normalized;
+                best_alignment = alignment;
+            }
+        }
+        best -= front * glm::dot(best, front);
+        const float best_length = glm::length(best);
+        return best_length > 1.0e-6f
+            ? best / best_length : glm::vec3{0.0f, 1.0f, 0.0f};
+    }
+
     glm::vec3 world_right() const {
-        return glm::normalize(glm::cross(camera.front, camera.up));
+        const float front_length = glm::length(camera.front);
+        if (front_length <= 1.0e-6f) {
+            return {};
+        }
+        const glm::vec3 front = camera.front / front_length;
+        return glm::normalize(glm::cross(front, stable_view_up(front)));
     }
 
     // Hit the view plane through pivot with a window-space cursor. Uses the
@@ -230,11 +276,55 @@ struct CameraNavigator {
         if (orthographic) {
             return;
         }
+        const float front_length = glm::length(camera.front);
+        const float offset_length = glm::length(camera.pos - target);
+        if (front_length <= 1.0e-6f || offset_length <= 1.0e-6f) {
+            return;
+        }
+
+        const glm::vec3 front = camera.front / front_length;
+        const glm::vec3 up = stable_view_up(front);
+        const glm::vec3 right_cross = glm::cross(front, up);
+        const float right_length = glm::length(right_cross);
+        if (right_length <= 1.0e-6f) {
+            return;
+        }
+        const glm::vec3 right = right_cross / right_length;
+
         const glm::vec3 offset = camera.pos - target;
-        const glm::quat yaw = glm::angleAxis(-dx * 0.005f * screen_x_sign(), camera.up);
-        const glm::quat pitch = glm::angleAxis(-dy * 0.005f, world_right());
-        camera.pos = target + pitch * yaw * offset;
+        const float semantic_up_length = glm::length(semantic_up);
+        const glm::vec3 orbit_up = semantic_up_length > 1.0e-6f
+            ? semantic_up / semantic_up_length
+            : glm::vec3{0.0f, 1.0f, 0.0f};
+        const glm::quat yaw = glm::angleAxis(
+            -dx * 0.005f * screen_x_sign(), orbit_up);
+        const glm::vec3 yawed_right = glm::normalize(yaw * right);
+        const glm::quat pitch = glm::angleAxis(-dy * 0.005f, yawed_right);
+        const glm::quat rotation = glm::normalize(pitch * yaw);
+        camera.pos = target + rotation * offset;
         camera.front = glm::normalize(target - camera.pos);
+
+        // Keep the horizon locked to the active semantic up direction. A
+        // freely rotated up vector makes diagonal mouse motion introduce
+        // camera roll even though the user is only tumbling the view.
+        glm::vec3 horizon_up =
+            orbit_up - camera.front * glm::dot(orbit_up, camera.front);
+        const float horizon_length = glm::length(horizon_up);
+        if (horizon_length > 1.0e-4f) {
+            horizon_up /= horizon_length;
+            if (glm::dot(horizon_up, up) < 0.0f) {
+                horizon_up = -horizon_up;
+            }
+            camera.up = horizon_up;
+        } else {
+            // At the pole the world-up projection is undefined. Preserve the
+            // continuously rotated basis for that single singular position;
+            // the horizon projection takes over again as soon as the view
+            // moves away from the pole.
+            camera.up = glm::normalize(rotation * up);
+            camera.up -= camera.front * glm::dot(camera.up, camera.front);
+            camera.up = glm::normalize(camera.up);
+        }
     }
 
     void pan(float dx, float dy) {

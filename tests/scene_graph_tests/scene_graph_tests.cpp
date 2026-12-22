@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -12,6 +13,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <ORL/frame_glm.h>
+#include "camera_navigator.hpp"
 #include "component_manager.hpp"
 #include "control_map.hpp"
 #include "graph_scene_runtime.hpp"
@@ -29,6 +31,58 @@
 
 namespace
 {
+
+TEST_CASE("camera orbit crosses the pole without a singular basis",
+    "[camera][orbit]")
+{
+    vkkk::Camera diagonal_camera{};
+    diagonal_camera.pos = glm::vec3{0.0f, 0.0f, 5.0f};
+    diagonal_camera.front = glm::vec3{0.0f, 0.0f, -1.0f};
+    diagonal_camera.up = glm::vec3{0.0f, 1.0f, 0.0f};
+    ORL::CameraNavigator diagonal_navigator(
+        diagonal_camera, ORL::frame_gl, true);
+    diagonal_navigator.orbit(30.0f, 20.0f);
+    const glm::vec3 semantic_up =
+        ORL::frame_world_direction(ORL::frame_gl, ORL::Frame::dir_up);
+    const glm::vec3 diagonal_horizon = glm::normalize(
+        semantic_up
+        - diagonal_camera.front
+            * glm::dot(semantic_up, diagonal_camera.front));
+    REQUIRE(glm::dot(diagonal_camera.up, diagonal_horizon)
+        == Catch::Approx(1.0f).margin(1.0e-4f));
+    REQUIRE(std::abs(glm::dot(
+        diagonal_camera.front, diagonal_camera.up)) < 1.0e-4f);
+
+    vkkk::Camera camera{};
+    camera.pos = glm::vec3{0.0f, 0.0f, 5.0f};
+    camera.front = glm::vec3{0.0f, 0.0f, -1.0f};
+    camera.up = glm::vec3{0.0f, 1.0f, 0.0f};
+    ORL::CameraNavigator navigator(camera, ORL::frame_gl, true);
+
+    for (int step = 0; step < 200; ++step) {
+        navigator.orbit(0.0f, 10.0f);
+        REQUIRE(std::isfinite(camera.pos.x));
+        REQUIRE(std::isfinite(camera.pos.y));
+        REQUIRE(std::isfinite(camera.pos.z));
+        REQUIRE(std::isfinite(camera.front.x));
+        REQUIRE(std::isfinite(camera.front.y));
+        REQUIRE(std::isfinite(camera.front.z));
+        REQUIRE(std::isfinite(camera.up.x));
+        REQUIRE(std::isfinite(camera.up.y));
+        REQUIRE(std::isfinite(camera.up.z));
+    }
+
+    const glm::vec3 view_direction =
+        glm::normalize(navigator.target - camera.pos);
+    REQUIRE(glm::length(camera.front) == Catch::Approx(1.0f));
+    REQUIRE(glm::length(camera.up) == Catch::Approx(1.0f));
+    REQUIRE(glm::length(camera.pos - navigator.target)
+        == Catch::Approx(5.0f));
+    REQUIRE(glm::dot(camera.front, view_direction)
+        == Catch::Approx(1.0f).margin(1.0e-4f));
+    REQUIRE(std::abs(glm::dot(camera.front, camera.up))
+        < 1.0e-4f);
+}
 
 static_assert(requires(ORL::CreateJointOp& operation) {
     operation.enter();
