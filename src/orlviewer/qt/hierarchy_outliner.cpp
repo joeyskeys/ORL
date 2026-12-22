@@ -2,6 +2,7 @@
 
 #if ORL_USE_QT6
 
+#include "mesh_pool_widget.hpp"
 #include "../runtime_config.hpp"
 
 #include <algorithm>
@@ -22,6 +23,7 @@
 #include <QMouseEvent>
 #include <QSignalBlocker>
 #include <QString>
+#include <QSplitter>
 #include <QToolTip>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
@@ -310,15 +312,18 @@ bool locator_target_is_descendant(
 } // namespace
 
 HierarchyOutliner::HierarchyOutliner(
-    Selection& selection, ComponentManager& components, QWidget* parent)
+    Selection& selection, ComponentManager& components,
+    viewer_core::SceneModel& scene_model, QWidget* parent)
     : QWidget(parent)
     , selection_(selection)
     , components_(components)
+    , scene_model_(scene_model)
 {
     setMinimumSize(220, 240);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
 
+    splitter_ = new QSplitter(Qt::Vertical, this);
     tree_ = new HierarchyTreeWidget(this);
     tree_->setColumnCount(2);
     tree_->setHeaderLabels({
@@ -336,7 +341,14 @@ HierarchyOutliner::HierarchyOutliner(
         0, QHeaderView::Stretch);
     tree_->header()->setSectionResizeMode(
         1, QHeaderView::ResizeToContents);
-    layout->addWidget(tree_);
+    splitter_->addWidget(tree_);
+    mesh_pool_widget_ = new MeshPoolWidget(
+        scene_model_.mesh_pool(), splitter_);
+    splitter_->addWidget(mesh_pool_widget_);
+    splitter_->setStretchFactor(0, 3);
+    splitter_->setStretchFactor(1, 1);
+    splitter_->setSizes({360, 180});
+    layout->addWidget(splitter_);
 
     drop_line_ = new QWidget(tree_->viewport());
     drop_line_->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -500,6 +512,9 @@ void HierarchyOutliner::rebuild(std::vector<Entry> entries)
 
 void HierarchyOutliner::refresh()
 {
+    if (mesh_pool_widget_ != nullptr) {
+        mesh_pool_widget_->refresh();
+    }
     if (dragging_) {
         return;
     }

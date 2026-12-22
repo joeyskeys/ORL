@@ -12,13 +12,17 @@
 #include <QWidget>
 
 #include "../component_manager.hpp"
+#include "../core/scene_model.hpp"
 #include "../selection.hpp"
 
+class QSplitter;
 class QTreeWidget;
 class QTreeWidgetItem;
 
 namespace ORL
 {
+
+class MeshPoolWidget;
 
 // Displays the authored joint hierarchy together with locator transform-parent
 // relations.  The tree uses stable component IDs, so rebuilding it does not
@@ -26,7 +30,8 @@ namespace ORL
 class HierarchyOutliner final : public QWidget {
 public:
     HierarchyOutliner(Selection& selection,
-        ComponentManager& components, QWidget* parent = nullptr);
+        ComponentManager& components, viewer_core::SceneModel& scene_model,
+        QWidget* parent = nullptr);
 
     void refresh();
 
@@ -72,7 +77,10 @@ private:
 
     Selection& selection_;
     ComponentManager& components_;
+    viewer_core::SceneModel& scene_model_;
+    QSplitter* splitter_ = nullptr;
     QTreeWidget* tree_ = nullptr;
+    MeshPoolWidget* mesh_pool_widget_ = nullptr;
     QWidget* drop_line_ = nullptr;
     std::vector<Entry> entries_;
     std::vector<ComponentId> drag_ids_;

@@ -269,6 +269,9 @@ Status VkkkAdapter::prepare_scene_meshes(const SceneMeshSetup& setup) {
             context, xray, replace_pipelines)
         && context.resize_pipeline_ssbo(kXRayPipeline, kXRayInstanceBlock, 1)
         && context.alloc_pipeline_ssbo(kXRayPipeline, kXRayInstanceBlock);
+    state.phong_capacity = 1;
+    state.wire_capacity = 1;
+    state.xray_capacity = 1;
 
     state.prepared = true;
     if (!state.phong_ready) {
@@ -295,10 +298,41 @@ Status VkkkAdapter::draw_scene_meshes(const SceneMeshDraw& draw) {
             "draw_scene_meshes requires prepare_scene_meshes");
     }
 
-    const auto state = impl_->scene_meshes;
+    auto& context = *impl_->context;
+    auto& state = impl_->scene_meshes;
     const bool xray = draw.shading == SceneShading::xray && state.xray_ready;
     auto instances = scene_records(draw.instances);
     auto highlighted = scene_records(draw.highlighted);
+    const auto ensure_capacity = [&context](
+        const char* pipeline, const char* block, std::size_t count,
+        std::size_t& capacity) {
+        if (count <= capacity) {
+            return true;
+        }
+        if (!context.resize_pipeline_ssbo(pipeline, block, count)) {
+            return false;
+        }
+        capacity = count;
+        return true;
+    };
+    if ((xray
+            && !ensure_capacity(
+                kXRayPipeline, kXRayInstanceBlock,
+                instances.size(), state.xray_capacity))
+        || (!xray && state.phong_ready
+            && !ensure_capacity(
+                kPhongPipeline, vkkk::buf::PhongInstanceAttrs,
+                instances.size(), state.phong_capacity))
+        || (!highlighted.empty() && state.wire_ready
+            && !ensure_capacity(
+                kWirePipeline, vkkk::buf::PhongInstanceAttrs,
+                highlighted.size(), state.wire_capacity)))
+    {
+        return Status::failure(
+            StatusCode::resource_failure,
+            "unable to resize scene mesh instance storage");
+    }
+    const auto state_snapshot = state;
     auto surface = phong_attrs(draw.surface);
     auto highlight = phong_attrs(draw.highlight);
     vkkk::PointLightUBO light{};
@@ -307,18 +341,34 @@ Status VkkkAdapter::draw_scene_meshes(const SceneMeshDraw& draw) {
     const auto xray_color = to_glm(draw.xray_color);
 
     impl_->queue(Pass::scene,
-        [impl = impl_.get(), state, xray, instances = std::move(instances),
+        [impl = impl_.get(), state = state_snapshot, xray,
+            instances = std::move(instances),
             highlighted = std::move(highlighted), surface, highlight, light, xray_color](
             vk::raii::CommandBuffer& cmd, std::uint32_t image_index) {
             auto& context = *impl->context;
             if (xray) {
                 context.sync_ubo(kXRayPipeline, vkkk::buf::CameraUBO,
                     &impl->camera_ubo, image_index);
+                std::vector<XRayInstanceAttrs> attrs;
+                attrs.reserve(instances.size());
                 for (const auto& instance : instances) {
-                    XRayInstanceAttrs attrs{instance.model, xray_color};
-                    context.sync_ssbo(kXRayPipeline, kXRayInstanceBlock, &attrs, image_index);
-                    if (context.bind(*cmd, kXRayPipeline, image_index)) {
-                        context.draw(*cmd, kXRayPipeline, instance.mesh, 1);
+                    attrs.push_back({instance.model, xray_color});
+                }
+                if (!attrs.empty()) {
+                    context.sync_ssbo(
+                        kXRayPipeline, kXRayInstanceBlock, attrs.data(),
+                        image_index, static_cast<std::uint32_t>(
+                            attrs.size() * sizeof(XRayInstanceAttrs)));
+                }
+                if (!attrs.empty()
+                    && context.bind(*cmd, kXRayPipeline, image_index))
+                {
+                    for (std::size_t index = 0;
+                        index < instances.size(); ++index)
+                    {
+                        context.draw(
+                            *cmd, kXRayPipeline, instances[index].mesh, 1,
+                            static_cast<std::uint32_t>(index));
                     }
                 }
             }
@@ -326,13 +376,28 @@ Status VkkkAdapter::draw_scene_meshes(const SceneMeshDraw& draw) {
                 context.sync_ubo(kPhongPipeline, vkkk::buf::CameraUBO,
                     &impl->camera_ubo, image_index);
                 context.sync_ubo(kPhongPipeline, vkkk::buf::PointLightUBO, &light, image_index);
+                std::vector<vkkk::PhongInstanceAttrs> attrs;
+                attrs.reserve(instances.size());
                 for (const auto& instance : instances) {
-                    auto attrs = surface;
-                    attrs.model = instance.model;
-                    context.sync_ssbo(kPhongPipeline, vkkk::buf::PhongInstanceAttrs,
-                        &attrs, image_index);
-                    if (context.bind(*cmd, kPhongPipeline, image_index)) {
-                        context.draw(*cmd, kPhongPipeline, instance.mesh, 1);
+                    auto value = surface;
+                    value.model = instance.model;
+                    attrs.push_back(value);
+                }
+                if (!attrs.empty()) {
+                    context.sync_ssbo(
+                        kPhongPipeline, vkkk::buf::PhongInstanceAttrs,
+                        attrs.data(), image_index, static_cast<std::uint32_t>(
+                            attrs.size() * sizeof(vkkk::PhongInstanceAttrs)));
+                }
+                if (!attrs.empty()
+                    && context.bind(*cmd, kPhongPipeline, image_index))
+                {
+                    for (std::size_t index = 0;
+                        index < instances.size(); ++index)
+                    {
+                        context.draw(
+                            *cmd, kPhongPipeline, instances[index].mesh, 1,
+                            static_cast<std::uint32_t>(index));
                     }
                 }
             }
@@ -343,13 +408,24 @@ Status VkkkAdapter::draw_scene_meshes(const SceneMeshDraw& draw) {
             context.sync_ubo(kWirePipeline, vkkk::buf::CameraUBO,
                 &impl->camera_ubo, image_index);
             context.sync_ubo(kWirePipeline, vkkk::buf::PointLightUBO, &light, image_index);
+            std::vector<vkkk::PhongInstanceAttrs> attrs;
+            attrs.reserve(highlighted.size());
             for (const auto& instance : highlighted) {
-                auto attrs = highlight;
-                attrs.model = instance.model;
-                context.sync_ssbo(kWirePipeline, vkkk::buf::PhongInstanceAttrs,
-                    &attrs, image_index);
-                if (context.bind(*cmd, kWirePipeline, image_index)) {
-                    context.draw(*cmd, kWirePipeline, instance.mesh, 1);
+                auto value = highlight;
+                value.model = instance.model;
+                attrs.push_back(value);
+            }
+            context.sync_ssbo(
+                kWirePipeline, vkkk::buf::PhongInstanceAttrs, attrs.data(),
+                image_index, static_cast<std::uint32_t>(
+                    attrs.size() * sizeof(vkkk::PhongInstanceAttrs)));
+            if (context.bind(*cmd, kWirePipeline, image_index)) {
+                for (std::size_t index = 0;
+                    index < highlighted.size(); ++index)
+                {
+                    context.draw(
+                        *cmd, kWirePipeline, highlighted[index].mesh, 1,
+                        static_cast<std::uint32_t>(index));
                 }
             }
         });

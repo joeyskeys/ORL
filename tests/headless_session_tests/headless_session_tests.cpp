@@ -183,6 +183,29 @@ TEST_CASE("headless session isolates graph, frame, scene, and selection state",
     REQUIRE(second.document().scene().find_object("body_object") == nullptr);
 }
 
+TEST_CASE("scene mesh pool is explicit inventory separate from hierarchy",
+    "[headless][scene][mesh-pool]")
+{
+    ORL::viewer_core::SceneModel scene;
+
+    ORL::viewer_core::MeshAsset body;
+    body.name = "body";
+    body.source_path = std::filesystem::path{"assets/body.obj"};
+    REQUIRE(scene.add_mesh(std::move(body)));
+    REQUIRE(scene.mesh_pool().contains("body"));
+    REQUIRE(scene.mesh_pool().find("body") == scene.find_mesh("body"));
+    REQUIRE(scene.objects().empty());
+
+    ORL::viewer_core::MeshAsset duplicate;
+    duplicate.name = "body";
+    REQUIRE_FALSE(scene.add_mesh(std::move(duplicate)));
+    REQUIRE(scene.mesh_pool().meshes().size() == 1);
+
+    REQUIRE(scene.remove_mesh("body"));
+    REQUIRE(scene.mesh_pool().meshes().empty());
+    REQUIRE_FALSE(scene.remove_mesh("body"));
+}
+
 TEST_CASE("scene query snapshot covers authored data and gates large buffers",
     "[headless][query]")
 {

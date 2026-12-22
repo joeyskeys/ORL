@@ -697,7 +697,7 @@ int main(int argc, char** argv) {
         node_graph_editor->set_selection(&selection);
     }
     auto* hierarchy_outliner = new ORL::HierarchyOutliner(
-        selection, components);
+        selection, components, document.scene());
     if (window_backend.add_dock_panel(
             hierarchy_outliner, "Hierarchy",
             Qt::LeftDockWidgetArea) < 0)

@@ -94,6 +94,8 @@ if(ORL_USE_QT6)
         qt/node_color_theme.hpp
         qt/hierarchy_outliner.cpp
         qt/hierarchy_outliner.hpp
+        qt/mesh_pool_widget.cpp
+        qt/mesh_pool_widget.hpp
         qt/property_editor.cpp
         qt/property_editor.hpp
         node_graph/node_ops.cpp

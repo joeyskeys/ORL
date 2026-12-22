@@ -14,6 +14,8 @@ add_library(orlviewer_core STATIC
     project_serialization.hpp
     scene_query.cpp
     scene_query.hpp
+    mesh_pool.cpp
+    mesh_pool.hpp
     scene_model.cpp
     scene_model.hpp
 )

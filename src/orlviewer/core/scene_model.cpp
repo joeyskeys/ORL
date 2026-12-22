@@ -20,14 +20,10 @@ bool set_error(std::string* error, std::string message) {
 } // namespace
 
 void SceneModel::clear() {
-    meshes_.clear();
+    mesh_pool_.clear();
     objects_.clear();
     next_object_id_ = 1;
     ++revision_;
-}
-
-bool SceneModel::has_mesh(std::string_view name) const {
-    return find_mesh(name) != nullptr;
 }
 
 bool SceneModel::has_object_name(std::string_view name) const {
@@ -35,22 +31,17 @@ bool SceneModel::has_object_name(std::string_view name) const {
 }
 
 bool SceneModel::add_mesh(MeshAsset mesh) {
-    if (mesh.name.empty() || has_mesh(mesh.name)) {
+    if (!mesh_pool_.add(std::move(mesh))) {
         return false;
     }
-    meshes_.push_back(std::move(mesh));
     ++revision_;
     return true;
 }
 
 bool SceneModel::remove_mesh(std::string_view name) {
-    const auto found = std::find_if(
-        meshes_.begin(), meshes_.end(),
-        [name](const MeshAsset& mesh) { return mesh.name == name; });
-    if (found == meshes_.end()) {
+    if (!mesh_pool_.remove(name)) {
         return false;
     }
-    meshes_.erase(found);
     std::erase_if(
         objects_,
         [name](const SceneObject& object) {
@@ -61,17 +52,11 @@ bool SceneModel::remove_mesh(std::string_view name) {
 }
 
 const MeshAsset* SceneModel::find_mesh(std::string_view name) const {
-    const auto found = std::find_if(
-        meshes_.begin(), meshes_.end(),
-        [name](const MeshAsset& mesh) { return mesh.name == name; });
-    return found == meshes_.end() ? nullptr : &*found;
+    return mesh_pool_.find(name);
 }
 
 MeshAsset* SceneModel::find_mesh(std::string_view name) {
-    const auto found = std::find_if(
-        meshes_.begin(), meshes_.end(),
-        [name](const MeshAsset& mesh) { return mesh.name == name; });
-    return found == meshes_.end() ? nullptr : &*found;
+    return mesh_pool_.find(name);
 }
 
 SceneObjectId SceneModel::add_object(
@@ -83,7 +68,7 @@ SceneObjectId SceneModel::add_object(
     if (name.empty() || has_object_name(name)) {
         return 0;
     }
-    if (!mesh_name.empty() && !has_mesh(mesh_name)) {
+    if (!mesh_name.empty() && !mesh_pool_.contains(mesh_name)) {
         return 0;
     }
     if (id == 0) {
@@ -167,7 +152,7 @@ bool SceneModel::convert_coordinate_frame(
 
     const glm::mat3 linear = frame_linear_matrix_glm(from, to);
     const bool flip_winding = glm::determinant(linear) < 0.0f;
-    for (auto& mesh : meshes_) {
+    for (auto& mesh : mesh_pool_.meshes()) {
         for (auto& position : mesh.data.positions) {
             position = frame_convert_vector(from, to, position);
         }

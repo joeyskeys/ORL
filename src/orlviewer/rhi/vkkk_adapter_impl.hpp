@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -175,6 +176,9 @@ struct SceneMeshState {
     bool phong_ready = false;
     bool wire_ready = false;
     bool xray_ready = false;
+    std::size_t phong_capacity = 0;
+    std::size_t wire_capacity = 0;
+    std::size_t xray_capacity = 0;
 };
 
 struct ControllerState {
