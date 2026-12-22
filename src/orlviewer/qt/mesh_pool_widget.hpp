@@ -13,6 +13,9 @@ class QListWidget;
 namespace ORL
 {
 
+inline constexpr char kMeshPoolMimeType[] =
+    "application/x-orl-mesh-pool";
+
 // GUI view of the shared mesh inventory.  It deliberately has no hierarchy
 // editing behavior: meshes are assets in MeshPool and become hierarchy
 // members only through explicit authoring operations added elsewhere.

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <glm/vec3.hpp>
+#include <glm/mat4x4.hpp>
 
 #include "../core/authoring_document.hpp"
 #include "../core/semantic_command_facade.hpp"
@@ -112,6 +113,29 @@ public:
     std::vector<viewer_core::QuerySceneMesh> get_scene_meshes(
         viewer_core::SceneQueryOptions options = {}) const;
     std::vector<viewer_core::QuerySceneObject> get_scene_objects() const;
+    std::optional<viewer_core::QuerySceneObject> get_scene_object(
+        viewer_core::SceneObjectId id) const;
+    bool set_scene_object_local_transform(
+        viewer_core::SceneObjectId id,
+        const glm::mat4& model,
+        std::string* error = nullptr);
+    bool set_scene_object_world_transform(
+        viewer_core::SceneObjectId id,
+        const glm::mat4& model,
+        std::string* error = nullptr);
+    bool set_scene_object_solver_participates(
+        viewer_core::SceneObjectId id,
+        bool participates,
+        std::string* error = nullptr);
+    bool set_scene_object_parent(
+        viewer_core::SceneObjectId child,
+        viewer_core::SceneObjectParentRelation relation,
+        bool maintain_world = true,
+        std::string* error = nullptr);
+    bool clear_scene_object_parent(
+        viewer_core::SceneObjectId child,
+        bool maintain_world = true,
+        std::string* error = nullptr);
     std::vector<viewer_core::QueryGraph> get_graph(
         std::string_view stage = {}) const;
     std::vector<viewer_core::QueryGraphDefinition>

@@ -9,9 +9,50 @@
 
 #include "../core/project_serialization.hpp"
 #include "orlrig/graph_resources.hpp"
+#include "orlrig/joint.hpp"
+#include "orlrig/transform_hierarchy.hpp"
 
 namespace ORL::viewer_headless
 {
+namespace
+{
+
+glm::mat4 parent_world_matrix(
+    const viewer_core::AuthoringDocument& document,
+    const viewer_core::SceneObjectParentRelation& relation)
+{
+    switch (relation.parent_kind) {
+    case viewer_core::SceneObjectParentKind::World:
+        return glm::mat4{1.0f};
+    case viewer_core::SceneObjectParentKind::Joint: {
+        const auto ids = document.components().packed_joint_ids();
+        const auto joints = document.components().packed_joints();
+        const auto index = document.components().joint_index(
+            orlrig::ComponentId{relation.parent_id});
+        if (index < 0
+            || static_cast<std::size_t>(index) >= joints.size()
+            || static_cast<std::size_t>(index) >= ids.size())
+        {
+            return glm::mat4{1.0f};
+        }
+        return orlrig::joint_world_matrix(joints, index);
+    }
+    case viewer_core::SceneObjectParentKind::Locator: {
+        const auto* locator = document.components().locator(
+            orlrig::ComponentId{relation.parent_id});
+        return locator == nullptr ? glm::mat4{1.0f} : locator->xform;
+    }
+    case viewer_core::SceneObjectParentKind::SceneObject: {
+        const auto* object =
+            document.scene().find_object(relation.parent_id);
+        return object == nullptr
+            ? glm::mat4{1.0f} : object->evaluated_model;
+    }
+    }
+    return glm::mat4{1.0f};
+}
+
+} // namespace
 
 Session::Session(std::string backend)
     : backend_(std::move(backend))
@@ -55,6 +96,8 @@ std::uint64_t Session::revision() const {
     mix(document_.selection_revision());
     mix(document_.graph_revision());
     mix(document_.scene().revision());
+    mix(document_.scene().pose_revision());
+    mix(document_.scene().relation_revision());
     mix(static_cast<std::uint64_t>(document_.coordinate_frame().flag));
     return value;
 }
@@ -112,6 +155,150 @@ std::vector<viewer_core::QuerySceneMesh> Session::get_scene_meshes(
 
 std::vector<viewer_core::QuerySceneObject> Session::get_scene_objects() const {
     return scene_snapshot().scene_objects;
+}
+
+std::optional<viewer_core::QuerySceneObject> Session::get_scene_object(
+    viewer_core::SceneObjectId id) const
+{
+    const auto objects = get_scene_objects();
+    const auto found = std::find_if(
+        objects.begin(), objects.end(),
+        [id](const viewer_core::QuerySceneObject& object) {
+            return object.id == id;
+        });
+    if (found == objects.end()) {
+        return std::nullopt;
+    }
+    return *found;
+}
+
+bool Session::set_scene_object_local_transform(
+    viewer_core::SceneObjectId id,
+    const glm::mat4& model,
+    std::string* error)
+{
+    if (!document_.scene().set_object_local_model(id, model)) {
+        return set_error(error, "Scene object local transform is invalid");
+    }
+    const auto* relation = document_.scene().object_parent(id);
+    if (relation != nullptr && relation->enabled
+        && relation->parent_kind != viewer_core::SceneObjectParentKind::World)
+    {
+        const auto parent_world = parent_world_matrix(
+            document_, *relation);
+        const auto inherited = orlrig::inherited_parent_matrix(
+            parent_world, relation->inherit_translation,
+            relation->inherit_rotation, relation->inherit_scale);
+        if (!document_.scene().set_object_evaluated_model(
+                id, inherited * relation->local_offset * model))
+        {
+            return set_error(
+                error, "Scene object evaluated transform is invalid");
+        }
+    }
+    return true;
+}
+
+bool Session::set_scene_object_world_transform(
+    viewer_core::SceneObjectId id,
+    const glm::mat4& model,
+    std::string* error)
+{
+    auto* object = document_.scene().find_object(id);
+    if (object == nullptr) {
+        return set_error(error, "Scene object was not found");
+    }
+    const auto* relation = document_.scene().object_parent(id);
+    if (relation == nullptr || !relation->enabled
+        || relation->parent_kind == viewer_core::SceneObjectParentKind::World)
+    {
+        return set_scene_object_local_transform(id, model, error);
+    }
+    const auto parent_world = parent_world_matrix(document_, *relation);
+    const auto inherited = orlrig::inherited_parent_matrix(
+        parent_world, relation->inherit_translation,
+        relation->inherit_rotation, relation->inherit_scale);
+    const auto local = glm::inverse(relation->local_offset)
+        * glm::inverse(inherited) * model;
+    if (!document_.scene().set_object_local_model(id, local)) {
+        return set_error(error, "Scene object world transform is invalid");
+    }
+    return document_.scene().set_object_evaluated_model(id, model)
+        ? true
+        : set_error(error, "Scene object evaluated transform is invalid");
+}
+
+bool Session::set_scene_object_solver_participates(
+    viewer_core::SceneObjectId id,
+    bool participates,
+    std::string* error)
+{
+    if (!document_.scene().set_object_solver_participates(
+            id, participates))
+    {
+        return set_error(error,
+            "Scene object was not found or solver participation was invalid");
+    }
+    return true;
+}
+
+bool Session::set_scene_object_parent(
+    viewer_core::SceneObjectId child,
+    viewer_core::SceneObjectParentRelation relation,
+    bool maintain_world,
+    std::string* error)
+{
+    const auto parent_id =
+        orlrig::ComponentId{relation.parent_id};
+    switch (relation.parent_kind) {
+    case viewer_core::SceneObjectParentKind::World:
+        break;
+    case viewer_core::SceneObjectParentKind::Joint: {
+        const auto* parent = document_.components().find(parent_id);
+        if (parent == nullptr
+            || parent->kind != orlrig::ComponentKind::Joint)
+        {
+            return set_error(
+                error, "Scene object joint parent was not found");
+        }
+        break;
+    }
+    case viewer_core::SceneObjectParentKind::Locator: {
+        const auto* parent = document_.components().find(parent_id);
+        if (parent == nullptr
+            || parent->kind != orlrig::ComponentKind::Locator)
+        {
+            return set_error(
+                error, "Scene object locator parent was not found");
+        }
+        break;
+    }
+    case viewer_core::SceneObjectParentKind::SceneObject:
+        if (document_.scene().find_object(
+                static_cast<viewer_core::SceneObjectId>(
+                    relation.parent_id)) == nullptr)
+        {
+            return set_error(
+                error, "Scene object parent was not found");
+        }
+        break;
+    default:
+        return set_error(error, "Scene object parent kind is invalid");
+    }
+    const auto parent_world = parent_world_matrix(document_, relation);
+    return document_.scene().set_object_parent(
+        child, std::move(relation), parent_world, maintain_world, error);
+}
+
+bool Session::clear_scene_object_parent(
+    viewer_core::SceneObjectId child,
+    bool maintain_world,
+    std::string* error)
+{
+    if (!document_.scene().clear_object_parent(child, maintain_world)) {
+        return set_error(error, "Scene object parent was not found");
+    }
+    return true;
 }
 
 std::vector<viewer_core::QueryGraph> Session::get_graph(

@@ -6,6 +6,7 @@
 #include <regex>
 #include <utility>
 
+#include <glm/gtc/matrix_inverse.hpp>
 #include <glm/vec4.hpp>
 
 #include "asset_mgr/drawable_mgr.h"
@@ -14,6 +15,8 @@
 #include "orlrig/controller.hpp"
 #include "orlrig/graph_resources.hpp"
 #include "orlrig/locator.hpp"
+#include "orlrig/joint.hpp"
+#include "orlrig/transform_hierarchy.hpp"
 #include "orl_runtime_signature.h"
 
 namespace ORL
@@ -25,6 +28,10 @@ std::string scene_joint_handle_binding(std::string_view name) {
 
 std::string scene_locator_handle_binding(std::string_view name) {
     return "scene.rig.locator." + std::string{name} + ".handle";
+}
+
+std::string scene_mesh_handle_binding(std::string_view name) {
+    return orlrig::scene_mesh_handle_binding(name);
 }
 
 namespace
@@ -74,6 +81,8 @@ SceneInputCatalog::SceneInputCatalog(vkkk::Scene& scene,
     , joints_(orlrig::kJointOrlType, orlrig::kJointStride)
     , locators_(orlrig::kLocatorOrlType, orlrig::kLocatorStride)
     , controllers_(orlrig::kMatrixOrlType, orlrig::kMatrixStride)
+    , mesh_transforms_(
+        orlrig::kMeshTransformOrlType, orlrig::kMeshTransformStride)
 {
     refresh();
 }
@@ -88,6 +97,7 @@ void SceneInputCatalog::set_coordinate_frame_revision(
     packed_joint_source_revision_ = 0;
     packed_locator_source_revision_ = 0;
     packed_controller_source_revision_ = 0;
+    packed_mesh_source_revision_ = 0;
     packed_solver_inputs.ready = false;
     persistent_device_state_ = false;
     ++packed_solver_inputs.version;
@@ -104,6 +114,7 @@ void SceneInputCatalog::refresh() {
     pack_joints();
     pack_locators();
     pack_controllers();
+    pack_mesh_transforms();
     prepare_packed_inputs();
     add_descriptors();
 }
@@ -114,7 +125,8 @@ bool SceneInputCatalog::refresh_pose_values()
     // functions are revision-gated, so this path only rebuilds the source
     // values whose semantic revisions changed and then republishes the
     // changed packed ranges.
-    if (!pack_joints() || !pack_locators() || !pack_controllers()) {
+    if (!pack_joints() || !pack_locators() || !pack_controllers()
+        || !pack_mesh_transforms()) {
         return false;
     }
     packed_solver_inputs.ready = false;
@@ -124,7 +136,8 @@ bool SceneInputCatalog::refresh_pose_values()
 bool SceneInputCatalog::refresh_pose_values(
     const std::vector<ComponentId>& joints,
     const std::vector<ComponentId>& locators,
-    const std::vector<ComponentId>& controllers)
+    const std::vector<ComponentId>& controllers,
+    const std::vector<viewer_core::SceneObjectId>& scene_objects)
 {
     const auto find_index = [](
         const std::vector<ComponentId>& ids,
@@ -165,6 +178,11 @@ bool SceneInputCatalog::refresh_pose_values(
         {
             return false;
         }
+    }
+    if (mesh_ids_.size() != components_.document().scene().objects().size()
+        || mesh_transforms_.count() != mesh_ids_.size())
+    {
+        return false;
     }
 
     bool changed = false;
@@ -214,6 +232,32 @@ bool SceneInputCatalog::refresh_pose_values(
             changed = true;
         }
     }
+    for (const viewer_core::SceneObjectId id : scene_objects) {
+        const auto found = std::find(mesh_ids_.begin(), mesh_ids_.end(), id);
+        const auto* object = components_.document().scene().find_object(id);
+        if (found == mesh_ids_.end() || object == nullptr) {
+            return false;
+        }
+        const auto index = static_cast<std::size_t>(
+            std::distance(mesh_ids_.begin(), found));
+        double values[orlrig::kMeshTransformStride / sizeof(double)]{};
+        for (int row = 0; row < 4; ++row) {
+            for (int column = 0; column < 4; ++column) {
+                values[row * 4 + column] =
+                    static_cast<double>(object->evaluated_model[column][row]);
+            }
+        }
+        auto* destination = static_cast<std::byte*>(
+            mesh_transforms_.data())
+            + index * orlrig::kMeshTransformStride;
+        if (std::memcmp(
+                destination, values, orlrig::kMeshTransformStride) != 0)
+        {
+            std::memcpy(
+                destination, values, orlrig::kMeshTransformStride);
+            changed = true;
+        }
+    }
 
     const auto& document = components_.document();
     const auto source_revision = combine_revisions(
@@ -223,6 +267,10 @@ bool SceneInputCatalog::refresh_pose_values(
     packed_joint_source_revision_ = source_revision;
     packed_locator_source_revision_ = source_revision;
     packed_controller_source_revision_ = source_revision;
+    packed_mesh_source_revision_ = combine_revisions(
+        components_.document().scene().revision(),
+        components_.document().scene().pose_revision(),
+        components_.document().scene().relation_revision());
     if (!changed) {
         return packed_solver_inputs.ready || prepare_packed_inputs();
     }
@@ -248,6 +296,9 @@ std::vector<std::string> SceneInputCatalog::element_names(
 {
     std::vector<std::string> result;
     if (kind == SceneElementKind::Mesh) {
+        // `find_mesh` is the legacy ordinal mesh lookup. Keep its original
+        // renderer-scene semantics; typed mesh transform handles use the
+        // scene-model object catalog below in the dedicated MeshHandle path.
         scene_.for_each_object(
             [&result](const std::string& name, const vkkk::SceneObject&) {
                 result.push_back(name);
@@ -274,7 +325,7 @@ std::optional<std::int64_t> SceneInputCatalog::resolve_element_handle(
     SceneElementKind kind, std::string_view name) const
 {
     if (kind == SceneElementKind::Mesh) {
-        std::vector<std::string> names = element_names(kind);
+        const std::vector<std::string> names = element_names(kind);
         const auto found = std::find(names.begin(), names.end(), name);
         if (found == names.end()) {
             return std::nullopt;
@@ -400,6 +451,10 @@ orlrig::HandleViewContext& SceneInputCatalog::handle_view_context()
         handle_view_context_.locators.device_ptr;
     const auto locator_device_bytes =
         handle_view_context_.locators.device_bytes;
+    const auto mesh_device_ptr =
+        handle_view_context_.meshes.device_ptr;
+    const auto mesh_device_bytes =
+        handle_view_context_.meshes.device_bytes;
     if (cuda_evaluation && packed_solver_inputs.ready) {
         handle_view_context_.joints = {
             packed_solver_inputs.storage.data()
@@ -419,6 +474,15 @@ orlrig::HandleViewContext& SceneInputCatalog::handle_view_context()
             locator_device_ptr,
             locator_device_bytes,
         };
+        handle_view_context_.meshes = {
+            packed_solver_inputs.storage.data()
+                + packed_solver_inputs.meshes_offset,
+            packed_solver_inputs.mesh_ids.size(),
+            orlrig::kMeshTransformStride,
+            true,
+            mesh_device_ptr,
+            mesh_device_bytes,
+        };
     } else {
         handle_view_context_.joints = {
             const_cast<void*>(
@@ -430,10 +494,17 @@ orlrig::HandleViewContext& SceneInputCatalog::handle_view_context()
                 static_cast<const exec::OrlBuffer&>(locators_).data()),
             locators_.count(), orlrig::kLocatorStride, true,
             locator_device_ptr, locator_device_bytes};
+        handle_view_context_.meshes = {
+            const_cast<void*>(
+                static_cast<const exec::OrlBuffer&>(
+                    mesh_transforms_).data()),
+            mesh_transforms_.count(), orlrig::kMeshTransformStride, true,
+            mesh_device_ptr, mesh_device_bytes};
     }
     handle_view_context_.topology_revision = revision_ == 0 ? 1 : revision_;
     handle_view_context_.joints_revision = joints_.version();
     handle_view_context_.locators_revision = locators_.version();
+    handle_view_context_.meshes_revision = mesh_transforms_.version();
     return handle_view_context_;
 }
 
@@ -733,6 +804,35 @@ bool SceneInputCatalog::resolve(const orlgraph::InterfacePort& port,
                 std::distance(locator_ids_.begin(), found))};
         return true;
     }
+    case SourceKind::MeshHandle: {
+        if (!pack_mesh_transforms()) {
+            return set_error(error,
+                "Unable to pack scene mesh transforms");
+        }
+        const auto* object =
+            components_.document().scene().find_object(
+                source->second.object_name);
+        if (object == nullptr) {
+            return set_error(error,
+                "Mesh object handle identity is unavailable");
+        }
+        if (!object->solver_participates) {
+            return set_error(error,
+                "Mesh object is excluded from solver participation");
+        }
+        const auto found = std::find(
+            mesh_ids_.begin(), mesh_ids_.end(), object->id);
+        if (found == mesh_ids_.end()) {
+            return set_error(error,
+                "Mesh object handle identity is no longer packed");
+        }
+        binding.kind = exec::ParameterKind::Handle;
+        binding.handle_value = {
+            orlcomp::HandleTypeIdFor("orlrig::mesh_handle"),
+            static_cast<std::int64_t>(
+                std::distance(mesh_ids_.begin(), found))};
+        return true;
+    }
     case SourceKind::LocatorXform:
         if (!pack_locator(source->second.component, key)) {
             return set_error(error, "Unable to pack locator transform for '" + key + "'");
@@ -1022,9 +1122,11 @@ orlrig::SolverContext SceneInputCatalog::solver_context() const
         static_cast<std::int64_t>(joint_ids_.size()),
         static_cast<std::int64_t>(controller_ids_.size()),
         static_cast<std::int64_t>(locator_ids_.size()),
+        static_cast<std::int64_t>(mesh_ids_.size()),
         static_cast<std::int64_t>(packed_solver_inputs.joints_offset),
         static_cast<std::int64_t>(packed_solver_inputs.controllers_offset),
         static_cast<std::int64_t>(packed_solver_inputs.locators_offset),
+        static_cast<std::int64_t>(packed_solver_inputs.meshes_offset),
     };
 }
 
@@ -1152,6 +1254,129 @@ bool SceneInputCatalog::commit_joints(
     return true;
 }
 
+bool SceneInputCatalog::commit_mesh_transforms(
+    bool host_readback_complete, std::string* error)
+{
+    if (!host_readback_complete) {
+        return set_error(error,
+            "Mesh transform writeback requires a host-readback graph "
+            "evaluation");
+    }
+    if (mesh_transforms_.count() < mesh_ids_.size()) {
+        return set_error(error,
+            "Packed mesh transform buffer has fewer elements than the "
+            "scene-object inventory");
+    }
+    const std::byte* source_bytes = nullptr;
+    if (cuda_evaluation
+        && packed_solver_inputs.ready
+        && packed_solver_inputs.storage.size()
+            >= packed_solver_inputs.meshes_offset
+                + mesh_ids_.size() * orlrig::kMeshTransformStride)
+    {
+        source_bytes = packed_solver_inputs.storage.data()
+            + packed_solver_inputs.meshes_offset;
+    } else {
+        source_bytes = static_cast<const std::byte*>(
+            static_cast<const exec::OrlBuffer&>(
+                mesh_transforms_).data());
+    }
+    if (source_bytes == nullptr && !mesh_ids_.empty()) {
+        return set_error(error,
+            "Packed mesh transform buffer has no host data");
+    }
+    auto& scene_model = components_.document().scene();
+    const auto packed_joints = components_.rigging().packed_joints();
+    const auto packed_joint_ids = components_.rigging().packed_joint_ids();
+    for (std::size_t index = 0; index < mesh_ids_.size(); ++index) {
+        auto* object = scene_model.find_object(mesh_ids_[index]);
+        if (object == nullptr) {
+            continue;
+        }
+        glm::mat4 world{1.0f};
+        const auto* matrix = reinterpret_cast<const double*>(
+            source_bytes + index * orlrig::kMeshTransformStride);
+        for (int row = 0; row < 4; ++row) {
+            for (int column = 0; column < 4; ++column) {
+                world[column][row] = static_cast<float>(
+                    matrix[row * 4 + column]);
+            }
+        }
+        const auto* relation = scene_model.object_parent(object->id);
+        if (relation == nullptr || !relation->enabled
+            || relation->parent_kind
+                == viewer_core::SceneObjectParentKind::World)
+        {
+            if (!scene_model.set_object_local_model(object->id, world))
+            {
+                return set_error(error,
+                    "Unable to write the unparented mesh object transform");
+            }
+        } else {
+            glm::mat4 parent_world{1.0f};
+            switch (relation->parent_kind) {
+            case viewer_core::SceneObjectParentKind::Joint: {
+                const auto found = std::find(
+                    packed_joint_ids.begin(), packed_joint_ids.end(),
+                    orlrig::ComponentId{relation->parent_id});
+                if (found == packed_joint_ids.end()) {
+                    return set_error(error,
+                        "Mesh transform parent joint is unavailable");
+                }
+                parent_world = orlrig::joint_world_matrix(
+                    packed_joints,
+                    static_cast<std::int64_t>(
+                        std::distance(packed_joint_ids.begin(), found)));
+                break;
+            }
+            case viewer_core::SceneObjectParentKind::Locator: {
+                const auto* locator = components_.rigging().locator(
+                    orlrig::ComponentId{relation->parent_id});
+                if (locator == nullptr) {
+                    return set_error(error,
+                        "Mesh transform parent locator is unavailable");
+                }
+                parent_world = locator->xform;
+                break;
+            }
+            case viewer_core::SceneObjectParentKind::SceneObject: {
+                const auto* parent = scene_model.find_object(
+                    static_cast<viewer_core::SceneObjectId>(
+                        relation->parent_id));
+                if (parent == nullptr) {
+                    return set_error(error,
+                        "Mesh transform parent object is unavailable");
+                }
+                parent_world = parent->evaluated_model;
+                break;
+            }
+            case viewer_core::SceneObjectParentKind::World:
+                break;
+            }
+            const glm::mat4 inherited = orlrig::inherited_parent_matrix(
+                parent_world,
+                relation->inherit_translation,
+                relation->inherit_rotation,
+                relation->inherit_scale);
+            const glm::mat4 local = glm::inverse(relation->local_offset)
+                * glm::inverse(inherited) * world;
+            if (!scene_model.set_object_local_model(object->id, local)
+                || !scene_model.set_object_evaluated_model(
+                    object->id, world))
+            {
+                return set_error(error,
+                    "Unable to write the parented mesh object transform");
+            }
+        }
+        if (auto* render_object = scene_.find_object(object->name);
+            render_object != nullptr)
+        {
+            render_object->model = world;
+        }
+    }
+    return true;
+}
+
 void SceneInputCatalog::add_descriptors() {
     if (joints_.count() != 0) {
         add_buffer_descriptor(
@@ -1237,6 +1462,18 @@ void SceneInputCatalog::add_descriptors() {
                 "vertex_count",
                 Source{SourceKind::MeshVertexCount, {}, object_name});
         });
+    }
+    for (const auto& object : components_.document().scene().objects()) {
+        if (!object.solver_participates) {
+            continue;
+        }
+        add_handle_descriptor(
+            orlgraph::StableId{
+                scene_mesh_handle_binding(object.name)},
+            "Mesh Object " + object.name + " Handle",
+            "orlrig::mesh_handle",
+            "scene.mesh.handle",
+            Source{SourceKind::MeshHandle, {}, object.name});
     }
 
     components_.for_each([this](const Component& meta) {
@@ -1451,6 +1688,39 @@ bool SceneInputCatalog::pack_mesh_positions(const std::string& object_name,
     return true;
 }
 
+bool SceneInputCatalog::pack_mesh_transforms()
+{
+    const auto& objects = components_.document().scene().objects();
+    const auto source_revision = combine_revisions(
+        components_.document().scene().revision(),
+        components_.document().scene().pose_revision(),
+        components_.document().scene().relation_revision());
+    if (packed_mesh_source_revision_ == source_revision
+        && mesh_ids_.size() == objects.size()
+        && mesh_transforms_.count() == objects.size())
+    {
+        return true;
+    }
+    mesh_ids_.clear();
+    mesh_ids_.reserve(objects.size());
+    if (!mesh_transforms_.resize(objects.size())) {
+        return false;
+    }
+    auto* destination = static_cast<double*>(mesh_transforms_.data());
+    for (std::size_t index = 0; index < objects.size(); ++index) {
+        mesh_ids_.push_back(objects[index].id);
+        const auto& matrix = objects[index].evaluated_model;
+        for (int row = 0; row < 4; ++row) {
+            for (int column = 0; column < 4; ++column) {
+                destination[index * 16 + row * 4 + column] =
+                    static_cast<double>(matrix[column][row]);
+            }
+        }
+    }
+    packed_mesh_source_revision_ = source_revision;
+    return true;
+}
+
 bool SceneInputCatalog::prepare_packed_inputs()
 {
     packed_solver_inputs.ready = false;
@@ -1458,6 +1728,7 @@ bool SceneInputCatalog::prepare_packed_inputs()
     const std::size_t joint_bytes = joints_.byte_size();
     const std::size_t locator_bytes = locators_.byte_size();
     const std::size_t controller_bytes = controllers_.byte_size();
+    const std::size_t mesh_bytes = mesh_transforms_.byte_size();
 
     std::size_t offset = sizeof(orlrig::SolverContext);
     offset = align_up(offset, alignment);
@@ -1487,14 +1758,25 @@ bool SceneInputCatalog::prepare_packed_inputs()
     const std::size_t controllers_offset = offset;
     offset += controller_bytes;
 
+    offset = align_up(offset, alignment);
+    if (offset == std::numeric_limits<std::size_t>::max()
+        || mesh_bytes > std::numeric_limits<std::size_t>::max() - offset)
+    {
+        return false;
+    }
+    const std::size_t meshes_offset = offset;
+    offset += mesh_bytes;
+
     const bool layout_changed =
         packed_solver_inputs.storage.size() != offset
         || packed_solver_inputs.joints_offset != joints_offset
         || packed_solver_inputs.locators_offset != locators_offset
         || packed_solver_inputs.controllers_offset != controllers_offset
+        || packed_solver_inputs.meshes_offset != meshes_offset
         || packed_solver_inputs.joint_ids != joint_ids_
         || packed_solver_inputs.locator_ids != locator_ids_
-        || packed_solver_inputs.controller_ids != controller_ids_;
+        || packed_solver_inputs.controller_ids != controller_ids_
+        || packed_solver_inputs.mesh_ids != mesh_ids_;
     if (layout_changed) {
         // Any offset/count change invalidates published views into the old
         // packed allocation. Clear the borrowed device state before the
@@ -1507,9 +1789,11 @@ bool SceneInputCatalog::prepare_packed_inputs()
         static_cast<std::int64_t>(joint_ids_.size()),
         static_cast<std::int64_t>(controller_ids_.size()),
         static_cast<std::int64_t>(locator_ids_.size()),
+        static_cast<std::int64_t>(mesh_ids_.size()),
         static_cast<std::int64_t>(joints_offset),
         static_cast<std::int64_t>(controllers_offset),
-        static_cast<std::int64_t>(locators_offset)};
+        static_cast<std::int64_t>(locators_offset),
+        static_cast<std::int64_t>(meshes_offset)};
 
     if (layout_changed) {
         packed_solver_inputs.storage.resize(offset);
@@ -1519,6 +1803,8 @@ bool SceneInputCatalog::prepare_packed_inputs()
         packed_solver_inputs.joints_offset = joints_offset;
         packed_solver_inputs.locators_offset = locators_offset;
         packed_solver_inputs.controllers_offset = controllers_offset;
+        packed_solver_inputs.meshes_offset = meshes_offset;
+        packed_solver_inputs.mesh_ids = mesh_ids_;
         packed_solver_inputs.device_host_joints_snapshot.clear();
         packed_solver_inputs.device_host_locators_snapshot.clear();
     }
@@ -1619,13 +1905,18 @@ bool SceneInputCatalog::prepare_packed_inputs()
         packed_solver_inputs.device_host_locators_snapshot);
     const bool controllers_changed = copy_if_changed(
         controllers_, controllers_offset, orlrig::kMatrixStride, false, {});
+    const bool meshes_changed = copy_if_changed(
+        mesh_transforms_, meshes_offset, orlrig::kMeshTransformStride,
+        false, {});
     content_changed = content_changed
-        || joints_changed || locators_changed || controllers_changed;
+        || joints_changed || locators_changed || controllers_changed
+        || meshes_changed;
 
     if (layout_changed) {
         mark_dirty(joints_offset, joint_bytes);
         mark_dirty(locators_offset, locator_bytes);
         mark_dirty(controllers_offset, controller_bytes);
+        mark_dirty(meshes_offset, mesh_bytes);
     }
 
     if (computed_joints_device_.has_value()) {

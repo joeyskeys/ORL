@@ -15,7 +15,7 @@
 namespace ORL::viewer_core
 {
 
-inline constexpr std::uint32_t kSceneQuerySchemaVersion = 2;
+inline constexpr std::uint32_t kSceneQuerySchemaVersion = 3;
 
 // QueryValue is the renderer/Python/wire-neutral representation of the
 // canonical query schema. It intentionally contains only Python/JSON-like
@@ -215,7 +215,11 @@ struct QuerySceneObject {
     std::uint64_t id = 0;
     std::string name;
     std::string mesh_name;
+    bool solver_participates = true;
     QueryMatrix model;
+    QueryMatrix authored_model;
+    QueryMatrix evaluated_model;
+    std::optional<QueryTransformParent> parent;
 };
 
 struct QueryGraphEndpoint {
@@ -337,6 +341,7 @@ struct SceneQuerySnapshot {
     std::uint64_t selection_revision = 1;
     std::uint64_t graph_revision = 1;
     std::uint64_t scene_revision = 1;
+    std::uint64_t scene_pose_revision = 1;
     QueryFrame coordinate_frame;
     std::vector<QueryComponent> components;
     std::vector<QueryRef> selection;

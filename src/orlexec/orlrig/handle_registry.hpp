@@ -15,8 +15,12 @@ inline constexpr std::string_view kJointHandleCanonical =
     "orlrig::joint_handle";
 inline constexpr std::string_view kLocatorHandleCanonical =
     "orlrig::locator_handle";
+inline constexpr std::string_view kMeshHandleCanonical =
+    "orlrig::mesh_handle";
 inline constexpr std::string_view kWorldTransformStruct =
     "WorldTransform";
+inline constexpr std::string_view kMeshTransformStruct =
+    "MeshTransform";
 
 struct HandleStorage {
     void* data = nullptr;
@@ -33,6 +37,7 @@ struct HandleStorage {
 struct HandleViewContext {
     HandleStorage joints;
     HandleStorage locators;
+    HandleStorage meshes;
     std::uint64_t topology_revision = 0;
     // Host-side content generations let a CUDA execution avoid re-uploading
     // an arena whose device state was just produced by a fused solver. A
@@ -40,6 +45,7 @@ struct HandleViewContext {
     // unchanged, so the execution uploads it conservatively.
     std::uint64_t joints_revision = 0;
     std::uint64_t locators_revision = 0;
+    std::uint64_t meshes_revision = 0;
 };
 
 void set_active_handle_context(HandleViewContext* context);
@@ -84,6 +90,12 @@ bool read_locator_matrix(const HandleViewContext& context,
 bool write_locator_matrix(const HandleViewContext& context,
     orlcomp::HandleValue handle, const double value[16],
     std::string* error = nullptr);
+bool read_mesh_matrix(const HandleViewContext& context,
+    orlcomp::HandleValue handle, double value[16],
+    std::string* error = nullptr);
+bool write_mesh_matrix(const HandleViewContext& context,
+    orlcomp::HandleValue handle, const double value[16],
+    std::string* error = nullptr);
 bool read_world_matrix(const HandleViewContext& context,
     orlcomp::HandleValue handle, double value[16],
     std::string* error = nullptr);
@@ -107,6 +119,12 @@ void __orlrig_locator_read_matrix(
     double* value, std::uint64_t type_id, std::int64_t slot,
     std::int64_t field);
 void __orlrig_locator_write_matrix(
+    const double* value, std::uint64_t type_id, std::int64_t slot,
+    std::int64_t field);
+void __orlrig_mesh_read_matrix(
+    double* value, std::uint64_t type_id, std::int64_t slot,
+    std::int64_t field);
+void __orlrig_mesh_write_matrix(
     const double* value, std::uint64_t type_id, std::int64_t slot,
     std::int64_t field);
 void __orlrig_world_read_matrix(

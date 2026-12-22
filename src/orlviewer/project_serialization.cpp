@@ -34,7 +34,7 @@ using Json = rapidjson::Value;
 using Allocator = rapidjson::Document::AllocatorType;
 
 constexpr const char* kProjectMagic = "ORL_PROJECT";
-constexpr std::uint32_t kProjectFormatVersion = 4;
+constexpr std::uint32_t kProjectFormatVersion = 5;
 
 struct SavedJoint {
     std::uint64_t id = 0;
@@ -1706,10 +1706,33 @@ Json serialize_scene(const ProjectSceneData& scene,
         add(entry, "name", string_value(object.name, allocator), allocator);
         add(entry, "mesh_name",
             string_value(object.mesh_name, allocator), allocator);
+        add(entry, "solver_participates",
+            Json{object.solver_participates}, allocator);
         add_matrix(entry, "model", object.model, allocator);
+        add_matrix(
+            entry, "evaluated_model", object.evaluated_model, allocator);
         objects.PushBack(std::move(entry), allocator);
     }
     add(result, "objects", std::move(objects), allocator);
+    Json relations(rapidjson::kArrayType);
+    for (const auto& relation : scene.object_parents) {
+        Json entry(rapidjson::kObjectType);
+        add(entry, "child", Json{relation.child}, allocator);
+        add(entry, "parent_kind",
+            Json{static_cast<std::int64_t>(relation.parent_kind)},
+            allocator);
+        add(entry, "parent_id", Json{relation.parent_id}, allocator);
+        add_matrix(entry, "local_offset", relation.local_offset, allocator);
+        add(entry, "inherit_translation",
+            Json{relation.inherit_translation}, allocator);
+        add(entry, "inherit_rotation",
+            Json{relation.inherit_rotation}, allocator);
+        add(entry, "inherit_scale",
+            Json{relation.inherit_scale}, allocator);
+        add(entry, "enabled", Json{relation.enabled}, allocator);
+        relations.PushBack(std::move(entry), allocator);
+    }
+    add(result, "object_parents", std::move(relations), allocator);
     return result;
 }
 
@@ -1804,6 +1827,7 @@ void read_scene(const Json& document, ProjectSceneData& scene,
             *value, "objects", errors, false);
         objects != nullptr)
     {
+        scene.objects_present = true;
         if (!objects->IsArray()) {
             errors.emplace_back("Project field 'scene.objects' must be an array");
         } else {
@@ -1825,7 +1849,74 @@ void read_scene(const Json& document, ProjectSceneData& scene,
                         "Project scene-object entries are incomplete");
                     continue;
                 }
+                if (!read_bool(
+                        entry, "solver_participates",
+                        object.solver_participates, errors, false))
+                {
+                    continue;
+                }
+                if (entry.HasMember("evaluated_model")) {
+                    read_matrix(
+                        entry, "evaluated_model",
+                        object.evaluated_model, errors);
+                } else {
+                    object.evaluated_model = object.model;
+                }
                 scene.objects.push_back(std::move(object));
+            }
+        }
+    }
+    if (const auto* relations = member<void>(
+            *value, "object_parents", errors, false);
+        relations != nullptr)
+    {
+        if (!relations->IsArray()) {
+            errors.emplace_back(
+                "Project field 'scene.object_parents' must be an array");
+        } else {
+            for (const auto& entry : relations->GetArray()) {
+                if (!entry.IsObject()) {
+                    errors.emplace_back(
+                        "Project scene object-parent entries must be objects");
+                    continue;
+                }
+                viewer_core::SceneObjectParentRelation relation;
+                std::int64_t parent_kind = 0;
+                bool valid = read_u64(
+                    entry, "child", relation.child, errors)
+                    && read_i64(
+                        entry, "parent_kind", parent_kind, errors)
+                    && read_u64(
+                        entry, "parent_id", relation.parent_id, errors)
+                    && read_matrix(
+                        entry, "local_offset",
+                        relation.local_offset, errors)
+                    && read_bool(
+                        entry, "inherit_translation",
+                        relation.inherit_translation, errors)
+                    && read_bool(
+                        entry, "inherit_rotation",
+                        relation.inherit_rotation, errors)
+                    && read_bool(
+                        entry, "inherit_scale",
+                        relation.inherit_scale, errors);
+                read_bool(
+                    entry, "enabled", relation.enabled, errors, false);
+                if (parent_kind < 0
+                    || parent_kind > static_cast<std::int64_t>(
+                        viewer_core::SceneObjectParentKind::SceneObject))
+                {
+                    errors.emplace_back(
+                        "Project scene object-parent kind is invalid");
+                    valid = false;
+                } else {
+                    relation.parent_kind =
+                        static_cast<viewer_core::SceneObjectParentKind>(
+                            parent_kind);
+                }
+                if (valid) {
+                    scene.object_parents.push_back(std::move(relation));
+                }
             }
         }
     }

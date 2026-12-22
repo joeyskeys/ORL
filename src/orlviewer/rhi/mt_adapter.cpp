@@ -68,6 +68,7 @@ struct MtAdapter::Impl {
         .blending = false,
         .picking = false,
         .host_upload = true,
+        .framebuffer_capture = false,
     };
     bool initialized = false;
     AdapterConfig config{};
@@ -336,6 +337,13 @@ Status MtAdapter::end_frame(FrameState& frame, bool present) {
     impl_->active_render_pass.reset();
     frame.drawable = false;
     return Status::success();
+}
+
+Status MtAdapter::capture_viewport(FramebufferReadback& readback) {
+    readback = {};
+    return mt_failure(
+        StatusCode::unsupported,
+        "mt viewport framebuffer capture is not implemented");
 }
 
 void MtAdapter::wait_idle() noexcept {

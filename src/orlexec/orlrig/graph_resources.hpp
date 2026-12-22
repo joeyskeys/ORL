@@ -32,6 +32,8 @@ inline constexpr std::string_view kSceneJointHandleSemantic =
     "scene.joint.handle";
 inline constexpr std::string_view kSceneLocatorHandleSemantic =
     "scene.locator.handle";
+inline constexpr std::string_view kSceneMeshHandleSemantic =
+    "scene.mesh.handle";
 inline constexpr std::string_view kComputedJointsNodeDefinition =
     "orlrig.stage.computed_joints";
 inline constexpr std::string_view kComputedJointsBinding =
@@ -49,6 +51,7 @@ std::string scene_controller_xform_binding(std::string_view component_name);
 std::string scene_controller_count_binding(std::string_view component_name);
 std::string scene_locator_xform_binding(std::string_view component_name);
 std::string scene_locator_count_binding(std::string_view component_name);
+std::string scene_mesh_handle_binding(std::string_view object_name);
 
 struct RigGraph {
     orlgraph::GraphModule module;

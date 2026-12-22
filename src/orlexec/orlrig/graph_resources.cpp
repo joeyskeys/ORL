@@ -292,6 +292,9 @@ std::vector<orlgraph::NodeDefinition> make_input_definitions() {
         make_typed_find_definition("locator",
             "orlrig::locator_handle",
             std::string{kSceneLocatorHandleSemantic}),
+        make_typed_find_definition("mesh_handle",
+            "orlrig::mesh_handle",
+            std::string{kSceneMeshHandleSemantic}),
         make_joint_name_collection_definition(),
         make_mesh_find_definition(),
         make_static_value_definition("matrix",
@@ -458,6 +461,10 @@ std::string scene_locator_xform_binding(std::string_view component_name) {
 
 std::string scene_locator_count_binding(std::string_view component_name) {
     return scene_binding("scene.rig.locator", component_name, "count");
+}
+
+std::string scene_mesh_handle_binding(std::string_view object_name) {
+    return scene_binding("scene.mesh", object_name, "handle");
 }
 
 orlgraph::ValidationResult RigGraph::validate() const {

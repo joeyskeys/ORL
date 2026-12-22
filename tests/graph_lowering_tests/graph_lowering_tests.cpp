@@ -908,6 +908,7 @@ TEST_CASE("typed solver graph writes through handle view context",
     orlrig::HandleViewContext context{
         {joints.data(), joints.count(), orlrig::kJointStride, true},
         {locators.data(), locators.count(), orlrig::kLocatorStride, false},
+        {},
         1};
     REQUIRE(execution.bind_handle_view_context(context));
     const auto result = execution.evaluate();

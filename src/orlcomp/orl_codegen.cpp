@@ -501,15 +501,19 @@ struct LlvmIrCodegen::Impl {
                 builder_.getInt64Ty(),
                 builder_.getInt64Ty(),
                 builder_.getInt64Ty(),
+                builder_.getInt64Ty(),
+                builder_.getInt64Ty(),
             }, false);
             struct_types_.emplace("SolverContext", context_type);
             struct_field_indices_["SolverContext"] = {
                 {"joint_count", 0},
                 {"controller_count", 1},
                 {"locator_count", 2},
-                {"joints_offset", 3},
-                {"controllers_offset", 4},
-                {"locators_offset", 5},
+                {"mesh_count", 3},
+                {"joints_offset", 4},
+                {"controllers_offset", 5},
+                {"locators_offset", 6},
+                {"meshes_offset", 7},
             };
         }
         if (uses_hierarchy_context_) {
@@ -677,8 +681,9 @@ struct LlvmIrCodegen::Impl {
             return nullptr;
         }
         const bool locator = view.destination_struct == "Locator";
-        const unsigned base_index = locator ? 1 : 0;
-        const unsigned stride_index = locator ? 5 : 4;
+        const bool mesh = view.destination_struct == "MeshTransform";
+        const unsigned base_index = locator ? 1 : mesh ? 2 : 0;
+        const unsigned stride_index = locator ? 7 : mesh ? 8 : 6;
         auto* base_address = builder_.CreateInBoundsGEP(
             builder_.getInt64Ty(), handle_context_argument_,
             builder_.getInt64(base_index), "handle.arena.base.address");
@@ -697,7 +702,8 @@ struct LlvmIrCodegen::Impl {
             return nullptr;
         }
         const bool locator = view.destination_struct == "Locator";
-        const unsigned stride_index = locator ? 5 : 4;
+        const bool mesh = view.destination_struct == "MeshTransform";
+        const unsigned stride_index = locator ? 7 : mesh ? 8 : 6;
         auto* stride_address = builder_.CreateInBoundsGEP(
             builder_.getInt64Ty(), handle_context_argument_,
             builder_.getInt64(stride_index),
@@ -2263,8 +2269,8 @@ struct LlvmIrCodegen::Impl {
                 std::string{"topology.context."} + name);
         };
         auto* arena = load_context_field(0, "joint_arena");
-        auto* count = load_context_field(2, "joint_count");
-        auto* stride = load_context_field(4, "joint_stride");
+        auto* count = load_context_field(3, "joint_count");
+        auto* stride = load_context_field(6, "joint_stride");
         auto* type_id = HandleTypeLane(handle);
         auto* slot = HandleSlotLane(handle);
         auto* input_valid = builder_.CreateAnd(

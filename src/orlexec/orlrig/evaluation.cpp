@@ -38,6 +38,7 @@ enum class ExpectedKind {
     Joint,
     Controller,
     Locator,
+    MeshObject,
 };
 
 bool is_kind(const ComponentStore& components, ComponentId id,
@@ -54,6 +55,8 @@ bool is_kind(const ComponentStore& components, ComponentId id,
         return component->kind == ComponentKind::Controller;
     case ExpectedKind::Locator:
         return component->kind == ComponentKind::Locator;
+    case ExpectedKind::MeshObject:
+        return false;
     }
     return false;
 }
@@ -66,6 +69,9 @@ std::optional<ExpectedKind> expected_kind_for_handle(
     }
     if (canonical_type == "orlrig::locator_handle") {
         return ExpectedKind::Locator;
+    }
+    if (canonical_type == "orlrig::mesh_handle") {
+        return ExpectedKind::MeshObject;
     }
     return std::nullopt;
 }
@@ -105,11 +111,13 @@ enum class ConnectedKind {
     Joint,
     Controller,
     Locator,
+    MeshObject,
 };
 
 struct ConnectedElement {
     ConnectedKind kind = ConnectedKind::Absent;
     ComponentId id;
+    std::uint64_t object_id = 0;
 };
 
 ConnectedElement connected_element(
@@ -117,7 +125,8 @@ ConnectedElement connected_element(
     const orlgraph::NodeRegistry& registry,
     const ComponentStore& components,
     const orlgraph::StableId& node_id,
-    std::string_view port_name)
+    std::string_view port_name,
+    const std::map<std::string, std::uint64_t>* scene_objects = nullptr)
 {
     for (const auto& connection : graph.connections()) {
         if (connection.destination.kind != orlgraph::EndpointKind::NodePort
@@ -160,6 +169,28 @@ ConnectedElement connected_element(
             found.id = *locator;
             return found;
         }
+        const auto* handle_output = definition->output("handle");
+        if (scene_objects != nullptr
+            && handle_output != nullptr
+            && handle_output->type.is_handle()
+            && handle_output->type.name == "orlrig::mesh_handle")
+        {
+            const auto parameter = source->parameter_values.find("name");
+            if (parameter != source->parameter_values.end()) {
+                if (const auto* name =
+                        std::get_if<std::string>(
+                            &parameter->second.value);
+                    name != nullptr)
+                {
+                    const auto object = scene_objects->find(*name);
+                    if (object != scene_objects->end()) {
+                        found.kind = ConnectedKind::MeshObject;
+                        found.object_id = object->second;
+                        return found;
+                    }
+                }
+            }
+        }
         return absent;
     }
     return {};
@@ -173,21 +204,25 @@ void resolve_handle_effects(
     const std::vector<orlgraph::PartialEvaluationFootprint::HandleEffect>&
         effects,
     SolverRegion* region,
-    bool* global)
+    bool* global,
+    const std::map<std::string, std::uint64_t>* scene_objects = nullptr)
 {
     for (const auto& effect : effects) {
         const auto expected =
             expected_kind_for_handle(effect.handle_type);
         const auto connected = connected_element(
             graph, registry, components, node_id,
-            effect.parameter.value);
+            effect.parameter.value, scene_objects);
         if (!expected.has_value()
             || (connected.kind == ConnectedKind::Joint
                 && *expected != ExpectedKind::Joint)
             || (connected.kind == ConnectedKind::Locator
                 && *expected != ExpectedKind::Locator)
+            || (connected.kind == ConnectedKind::MeshObject
+                && *expected != ExpectedKind::MeshObject)
             || (connected.kind != ConnectedKind::Joint
-                && connected.kind != ConnectedKind::Locator))
+                && connected.kind != ConnectedKind::Locator
+                && connected.kind != ConnectedKind::MeshObject))
         {
             *global = true;
             continue;
@@ -202,6 +237,17 @@ void resolve_handle_effects(
             }
             if (writes) {
                 append_unique(&region->write_joints, connected.id);
+            }
+        } else if (connected.kind == ConnectedKind::MeshObject) {
+            if (reads) {
+                append_unique(
+                    &region->read_mesh_objects,
+                    connected.object_id);
+            }
+            if (writes) {
+                append_unique(
+                    &region->write_mesh_objects,
+                    connected.object_id);
             }
         } else {
             if (reads) {
@@ -480,12 +526,21 @@ void add_seed(std::map<std::uint64_t, DynamicRegionMask>* seeds,
     set_region_bit(&found->second, region_index);
 }
 
+void add_seed(std::map<std::uint64_t, DynamicRegionMask>* seeds,
+    std::uint64_t id, std::size_t region_index, std::size_t region_count)
+{
+    auto found = seeds->try_emplace(
+        id, make_region_mask(region_count)).first;
+    set_region_bit(&found->second, region_index);
+}
+
 void compile_dirty_dispatch_metadata(EvaluationPlan* plan)
 {
     const std::size_t region_count = plan->regions.size();
     plan->joint_seed_masks.clear();
     plan->controller_seed_masks.clear();
     plan->locator_seed_masks.clear();
+    plan->mesh_object_seed_masks.clear();
     plan->global_region_mask = make_region_mask(region_count);
     plan->stateful_region_mask = make_region_mask(region_count);
     plan->sparse_unsupported_mask = make_region_mask(region_count);
@@ -511,6 +566,16 @@ void compile_dirty_dispatch_metadata(EvaluationPlan* plan)
         for (const ComponentId id : region.write_locators) {
             add_seed(
                 &plan->locator_seed_masks, id, index, region_count);
+        }
+        for (const std::uint64_t id : region.read_mesh_objects) {
+            add_seed(
+                &plan->mesh_object_seed_masks, id,
+                index, region_count);
+        }
+        for (const std::uint64_t id : region.write_mesh_objects) {
+            add_seed(
+                &plan->mesh_object_seed_masks, id,
+                index, region_count);
         }
         if (region.global) {
             set_region_bit(&plan->global_region_mask, index);
@@ -556,6 +621,70 @@ void compile_dirty_dispatch_metadata(EvaluationPlan* plan)
         auto locator = plan->locator_seed_masks.try_emplace(parent_value,
             make_region_mask(region_count)).first;
         union_region_mask(&locator->second, descendants);
+    }
+    const auto union_seed_for_key = [plan](
+        const TransformNodeKey& key,
+        DynamicRegionMask* destination) {
+        const auto union_from = [destination](
+            const auto& seeds, std::uint64_t value) {
+            const auto found = seeds.find(value);
+            if (found != seeds.end()) {
+                union_region_mask(destination, found->second);
+            }
+        };
+        switch (key.kind) {
+        case TransformNodeKind::Joint:
+            union_from(plan->joint_seed_masks, key.value);
+            break;
+        case TransformNodeKind::Locator:
+            union_from(plan->locator_seed_masks, key.value);
+            break;
+        case TransformNodeKind::SceneObject:
+            union_from(plan->mesh_object_seed_masks, key.value);
+            break;
+        }
+    };
+    for (const auto& [parent, children] :
+         plan->mixed_transform_children)
+    {
+        DynamicRegionMask descendants = make_region_mask(region_count);
+        std::vector<TransformNodeKey> pending = children;
+        for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
+            union_seed_for_key(pending[cursor], &descendants);
+            const auto nested =
+                plan->mixed_transform_children.find(pending[cursor]);
+            if (nested == plan->mixed_transform_children.end()) {
+                continue;
+            }
+            for (const TransformNodeKey child : nested->second) {
+                if (std::find(
+                        pending.begin(), pending.end(), child)
+                    == pending.end())
+                {
+                    pending.push_back(child);
+                }
+            }
+        }
+        switch (parent.kind) {
+        case TransformNodeKind::Joint: {
+            auto seed = plan->joint_seed_masks.try_emplace(
+                parent.value, make_region_mask(region_count)).first;
+            union_region_mask(&seed->second, descendants);
+            break;
+        }
+        case TransformNodeKind::Locator: {
+            auto seed = plan->locator_seed_masks.try_emplace(
+                parent.value, make_region_mask(region_count)).first;
+            union_region_mask(&seed->second, descendants);
+            break;
+        }
+        case TransformNodeKind::SceneObject: {
+            auto seed = plan->mesh_object_seed_masks.try_emplace(
+                parent.value, make_region_mask(region_count)).first;
+            union_region_mask(&seed->second, descendants);
+            break;
+        }
+        }
     }
 
     std::vector<DynamicRegionMask> forward_closure(
@@ -671,12 +800,22 @@ EvaluationPlan::regions_for_locator(ComponentId id) const
     return found == locator_regions.end() ? empty_regions() : found->second;
 }
 
+const std::vector<orlgraph::StableId>&
+EvaluationPlan::regions_for_mesh_object(std::uint64_t id) const
+{
+    const auto found = mesh_object_regions.find(id);
+    return found == mesh_object_regions.end()
+        ? empty_regions() : found->second;
+}
+
 EvaluationPlanCompileResult compile_evaluation_plan(
     const orlgraph::GraphModule& graph,
     const orlgraph::NodeRegistry& registry,
     const ComponentStore& components,
     const HierarchyPlan& hierarchy,
-    const TransformHierarchyPlan* transform_hierarchy)
+    const TransformHierarchyPlan* transform_hierarchy,
+    const MixedTransformHierarchyPlan* mixed_transform_hierarchy,
+    const std::map<std::string, std::uint64_t>& scene_objects)
 {
     EvaluationPlanCompileResult result;
     EvaluationPlan plan;
@@ -749,7 +888,8 @@ EvaluationPlanCompileResult compile_evaluation_plan(
 
             resolve_handle_effects(
                 graph, registry, components, node_id,
-                footprint.handle_effects, &region, &region.global);
+                footprint.handle_effects, &region, &region.global,
+                &scene_objects);
             resolve_handle_walks(
                 graph, registry, components, hierarchy, node_id,
                 footprint.handle_walks, &region, &region.global,
@@ -870,6 +1010,13 @@ EvaluationPlanCompileResult compile_evaluation_plan(
         for (const ComponentId id : region.write_joints) {
             plan.joint_writers[id.value].push_back(region.node_id);
         }
+        for (const std::uint64_t id : region.read_mesh_objects) {
+            plan.mesh_object_regions[id].push_back(region.node_id);
+        }
+        for (const std::uint64_t id : region.write_mesh_objects) {
+            append_unique(
+                &plan.mesh_object_regions[id], region.node_id);
+        }
         plan.regions.push_back(std::move(region));
     }
 
@@ -923,6 +1070,113 @@ EvaluationPlanCompileResult compile_evaluation_plan(
             + 0x9e3779b97f4a7c15ULL
             + (plan.dependency_revision << 6)
             + (plan.dependency_revision >> 2);
+    }
+    if (mixed_transform_hierarchy != nullptr) {
+        plan.dependency_revision ^= std::hash<std::uint64_t>{}(
+                mixed_transform_hierarchy->relation_revision)
+            + 0x9e3779b97f4a7c15ULL
+            + (plan.dependency_revision << 6)
+            + (plan.dependency_revision >> 2);
+        for (const auto& node : mixed_transform_hierarchy->nodes) {
+            plan.dependency_revision ^= std::hash<std::uint64_t>{}(
+                    node.key.value)
+                + 0x9e3779b97f4a7c15ULL
+                + (plan.dependency_revision << 6)
+                + (plan.dependency_revision >> 2);
+            plan.dependency_revision ^= std::hash<std::uint8_t>{}(
+                    static_cast<std::uint8_t>(node.key.kind))
+                + 0x9e3779b97f4a7c15ULL
+                + (plan.dependency_revision << 6)
+                + (plan.dependency_revision >> 2);
+            plan.dependency_revision ^= std::hash<std::int64_t>{}(
+                    node.parent_index)
+                + 0x9e3779b97f4a7c15ULL
+                + (plan.dependency_revision << 6)
+                + (plan.dependency_revision >> 2);
+        }
+        const auto contains_component = [](
+            const std::vector<ComponentId>& values, std::uint64_t id) {
+            return std::find_if(
+                values.begin(), values.end(),
+                [id](ComponentId value) { return value.value == id; })
+                != values.end();
+        };
+        const auto contains_object = [](
+            const std::vector<std::uint64_t>& values, std::uint64_t id) {
+            return std::find(values.begin(), values.end(), id)
+                != values.end();
+        };
+        const auto writes_node = [&](
+            const SolverRegion& region,
+            const TransformNodeKey& key) {
+            switch (key.kind) {
+            case TransformNodeKind::Joint:
+                return contains_component(region.write_joints, key.value);
+            case TransformNodeKind::Locator:
+                return contains_component(
+                    region.write_locators, key.value);
+            case TransformNodeKind::SceneObject:
+                return contains_object(
+                    region.write_mesh_objects, key.value);
+            }
+            return false;
+        };
+        const auto touches_node = [&](
+            const SolverRegion& region,
+            const TransformNodeKey& key) {
+            switch (key.kind) {
+            case TransformNodeKind::Joint:
+                return contains_component(region.read_joints, key.value)
+                    || contains_component(region.write_joints, key.value);
+            case TransformNodeKind::Locator:
+                return contains_component(region.read_locators, key.value)
+                    || contains_component(region.write_locators, key.value);
+            case TransformNodeKind::SceneObject:
+                return contains_object(
+                           region.read_mesh_objects, key.value)
+                    || contains_object(
+                           region.write_mesh_objects, key.value);
+            }
+            return false;
+        };
+        for (const auto& child_node : mixed_transform_hierarchy->nodes) {
+            if (child_node.parent_index < 0
+                || static_cast<std::size_t>(child_node.parent_index)
+                    >= mixed_transform_hierarchy->nodes.size())
+            {
+                continue;
+            }
+            const auto& parent_node =
+                mixed_transform_hierarchy->nodes[static_cast<std::size_t>(
+                    child_node.parent_index)];
+            append_unique(
+                &plan.mixed_transform_children[parent_node.key],
+                child_node.key);
+            for (std::size_t parent_region = 0;
+                 parent_region < plan.regions.size(); ++parent_region)
+            {
+                if (!writes_node(
+                        plan.regions[parent_region], parent_node.key))
+                {
+                    continue;
+                }
+                for (std::size_t child_region = 0;
+                     child_region < plan.regions.size(); ++child_region)
+                {
+                    if (!touches_node(
+                            plan.regions[child_region], child_node.key))
+                    {
+                        continue;
+                    }
+                    if (parent_region == child_region) {
+                        continue;
+                    }
+                    append_unique(
+                        &plan.regions[child_region].dependencies,
+                        parent_region);
+                }
+            }
+        }
     }
     if (transform_hierarchy != nullptr) {
         plan.dependency_revision ^= std::hash<std::uint64_t>{}(
@@ -978,6 +1232,10 @@ EvaluationPlanCompileResult compile_evaluation_plan(
     std::map<std::uint64_t, std::vector<std::size_t>> controller_reader_regions;
     std::map<std::uint64_t, std::vector<std::size_t>> locator_writer_regions;
     std::map<std::uint64_t, std::vector<std::size_t>> locator_reader_regions;
+    std::map<std::uint64_t, std::vector<std::size_t>>
+        mesh_writer_regions;
+    std::map<std::uint64_t, std::vector<std::size_t>>
+        mesh_reader_regions;
     std::map<orlgraph::StableId, std::vector<std::size_t>>
         resource_writer_regions;
     std::map<orlgraph::StableId, std::vector<std::size_t>>
@@ -1000,6 +1258,12 @@ EvaluationPlanCompileResult compile_evaluation_plan(
             &controller_reader_regions);
         note_regions(region.write_locators, index, &locator_writer_regions);
         note_regions(region.read_locators, index, &locator_reader_regions);
+        for (const std::uint64_t id : region.write_mesh_objects) {
+            append_unique(&mesh_writer_regions[id], index);
+        }
+        for (const std::uint64_t id : region.read_mesh_objects) {
+            append_unique(&mesh_reader_regions[id], index);
+        }
         for (const auto& resource : region.write_resources) {
             append_unique(&resource_writer_regions[resource], index);
         }
@@ -1012,6 +1276,8 @@ EvaluationPlanCompileResult compile_evaluation_plan(
     add_element_edges(controller_writer_regions, controller_reader_regions,
         &plan.regions);
     add_element_edges(locator_writer_regions, locator_reader_regions,
+        &plan.regions);
+    add_element_edges(mesh_writer_regions, mesh_reader_regions,
         &plan.regions);
     for (const auto& [resource, writers] : resource_writer_regions) {
         const auto found = resource_reader_regions.find(resource);
@@ -1101,12 +1367,6 @@ EvaluationPlanCompileResult compile_evaluation_plan(
                         continue;
                     }
                     if (parent_region == child_region) {
-                        result.errors.push_back(
-                            "Transform hierarchy dependency cycle at "
-                            "locator '" + component_label(
-                                components, child_node.id) + "'");
-                        result.status =
-                            EvaluationPlanStatus::DependencyCycle;
                         continue;
                     }
                     append_unique(
@@ -1554,6 +1814,12 @@ DynamicDispatchPlan build_dynamic_dispatch_plan(
         add_component_seeds(
             plan.controller_seed_masks, dirty.controllers);
         add_component_seeds(plan.locator_seed_masks, dirty.locators);
+        for (const std::uint64_t id : dirty.mesh_objects) {
+            const auto found = plan.mesh_object_seed_masks.find(id);
+            if (found != plan.mesh_object_seed_masks.end()) {
+                union_region_mask(&selected, found->second);
+            }
+        }
 
         const DynamicRegionMask seeds = selected;
         for (std::size_t index = 0;

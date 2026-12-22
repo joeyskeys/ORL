@@ -272,6 +272,7 @@ struct VkkkAdapter::Impl {
         .blending = true,
         .picking = false,
         .host_upload = true,
+        .framebuffer_capture = false,
     };
     bool initialized = false;
     bool pipeline_ready = false;

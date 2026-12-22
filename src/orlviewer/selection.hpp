@@ -17,6 +17,8 @@
 
 #include "asset_mgr/scene.h"
 #include "component_manager.hpp"
+#include "comps/joint.hpp"
+#include "../orlexec/orlrig/transform_hierarchy.hpp"
 
 namespace ORL
 {
@@ -885,6 +887,19 @@ private:
             }
             attr.kind = XformAttrKind::Matrix;
             attr.matrix = &object->model;
+            attr.read_world = [this, name = ref.object_name] {
+                if (scene_model_ != nullptr) {
+                    if (const auto* core_object =
+                            scene_model_->find_object(name);
+                        core_object != nullptr)
+                    {
+                        return core_object->evaluated_model;
+                    }
+                }
+                const auto* render_object = scene.find_object(name);
+                return render_object == nullptr
+                    ? glm::mat4{1.0f} : render_object->model;
+            };
             attr.write_world = [this, name = ref.object_name](
                                    const glm::mat4& world) {
                 auto* object = scene.find_object(name);
@@ -895,9 +910,76 @@ private:
                 if (scene_model_ != nullptr) {
                     auto* core_object = scene_model_->find_object(name);
                     if (core_object != nullptr) {
-                        core_object->model = world;
+                        const auto* relation =
+                            scene_model_->object_parent(core_object->id);
+                        if (relation == nullptr || !relation->enabled
+                            || relation->parent_kind
+                                == viewer_core::SceneObjectParentKind::World)
+                        {
+                            scene_model_->set_object_local_model(
+                                core_object->id, world);
+                        } else {
+                            glm::mat4 parent_world{1.0f};
+                            if (relation->parent_kind
+                                == viewer_core::SceneObjectParentKind::SceneObject)
+                            {
+                                const auto* parent =
+                                    scene_model_->find_object(
+                                        relation->parent_id);
+                                if (parent == nullptr) {
+                                    return false;
+                                }
+                                parent_world = parent->evaluated_model;
+                            } else if (relation->parent_kind
+                                == viewer_core::SceneObjectParentKind::Joint)
+                            {
+                                const auto ids = components.packed_joint_ids();
+                                const auto joints = components.packed_joints();
+                                const auto index = components.joint_index(
+                                    ComponentId{relation->parent_id});
+                                if (index < 0
+                                    || static_cast<std::size_t>(index)
+                                        >= joints.size()
+                                    || static_cast<std::size_t>(index)
+                                        >= ids.size())
+                                {
+                                    return false;
+                                }
+                                parent_world = orlviewer::joint_world_matrix(
+                                    joints, index);
+                            } else if (relation->parent_kind
+                                == viewer_core::SceneObjectParentKind::Locator)
+                            {
+                                const auto* locator = components.locator(
+                                    ComponentId{relation->parent_id});
+                                if (locator == nullptr) {
+                                    return false;
+                                }
+                                parent_world = locator->xform;
+                            }
+                            const auto inherited =
+                                orlrig::inherited_parent_matrix(
+                                    parent_world,
+                                    relation->inherit_translation,
+                                    relation->inherit_rotation,
+                                    relation->inherit_scale);
+                            const auto local =
+                                glm::inverse(relation->local_offset)
+                                * glm::inverse(inherited) * world;
+                            if (!scene_model_->set_object_local_model(
+                                    core_object->id, local))
+                            {
+                                return false;
+                            }
+                            if (!scene_model_->set_object_evaluated_model(
+                                    core_object->id, world))
+                            {
+                                return false;
+                            }
+                        }
                     }
                 }
+                object->model = world;
                 return true;
             };
             return attr;

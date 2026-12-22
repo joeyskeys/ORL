@@ -10,6 +10,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <rapidjson/document.h>
 
 #include "live_control.hpp"
@@ -178,6 +179,11 @@ TEST_CASE("live bridge dispatches on the owner thread and checks revisions",
     ORL::viewer_live::LiveControlOptions options;
     options.token = "test-token";
     options.max_pending_requests = 4;
+    REQUIRE(session.document().scene().add_mesh({"body", {}, {}}));
+    REQUIRE(session.document().scene().add_object(
+        "body_object", "body",
+        glm::translate(glm::mat4{1.0f}, glm::vec3{1.0f, 2.0f, 3.0f}))
+        != 0);
     std::string error;
     REQUIRE(bridge.start(options, &error));
 
@@ -230,6 +236,40 @@ TEST_CASE("live bridge dispatches on the owner thread and checks revisions",
         == ORL::viewer_core::kSceneQuerySchemaVersion);
     REQUIRE(info_after_create["result"]["epoch"].GetUint64()
         == session.epoch());
+
+    auto objects = dispatch("test-token", 26, "get_scene_objects");
+    REQUIRE(objects["ok"].GetBool());
+    REQUIRE(objects["result"]["objects"].Size() == 1);
+    REQUIRE(objects["result"]["objects"][0]["name"].GetString()
+        == std::string{"body_object"});
+    REQUIRE(objects["result"]["objects"][0]["solver_participates"].GetBool());
+
+    auto object_transform = dispatch(
+        "test-token", 27, "set_scene_object_transform",
+        R"({"object":"body_object","world_matrix":[[1,0,0,4],[0,1,0,5],[0,0,1,6],[0,0,0,1]]})");
+    REQUIRE(object_transform["ok"].GetBool());
+    REQUIRE(object_transform["result"]["evaluated_model"][0][3].GetDouble()
+        == Catch::Approx(4.0));
+    REQUIRE(object_transform["result"]["evaluated_model"][1][3].GetDouble()
+        == Catch::Approx(5.0));
+    REQUIRE(object_transform["result"]["evaluated_model"][2][3].GetDouble()
+        == Catch::Approx(6.0));
+
+    auto object_parent = dispatch(
+        "test-token", 29, "set_scene_object_parent",
+        R"({"child":"body_object","parent_kind":"joint","parent":"root","maintain_world":true})");
+    REQUIRE(object_parent["ok"].GetBool());
+    REQUIRE(object_parent["result"]["parent"]["parent_kind"].GetString()
+        == std::string{"joint"});
+    REQUIRE(object_parent["result"]["parent"]["parent"]["name"].GetString()
+        == std::string{"root"});
+
+    auto object_participation = dispatch(
+        "test-token", 30, "set_scene_object_solver_participates",
+        R"({"object":"body_object","participates":false})");
+    REQUIRE(object_participation["ok"].GetBool());
+    REQUIRE_FALSE(
+        object_participation["result"]["solver_participates"].GetBool());
 
     auto listed = dispatch("test-token", 6, "list_components",
         R"({"kind":"joint"})");

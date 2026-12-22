@@ -110,6 +110,14 @@ public:
                 "mock frame did not draw");
     }
 
+    ORL::Rhi::Status capture_viewport(
+        ORL::Rhi::FramebufferReadback&)
+    {
+        return ORL::Rhi::Status::failure(
+            ORL::Rhi::StatusCode::unsupported,
+            "mock viewport capture is not implemented");
+    }
+
     void wait_idle() noexcept {
         active = false;
     }

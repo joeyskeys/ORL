@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <filesystem>
 #include <string>
 #include <tuple>
@@ -8,6 +9,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <glm/mat4x4.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/vec4.hpp>
 
 #include "ORL/frame.h"
@@ -204,6 +206,115 @@ TEST_CASE("scene mesh pool is explicit inventory separate from hierarchy",
     REQUIRE(scene.remove_mesh("body"));
     REQUIRE(scene.mesh_pool().meshes().empty());
     REQUIRE_FALSE(scene.remove_mesh("body"));
+}
+
+TEST_CASE("scene objects have typed transform relations with safe reparenting",
+    "[headless][scene][mesh-transform-node]")
+{
+    ORL::viewer_core::SceneModel scene;
+    REQUIRE(scene.add_mesh({"shared", {}, {}}));
+    const auto parent = scene.add_object(
+        "parent", "shared",
+        glm::translate(glm::mat4{1.0f}, glm::vec3{10.0f, 0.0f, 0.0f}));
+    const auto child = scene.add_object(
+        "child", "shared",
+        glm::translate(glm::mat4{1.0f}, glm::vec3{2.0f, 0.0f, 0.0f}));
+    REQUIRE(parent != 0);
+    REQUIRE(child != 0);
+    REQUIRE(scene.set_object_evaluated_model(
+        parent,
+        glm::translate(glm::mat4{1.0f}, glm::vec3{10.0f, 0.0f, 0.0f})));
+
+    ORL::viewer_core::SceneObjectParentRelation relation;
+    relation.child = child;
+    relation.parent_kind =
+        ORL::viewer_core::SceneObjectParentKind::SceneObject;
+    relation.parent_id = parent;
+    REQUIRE(scene.set_object_parent(
+        child, relation,
+        glm::translate(glm::mat4{1.0f}, glm::vec3{10.0f, 0.0f, 0.0f}),
+        true));
+    REQUIRE(scene.object_parent(child) != nullptr);
+    REQUIRE(scene.object_parent(child)->local_offset[3].x
+        == Catch::Approx(-10.0f));
+
+    ORL::viewer_core::SceneObjectParentRelation cycle;
+    cycle.child = parent;
+    cycle.parent_kind =
+        ORL::viewer_core::SceneObjectParentKind::SceneObject;
+    cycle.parent_id = child;
+    REQUIRE_FALSE(scene.set_object_parent(parent, cycle, glm::mat4{1.0f}));
+
+    REQUIRE(scene.clear_object_parent(child, true));
+    REQUIRE(scene.object_parent(child) == nullptr);
+    REQUIRE(scene.find_object(child)->model[3].x == Catch::Approx(2.0f));
+
+    REQUIRE(scene.remove_object(parent));
+    REQUIRE(scene.find_object(child) != nullptr);
+    REQUIRE(scene.object_parent(child) == nullptr);
+    REQUIRE(scene.remove_mesh("shared"));
+    REQUIRE(scene.objects().empty());
+}
+
+TEST_CASE("headless scene-object transform APIs preserve hierarchy state",
+    "[headless][scene][mesh-transform-node][api]")
+{
+    Session session;
+    REQUIRE(session.document().scene().add_mesh(
+        {"shared", std::filesystem::path{"shared.obj"}, {}}));
+    const auto parent = session.document().scene().add_object(
+        "parent", "shared",
+        glm::translate(glm::mat4{1.0f}, glm::vec3{10.0f, 0.0f, 0.0f}));
+    const auto child = session.document().scene().add_object(
+        "child", "shared",
+        glm::translate(glm::mat4{1.0f}, glm::vec3{2.0f, 0.0f, 0.0f}));
+    REQUIRE(parent != 0);
+    REQUIRE(child != 0);
+
+    ORL::viewer_core::SceneObjectParentRelation relation;
+    relation.parent_kind =
+        ORL::viewer_core::SceneObjectParentKind::SceneObject;
+    relation.parent_id = parent;
+    std::string error;
+    REQUIRE(session.set_scene_object_parent(
+        child, relation, true, &error));
+    REQUIRE(error.empty());
+    const auto parent_value = session.get_scene_object(child);
+    REQUIRE(parent_value.has_value());
+    REQUIRE(parent_value->parent.has_value());
+    REQUIRE(parent_value->parent->parent_kind == "scene_object");
+    REQUIRE(parent_value->parent->parent->id == parent);
+
+    const auto before = session.revision();
+    const auto world = glm::translate(
+        glm::mat4{1.0f}, glm::vec3{20.0f, 3.0f, 0.0f});
+    REQUIRE(session.set_scene_object_world_transform(
+        child, world, &error));
+    REQUIRE(session.revision() != before);
+    REQUIRE(session.document().scene().find_object(child)
+        ->evaluated_model[3].x == Catch::Approx(20.0f));
+
+    const auto snapshot = session.scene_snapshot();
+    REQUIRE(snapshot.scene_pose_revision
+        == session.document().scene().pose_revision());
+    REQUIRE(snapshot.scene_objects.size() == 2);
+    const auto found = std::find_if(
+        snapshot.scene_objects.begin(), snapshot.scene_objects.end(),
+        [child](const auto& value) { return value.id == child; });
+    REQUIRE(found != snapshot.scene_objects.end());
+    REQUIRE(found->authored_model.values[3] == Catch::Approx(20.0));
+    REQUIRE(found->solver_participates);
+
+    REQUIRE(session.set_scene_object_solver_participates(
+        child, false, &error));
+    const auto excluded = session.get_scene_object(child);
+    REQUIRE(excluded.has_value());
+    REQUIRE_FALSE(excluded->solver_participates);
+
+    REQUIRE(session.clear_scene_object_parent(child, true, &error));
+    REQUIRE(session.document().scene().object_parent(child) == nullptr);
+    REQUIRE(session.document().scene().find_object(child)
+        ->model[3].x == Catch::Approx(20.0f));
 }
 
 TEST_CASE("scene query snapshot covers authored data and gates large buffers",
@@ -563,8 +674,11 @@ TEST_CASE("shared core project state round-trips without a GUI",
     source.document().ensure_stage_graphs();
     REQUIRE(source.document().scene().add_mesh({
         "body", std::filesystem::path{"assets/body.obj"}, {}}));
-    REQUIRE(source.document().scene().add_object(
-        "body_object", "body") != 0);
+    const auto body_object = source.document().scene().add_object(
+        "body_object", "body");
+    REQUIRE(body_object != 0);
+    REQUIRE(source.document().scene().set_object_solver_participates(
+        body_object, false));
 
     const auto path =
         std::filesystem::temp_directory_path() / "orl_shared_core_test.json";
@@ -587,7 +701,10 @@ TEST_CASE("shared core project state round-trips without a GUI",
     REQUIRE(restored.document().selection().size() == 2);
     REQUIRE(restored.document().role("root"));
     REQUIRE(restored.document().scene().find_mesh("body") != nullptr);
-    REQUIRE(restored.document().scene().find_object("body_object") != nullptr);
+    const auto* restored_object =
+        restored.document().scene().find_object("body_object");
+    REQUIRE(restored_object != nullptr);
+    REQUIRE_FALSE(restored_object->solver_participates);
     REQUIRE(restored.document().has_stage_graphs());
 
     const auto restored_controller =

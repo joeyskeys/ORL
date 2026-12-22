@@ -30,7 +30,7 @@ using Allocator = rapidjson::Document::AllocatorType;
 using ComponentId = AuthoringDocument::ComponentId;
 
 constexpr const char* kMagic = "ORL_PROJECT";
-constexpr std::uint32_t kVersion = 4;
+constexpr std::uint32_t kVersion = 5;
 
 struct SavedJoint {
     std::uint64_t id = 0;
@@ -108,7 +108,20 @@ struct SavedObject {
     SceneObjectId id = 0;
     std::string name;
     std::string mesh_name;
+    bool solver_participates = true;
     glm::mat4 model{1.0f};
+    glm::mat4 evaluated_model{1.0f};
+};
+
+struct SavedObjectRelation {
+    SceneObjectId child = 0;
+    SceneObjectParentKind parent_kind = SceneObjectParentKind::World;
+    std::uint64_t parent_id = 0;
+    glm::mat4 local_offset{1.0f};
+    bool inherit_translation = true;
+    bool inherit_rotation = true;
+    bool inherit_scale = true;
+    bool enabled = true;
 };
 
 struct SavedProject {
@@ -128,6 +141,7 @@ struct SavedProject {
     SavedDeformer deformer;
     std::vector<SavedMesh> meshes;
     std::vector<SavedObject> objects;
+    std::vector<SavedObjectRelation> object_relations;
     std::vector<std::pair<std::string, std::string>> roles;
     std::vector<std::string> selection;
 };
@@ -757,12 +771,71 @@ bool read_scene(
                 entry, "name", object_value.name, errors)
                 && read_string(
                     entry, "mesh_name", object_value.mesh_name, errors);
+            valid = read_bool(
+                entry, "solver_participates",
+                object_value.solver_participates, errors, false)
+                && valid;
             valid = read_matrix(
                 entry, "model", object_value.model, errors) && valid;
+            if (entry.HasMember("evaluated_model")) {
+                valid = read_matrix(
+                    entry, "evaluated_model",
+                    object_value.evaluated_model, errors) && valid;
+            } else {
+                object_value.evaluated_model = object_value.model;
+            }
             if (!valid) {
                 return false;
             }
             result.objects.push_back(std::move(object_value));
+        }
+    }
+    if (const auto* relations = member<void>(
+            *scene, "object_parents", errors, false))
+    {
+        if (!relations->IsArray()) {
+            errors.emplace_back(
+                "Project scene.object_parents must be an array");
+            return false;
+        }
+        for (const auto& entry : relations->GetArray()) {
+            SavedObjectRelation relation;
+            std::int64_t parent_kind = 0;
+            bool valid = read_u64(
+                entry, "child", relation.child, errors)
+                && read_i64(
+                    entry, "parent_kind", parent_kind, errors)
+                && read_u64(
+                    entry, "parent_id", relation.parent_id, errors)
+                && read_matrix(
+                    entry, "local_offset",
+                    relation.local_offset, errors)
+                && read_bool(
+                    entry, "inherit_translation",
+                    relation.inherit_translation, errors)
+                && read_bool(
+                    entry, "inherit_rotation",
+                    relation.inherit_rotation, errors)
+                && read_bool(
+                    entry, "inherit_scale",
+                    relation.inherit_scale, errors);
+            read_bool(
+                entry, "enabled", relation.enabled, errors, false);
+            if (parent_kind < 0
+                || parent_kind > static_cast<std::int64_t>(
+                    SceneObjectParentKind::SceneObject))
+            {
+                errors.emplace_back(
+                    "Project scene.object_parents has an invalid parent kind");
+                valid = false;
+            } else {
+                relation.parent_kind =
+                    static_cast<SceneObjectParentKind>(parent_kind);
+            }
+            if (!valid) {
+                return false;
+            }
+            result.object_relations.push_back(std::move(relation));
         }
     }
     return true;
@@ -1054,10 +1127,33 @@ void serialize_scene(
         add(entry, "name", string_value(object.name, allocator), allocator);
         add(entry, "mesh_name",
             string_value(object.mesh_name, allocator), allocator);
+        add(entry, "solver_participates",
+            Json{object.solver_participates}, allocator);
         add_matrix(entry, "model", object.model, allocator);
+        add_matrix(
+            entry, "evaluated_model", object.evaluated_model, allocator);
         objects.PushBack(std::move(entry), allocator);
     }
     add(value, "objects", std::move(objects), allocator);
+    Json relations(rapidjson::kArrayType);
+    for (const auto& relation : scene.object_parents()) {
+        Json entry(rapidjson::kObjectType);
+        add(entry, "child", Json{relation.child}, allocator);
+        add(entry, "parent_kind",
+            Json{static_cast<std::int64_t>(relation.parent_kind)},
+            allocator);
+        add(entry, "parent_id", Json{relation.parent_id}, allocator);
+        add_matrix(entry, "local_offset", relation.local_offset, allocator);
+        add(entry, "inherit_translation",
+            Json{relation.inherit_translation}, allocator);
+        add(entry, "inherit_rotation",
+            Json{relation.inherit_rotation}, allocator);
+        add(entry, "inherit_scale",
+            Json{relation.inherit_scale}, allocator);
+        add(entry, "enabled", Json{relation.enabled}, allocator);
+        relations.PushBack(std::move(entry), allocator);
+    }
+    add(value, "object_parents", std::move(relations), allocator);
     add(root, "scene", std::move(value), allocator);
 }
 
@@ -1733,6 +1829,38 @@ CoreProjectIoResult load_project_json(
         {
             return failure(
                 "Unable to restore scene object '" + object.name + "'");
+        }
+        if (!document.scene().set_object_evaluated_model(
+                object.id, object.evaluated_model))
+        {
+            return failure(
+                "Unable to restore evaluated transform for scene object '"
+                + object.name + "'");
+        }
+        if (!document.scene().set_object_solver_participates(
+                object.id, object.solver_participates))
+        {
+            return failure(
+                "Unable to restore solver participation for scene object '"
+                + object.name + "'");
+        }
+    }
+    for (const auto& saved_relation : saved.object_relations) {
+        SceneObjectParentRelation relation;
+        relation.child = saved_relation.child;
+        relation.parent_kind = saved_relation.parent_kind;
+        relation.parent_id = saved_relation.parent_id;
+        relation.local_offset = saved_relation.local_offset;
+        relation.inherit_translation = saved_relation.inherit_translation;
+        relation.inherit_rotation = saved_relation.inherit_rotation;
+        relation.inherit_scale = saved_relation.inherit_scale;
+        relation.enabled = saved_relation.enabled;
+        if (!document.scene().set_object_parent(
+                relation.child, relation, glm::mat4{1.0f}, false))
+        {
+            return failure(
+                "Unable to restore parent relation for scene object "
+                + std::to_string(relation.child));
         }
     }
     document.set_stage_graphs(

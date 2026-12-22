@@ -187,6 +187,12 @@ void register_handle_view_symbols(orlcomp::OrlJitEngine& jit) {
         "__orlrig_locator_write_matrix",
         reinterpret_cast<void*>(&orlrig::__orlrig_locator_write_matrix));
     jit.RegisterRuntimeSymbol(
+        "__orlrig_mesh_read_matrix",
+        reinterpret_cast<void*>(&orlrig::__orlrig_mesh_read_matrix));
+    jit.RegisterRuntimeSymbol(
+        "__orlrig_mesh_write_matrix",
+        reinterpret_cast<void*>(&orlrig::__orlrig_mesh_write_matrix));
+    jit.RegisterRuntimeSymbol(
         "__orlrig_world_read_matrix",
         reinterpret_cast<void*>(&orlrig::__orlrig_world_read_matrix));
     jit.RegisterRuntimeSymbol(
@@ -485,6 +491,7 @@ OrlProgram OrlProgram::Compile(std::string source, CompileOptions options) {
     impl->handle_views = impl->source.find("Joint(")
             != std::string::npos
         || impl->source.find("Locator(") != std::string::npos
+        || impl->source.find("MeshTransform(") != std::string::npos
         || impl->source.find("WorldTransform(")
             != std::string::npos
         || impl->source.find("handle_valid(")
@@ -680,23 +687,32 @@ struct OrlExecution::Impl {
     orlcomp::OrlGpuBuffer handle_context_device = 0;
     orlcomp::OrlGpuBuffer handle_joint_device = 0;
     orlcomp::OrlGpuBuffer handle_locator_device = 0;
+    orlcomp::OrlGpuBuffer handle_mesh_device = 0;
     bool handle_arenas_alias_packed = false;
     bool handle_joint_external = false;
     bool handle_locator_external = false;
+    bool handle_mesh_external = false;
     std::size_t handle_joint_offset = 0;
     std::size_t handle_locator_offset = 0;
+    std::size_t handle_mesh_offset = 0;
     std::size_t handle_joint_bytes = 0;
     std::size_t handle_locator_bytes = 0;
+    std::size_t handle_mesh_bytes = 0;
     void* uploaded_joint_data = nullptr;
     void* uploaded_locator_data = nullptr;
+    void* uploaded_mesh_data = nullptr;
     std::size_t uploaded_joint_count = 0;
     std::size_t uploaded_locator_count = 0;
+    std::size_t uploaded_mesh_count = 0;
     std::size_t uploaded_joint_stride = 0;
     std::size_t uploaded_locator_stride = 0;
+    std::size_t uploaded_mesh_stride = 0;
     std::uint64_t uploaded_joint_device_ptr = 0;
     std::uint64_t uploaded_locator_device_ptr = 0;
+    std::uint64_t uploaded_mesh_device_ptr = 0;
     std::uint64_t uploaded_joint_revision = 0;
     std::uint64_t uploaded_locator_revision = 0;
+    std::uint64_t uploaded_mesh_revision = 0;
     std::uint64_t uploaded_handle_topology_revision = 0;
     orlcomp::HandleDeviceContext uploaded_handle_context{};
     bool handle_context_uploaded = false;
@@ -712,20 +728,28 @@ struct OrlExecution::Impl {
             handle_locator_device = 0;
             handle_joint_external = false;
             handle_locator_external = false;
+            handle_mesh_external = false;
             handle_joint_offset = 0;
             handle_locator_offset = 0;
+            handle_mesh_offset = 0;
             handle_joint_bytes = 0;
             handle_locator_bytes = 0;
+            handle_mesh_bytes = 0;
             uploaded_joint_data = nullptr;
             uploaded_locator_data = nullptr;
+            uploaded_mesh_data = nullptr;
             uploaded_joint_count = 0;
             uploaded_locator_count = 0;
+            uploaded_mesh_count = 0;
             uploaded_joint_stride = 0;
             uploaded_locator_stride = 0;
+            uploaded_mesh_stride = 0;
             uploaded_joint_device_ptr = 0;
             uploaded_locator_device_ptr = 0;
+            uploaded_mesh_device_ptr = 0;
             uploaded_joint_revision = 0;
             uploaded_locator_revision = 0;
+            uploaded_mesh_revision = 0;
             uploaded_handle_topology_revision = 0;
             handle_arenas_alias_packed = false;
             handle_context_uploaded = false;
@@ -738,25 +762,37 @@ struct OrlExecution::Impl {
             if (handle_locator_device != 0) {
                 gpu->FreeBuffer(handle_locator_device);
             }
+            if (handle_mesh_device != 0) {
+                gpu->FreeBuffer(handle_mesh_device);
+            }
         }
         handle_joint_device = 0;
         handle_locator_device = 0;
+        handle_mesh_device = 0;
         handle_joint_external = false;
         handle_locator_external = false;
+        handle_mesh_external = false;
         handle_joint_offset = 0;
         handle_locator_offset = 0;
+        handle_mesh_offset = 0;
         handle_joint_bytes = 0;
         handle_locator_bytes = 0;
+        handle_mesh_bytes = 0;
         uploaded_joint_data = nullptr;
         uploaded_locator_data = nullptr;
+        uploaded_mesh_data = nullptr;
         uploaded_joint_count = 0;
         uploaded_locator_count = 0;
+        uploaded_mesh_count = 0;
         uploaded_joint_stride = 0;
         uploaded_locator_stride = 0;
+        uploaded_mesh_stride = 0;
         uploaded_joint_device_ptr = 0;
         uploaded_locator_device_ptr = 0;
+        uploaded_mesh_device_ptr = 0;
         uploaded_joint_revision = 0;
         uploaded_locator_revision = 0;
+        uploaded_mesh_revision = 0;
         uploaded_handle_topology_revision = 0;
         handle_context_uploaded = false;
     }
@@ -1443,7 +1479,8 @@ struct OrlExecution::Impl {
             && !persistent_packed_arena) {
             const bool has_published_handle_state =
                 handle_view_context->joints.device_ptr != 0
-                || handle_view_context->locators.device_ptr != 0;
+                || handle_view_context->locators.device_ptr != 0
+                || handle_view_context->meshes.device_ptr != 0;
             if (!has_published_handle_state) {
                 errors.emplace_back(
                     "Typed handle views require a packed SolverContext "
@@ -1453,10 +1490,13 @@ struct OrlExecution::Impl {
         }
         const bool has_published_handle_state =
             handle_view_context->joints.device_ptr != 0
-            || handle_view_context->locators.device_ptr != 0;
+            || handle_view_context->locators.device_ptr != 0
+            || handle_view_context->meshes.device_ptr != 0;
         const bool has_partial_published_handle_state =
             (handle_view_context->joints.device_ptr != 0)
-            != (handle_view_context->locators.device_ptr != 0);
+                != (handle_view_context->locators.device_ptr != 0)
+            || (handle_view_context->joints.device_ptr != 0)
+                != (handle_view_context->meshes.device_ptr != 0);
         if (has_solver_context_parameter
             && !persistent_packed_arena
             && has_partial_published_handle_state
@@ -1482,8 +1522,10 @@ struct OrlExecution::Impl {
                     packed_storage->data);
             if (solver_context->joints_offset < 0
                 || solver_context->locators_offset < 0
+                || solver_context->meshes_offset < 0
                 || solver_context->joint_count < 0
-                || solver_context->locator_count < 0)
+                || solver_context->locator_count < 0
+                || solver_context->mesh_count < 0)
             {
                 errors.emplace_back(
                     "Packed SolverContext contains invalid typed-handle "
@@ -1494,10 +1536,14 @@ struct OrlExecution::Impl {
                 static_cast<std::size_t>(solver_context->joints_offset);
             const auto locator_offset =
                 static_cast<std::size_t>(solver_context->locators_offset);
+            const auto mesh_offset =
+                static_cast<std::size_t>(solver_context->meshes_offset);
             const auto joint_count = static_cast<std::size_t>(
                 solver_context->joint_count);
             const auto locator_count = static_cast<std::size_t>(
                 solver_context->locator_count);
+            const auto mesh_count = static_cast<std::size_t>(
+                solver_context->mesh_count);
             const bool size_overflow =
                 (handle_view_context->joints.stride != 0
                     && joint_count
@@ -1506,7 +1552,11 @@ struct OrlExecution::Impl {
                 || (handle_view_context->locators.stride != 0
                     && locator_count
                         > std::numeric_limits<std::size_t>::max()
-                            / handle_view_context->locators.stride);
+                            / handle_view_context->locators.stride)
+                || (handle_view_context->meshes.stride != 0
+                    && mesh_count
+                        > std::numeric_limits<std::size_t>::max()
+                            / handle_view_context->meshes.stride);
             if (size_overflow) {
                 errors.emplace_back(
                     "Packed SolverContext typed-handle ranges overflow");
@@ -1518,6 +1568,9 @@ struct OrlExecution::Impl {
             const auto locator_bytes = locator_count
                 * static_cast<std::size_t>(
                     handle_view_context->locators.stride);
+            const auto mesh_bytes = mesh_count
+                * static_cast<std::size_t>(
+                    handle_view_context->meshes.stride);
             const bool joints_valid = joint_count == 0
                 ? handle_view_context->joints.count == 0
                 : handle_view_context->joints.stride != 0
@@ -1540,7 +1593,19 @@ struct OrlExecution::Impl {
                             handle_view_context->locators.data)
                         == static_cast<const std::byte*>(
                             packed_storage->data) + locator_offset;
-            const bool ranges_valid = joints_valid && locators_valid;
+            const bool meshes_valid = mesh_count == 0
+                ? handle_view_context->meshes.count == 0
+                : handle_view_context->meshes.stride != 0
+                    && mesh_offset <= packed_storage->bytes
+                    && mesh_bytes
+                        <= packed_storage->bytes - mesh_offset
+                    && handle_view_context->meshes.count == mesh_count
+                    && static_cast<const std::byte*>(
+                            handle_view_context->meshes.data)
+                        == static_cast<const std::byte*>(
+                            packed_storage->data) + mesh_offset;
+            const bool ranges_valid =
+                joints_valid && locators_valid && meshes_valid;
             if (!ranges_valid) {
                 errors.emplace_back(
                     "Typed handle views do not alias the packed "
@@ -1559,10 +1624,13 @@ struct OrlExecution::Impl {
             handle_arenas_alias_packed = true;
             handle_joint_device = packed_device.handle;
             handle_locator_device = packed_device.handle;
+            handle_mesh_device = packed_device.handle;
             handle_joint_offset = joint_offset;
             handle_locator_offset = locator_offset;
+            handle_mesh_offset = mesh_offset;
             handle_joint_bytes = joint_bytes;
             handle_locator_bytes = locator_bytes;
+            handle_mesh_bytes = mesh_bytes;
         } else {
             if (handle_arenas_alias_packed) {
                 release_handle_arena_devices();
@@ -1578,12 +1646,19 @@ struct OrlExecution::Impl {
                     &handle_locator_device, &handle_locator_bytes,
                     &uploaded_locator_data, &uploaded_locator_count,
                     &uploaded_locator_stride, &uploaded_locator_revision,
-                    &uploaded_locator_device_ptr, &handle_locator_external))
+                    &uploaded_locator_device_ptr, &handle_locator_external)
+                || !upload_arena(handle_view_context->meshes,
+                    handle_view_context->meshes_revision,
+                    &handle_mesh_device, &handle_mesh_bytes,
+                    &uploaded_mesh_data, &uploaded_mesh_count,
+                    &uploaded_mesh_stride, &uploaded_mesh_revision,
+                    &uploaded_mesh_device_ptr, &handle_mesh_external))
             {
                 return false;
             }
             handle_joint_offset = 0;
             handle_locator_offset = 0;
+            handle_mesh_offset = 0;
         }
         uploaded_handle_topology_revision =
             handle_view_context->topology_revision;
@@ -1594,11 +1669,18 @@ struct OrlExecution::Impl {
         const auto locator_pointer = handle_locator_device == 0
             ? std::optional<std::uint64_t>{}
             : gpu->DeviceBufferPointer(handle_locator_device);
+        const auto mesh_pointer = handle_mesh_device == 0
+            ? std::optional<std::uint64_t>{}
+            : gpu->DeviceBufferPointer(handle_mesh_device);
         if (handle_joint_device != 0 && !joint_pointer.has_value()) {
             append_errors(errors, gpu->Errors());
             return false;
         }
         if (handle_locator_device != 0 && !locator_pointer.has_value()) {
+            append_errors(errors, gpu->Errors());
+            return false;
+        }
+        if (handle_mesh_device != 0 && !mesh_pointer.has_value()) {
             append_errors(errors, gpu->Errors());
             return false;
         }
@@ -1608,15 +1690,21 @@ struct OrlExecution::Impl {
         device_context.locator_arena =
             locator_pointer.value_or(0)
             + static_cast<std::uint64_t>(handle_locator_offset);
+        device_context.mesh_arena =
+            mesh_pointer.value_or(0)
+            + static_cast<std::uint64_t>(handle_mesh_offset);
         device_context.joint_count = handle_view_context->joints.count;
         device_context.locator_count = handle_view_context->locators.count;
+        device_context.mesh_count = handle_view_context->meshes.count;
         device_context.joint_stride = handle_view_context->joints.stride;
         device_context.locator_stride = handle_view_context->locators.stride;
+        device_context.mesh_stride = handle_view_context->meshes.stride;
         device_context.topology_revision =
             handle_view_context->topology_revision;
         device_context.flags =
             (handle_view_context->joints.writable ? 1ull : 0ull)
-            | (handle_view_context->locators.writable ? 2ull : 0ull);
+            | (handle_view_context->locators.writable ? 2ull : 0ull)
+            | (handle_view_context->meshes.writable ? 4ull : 0ull);
         if (handle_context_device == 0) {
             const auto allocated = gpu->AllocateBuffer(
                 sizeof(device_context));
@@ -2269,7 +2357,7 @@ bool OrlExecution::set_solver_context(
     std::int64_t joint_count, std::int64_t controller_count)
 {
     return set_solver_context(orlrig::SolverContext{
-        joint_count, controller_count, 0, 0, 0, 0});
+        joint_count, controller_count, 0, 0, 0, 0, 0, 0});
 }
 
 bool OrlExecution::set_solver_context(

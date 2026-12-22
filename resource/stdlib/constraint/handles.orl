@@ -7,8 +7,8 @@
 use rig/handles;
 use locator;
 
-handle source_xform_handle = joint_handle | locator_handle;
-handle destination_xform_handle = joint_handle | locator_handle;
+handle source_xform_handle = joint_handle | locator_handle | mesh_handle;
+handle destination_xform_handle = joint_handle | locator_handle | mesh_handle;
 
 matrix constraint_handle_read(source_xform_handle value) {
     matrix result;
@@ -16,8 +16,13 @@ matrix constraint_handle_read(source_xform_handle value) {
         WorldTransform data = WorldTransform(value);
         result = data.xform;
     } else {
-        Locator data = Locator(value);
-        result = data.xform;
+        if (value is locator_handle) {
+            Locator data = Locator(value);
+            result = data.xform;
+        } else {
+            MeshTransform data = MeshTransform(value);
+            result = data.xform;
+        }
     }
     return result;
 }
@@ -30,8 +35,12 @@ int constraint_handle_write(
         WorldTransform destination = WorldTransform(value);
         destination.xform = data;
         result = 1;
-    } else {
+    } else if (value is locator_handle) {
         Locator destination = Locator(value);
+        destination.xform = data;
+        result = 1;
+    } else {
+        MeshTransform destination = MeshTransform(value);
         destination.xform = data;
         result = 1;
     }

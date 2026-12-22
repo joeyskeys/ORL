@@ -25,7 +25,7 @@ public:
     bool load_file(const std::filesystem::path& path,
         std::vector<std::string>* added_meshes = nullptr,
         std::string* error = nullptr,
-        bool create_scene_objects = true);
+        bool create_scene_objects = false);
     void set_world_frame(Frame frame) { world_frame = frame; }
     const Frame& world_frame_value() const { return world_frame; }
 

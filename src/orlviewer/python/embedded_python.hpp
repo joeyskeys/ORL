@@ -5,6 +5,7 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "../headless/headless_session.hpp"
 #include "../core/semantic_command_facade.hpp"
@@ -32,6 +33,25 @@ struct EmbeddedLiveControlCallbacks {
     Stop stop;
     Running running;
     Endpoint endpoint;
+};
+
+struct EmbeddedViewportCapture {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t bytes_per_pixel = 0;
+    std::uint32_t row_pitch = 0;
+    std::string format;
+    std::uint32_t native_format = 0;
+    std::uint64_t frame_serial = 0;
+    std::vector<std::uint8_t> pixels;
+};
+
+struct EmbeddedViewportCaptureCallbacks {
+    using Capture = std::function<bool(
+        EmbeddedViewportCapture& capture,
+        std::string* error)>;
+
+    Capture capture;
 };
 
 // Optional trusted in-process Python host. It is deliberately a small
@@ -63,6 +83,8 @@ public:
         std::string* output = nullptr);
     void set_live_control_callbacks(
         EmbeddedLiveControlCallbacks callbacks);
+    void set_viewport_capture_callbacks(
+        EmbeddedViewportCaptureCallbacks callbacks);
     void shutdown();
 
     bool initialized() const { return initialized_; }
@@ -73,6 +95,7 @@ private:
     void* main_thread_state_ = nullptr;
     std::thread::id owner_thread_;
     EmbeddedLiveControlCallbacks live_control_callbacks_;
+    EmbeddedViewportCaptureCallbacks viewport_capture_callbacks_;
     bool initialized_ = false;
 };
 

@@ -35,6 +35,7 @@ public:
         const IndexedMeshUpload& upload);
     Status draw_indexed(MeshToken mesh, std::uint32_t index_count);
     Status end_frame(FrameState& frame, bool present);
+    Status capture_viewport(FramebufferReadback& readback);
     void wait_idle() noexcept;
     Status shutdown();
 

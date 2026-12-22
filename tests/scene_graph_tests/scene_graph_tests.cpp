@@ -200,6 +200,55 @@ orlgraph::GraphModule make_typed_two_bone_solver_graph()
     return graph;
 }
 
+orlgraph::GraphModule make_mesh_copy_solver_graph(
+    std::string source_name, std::string destination_name)
+{
+    orlgraph::GraphModule graph;
+    graph.module_id = "scene.mesh_copy_solver";
+    graph.add_output(orlgraph::InterfacePort{
+        orlgraph::StableId{"status"}, "status",
+        orlgraph::PortDirection::Output, orlgraph::LogicalType::int64(),
+        orlgraph::Domain::constant(), orlgraph::Shape::scalar(), true,
+        std::nullopt, false, "status", {}, {}});
+
+    const auto add_find = [&graph](
+        std::string id, std::string name) {
+        graph.add_node(orlgraph::NodeInstance{
+            orlgraph::StableId{id},
+            orlgraph::StableId{"orlrig.input.find_mesh_handle"},
+            id,
+            {{"name", orlgraph::ConstantValue{
+                orlgraph::LogicalType::string(), std::move(name)}}},
+            {}, orlgraph::InlinePolicy::Default});
+    };
+    add_find("source", std::move(source_name));
+    add_find("destination", std::move(destination_name));
+    graph.add_node(orlgraph::NodeInstance{
+        orlgraph::StableId{"copy"},
+        orlgraph::StableId{"orlrig.constraint.copy_xform"},
+        "copy", {}, {}, orlgraph::InlinePolicy::Default});
+
+    const auto connect_handle = [&graph](
+        std::string source, std::string destination) {
+        graph.add_connection(orlgraph::Connection{
+            orlgraph::Endpoint::node_port(
+                orlgraph::StableId{std::move(source)},
+                orlgraph::StableId{"handle"}),
+            orlgraph::Endpoint::node_port(
+                orlgraph::StableId{"copy"},
+                orlgraph::StableId{std::move(destination)})});
+    };
+    connect_handle("source", "source");
+    connect_handle("destination", "destination");
+    graph.add_connection(orlgraph::Connection{
+        orlgraph::Endpoint::node_port(
+            orlgraph::StableId{"copy"},
+            orlgraph::StableId{"status"}),
+        orlgraph::Endpoint::graph_output(
+            orlgraph::StableId{"status"})});
+    return graph;
+}
+
 } // namespace
 
 TEST_CASE("scene graph context owns the active LBS graph",
@@ -407,6 +456,57 @@ TEST_CASE("solver graph executes typed IK handles",
     REQUIRE(components.joint(root)->rotation[3]
         != Catch::Approx(1.0));
     ORL::runtime_config.device = previous_device;
+}
+
+TEST_CASE("solver graph copies transforms between mesh object handles",
+    "[scene-graph][runtime][solver][mesh-handles]")
+{
+    const auto previous_device = ORL::runtime_config.device;
+    const auto previous_evaluation = ORL::runtime_config.evaluate_orl;
+    ORL::runtime_config.device = ORL::ComputeDevice::Cpu;
+    ORL::runtime_config.evaluate_orl = true;
+    struct EvaluationRestore {
+        bool& value;
+        bool previous;
+        ~EvaluationRestore() { value = previous; }
+    } evaluation_restore{
+        ORL::runtime_config.evaluate_orl, previous_evaluation};
+
+    vkkk::Scene scene;
+    ORL::ComponentManager components;
+    auto& document = components.document();
+    REQUIRE(document.scene().add_mesh({"shared", {}, {}}));
+    const auto source = document.scene().add_object(
+        "source", "shared",
+        glm::translate(glm::mat4{1.0f}, glm::vec3{4.0f, 2.0f, 0.0f}));
+    const auto destination = document.scene().add_object(
+        "destination", "shared",
+        glm::translate(glm::mat4{1.0f}, glm::vec3{-3.0f, 0.0f, 0.0f}));
+    REQUIRE(source != 0);
+    REQUIRE(destination != 0);
+
+    ORL::SceneGraphContext context(scene, components);
+    orlgraph::NodeRegistry registry;
+    std::string registry_error;
+    REQUIRE(orlrig::register_rig_node_definitions(
+        registry, &registry_error));
+    orlgraph::GraphModule deformer;
+    deformer.module_id = "scene.empty_deformer";
+    context.set_stage_graphs(
+        make_mesh_copy_solver_graph("source", "destination"),
+        std::move(deformer), std::move(registry));
+
+    ORL::Selection selection(components, scene);
+    ORL::GraphSceneRuntime runtime(
+        context, selection, {}, {}, orlgraph::GraphStage::Solver);
+    vkkk::Context backend(false);
+    runtime.on_update(backend);
+
+    const auto* result = document.scene().find_object(destination);
+    REQUIRE(result != nullptr);
+    REQUIRE(result->evaluated_model[3].x == Catch::Approx(4.0f));
+    REQUIRE(result->evaluated_model[3].y == Catch::Approx(2.0f));
+    REQUIRE(result->model[3].x == Catch::Approx(4.0f));
 }
 
 TEST_CASE("control map selects the first matching operation overload",

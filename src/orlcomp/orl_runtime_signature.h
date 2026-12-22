@@ -50,21 +50,26 @@ static_assert(sizeof(HandleValue::slot) == sizeof(std::int64_t));
 struct HandleDeviceContext {
     std::uint64_t joint_arena = 0;
     std::uint64_t locator_arena = 0;
+    std::uint64_t mesh_arena = 0;
     std::uint64_t joint_count = 0;
     std::uint64_t locator_count = 0;
+    std::uint64_t mesh_count = 0;
     std::uint64_t joint_stride = 0;
     std::uint64_t locator_stride = 0;
+    std::uint64_t mesh_stride = 0;
     std::uint64_t topology_revision = 0;
     std::uint64_t flags = 0;
 };
 
 static_assert(std::is_standard_layout_v<HandleDeviceContext>);
-static_assert(sizeof(HandleDeviceContext) == sizeof(std::uint64_t) * 8);
+static_assert(sizeof(HandleDeviceContext) == sizeof(std::uint64_t) * 11);
 static_assert(offsetof(HandleDeviceContext, joint_arena) == 0);
 static_assert(offsetof(HandleDeviceContext, locator_arena)
     == sizeof(std::uint64_t));
+static_assert(offsetof(HandleDeviceContext, mesh_arena)
+    == sizeof(std::uint64_t) * 2);
 static_assert(offsetof(HandleDeviceContext, topology_revision)
-    == sizeof(std::uint64_t) * 6);
+    == sizeof(std::uint64_t) * 9);
 
 inline constexpr std::uint64_t kInvalidHandleTypeId = 0;
 inline constexpr std::int64_t kInvalidHandleSlot = -1;

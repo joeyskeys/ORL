@@ -626,7 +626,8 @@ void GraphSceneRuntime::register_runtime_adapters() {
              std::string_view{"orlrig.input.find_joint"},
              std::string_view{"orlrig.input.find_locator"},
              std::string_view{"orlrig.input.find_joints_by_name"},
-             std::string_view{"orlrig.input.find_mesh"}})
+             std::string_view{"orlrig.input.find_mesh"},
+             std::string_view{"orlrig.input.find_mesh_handle"}})
     {
         runtime_adapters_.emplace(
             std::string{runtime_name},
@@ -1304,6 +1305,8 @@ bool GraphSceneRuntime::dispatch_graph(vkkk::Context& context, bool capture)
             active_change_set_.controllers.size();
         diagnostics_.dirty_locator_count =
             active_change_set_.locators.size();
+        diagnostics_.dirty_mesh_object_count =
+            active_change_set_.scene_objects.size();
         if (!capture && execution_plan_ready_
             && evaluation_plan_ != nullptr
             && !evaluation_plan_->stateful_evaluation_required
@@ -1334,7 +1337,8 @@ bool GraphSceneRuntime::dispatch_graph(vkkk::Context& context, bool capture)
         const bool has_categorized_pose_change =
             !active_change_set_.joints.empty()
             || !active_change_set_.controllers.empty()
-            || !active_change_set_.locators.empty();
+            || !active_change_set_.locators.empty()
+            || !active_change_set_.scene_objects.empty();
         // A pose revision without a stable component category is still a
         // mutation. Do not let it fall through to DirtyInputs::empty() and
         // the clean fast path; use the conservative full dispatch fallback.
@@ -1345,19 +1349,25 @@ bool GraphSceneRuntime::dispatch_graph(vkkk::Context& context, bool capture)
         dirty.joints = active_change_set_.joints;
         dirty.controllers = active_change_set_.controllers;
         dirty.locators = active_change_set_.locators;
+        dirty.mesh_objects = active_change_set_.scene_objects;
         if (evaluation_plan_ != nullptr
             && graph_context_.computed_locators_device().has_value())
         {
-            const auto parent_dirty = [&](const std::vector<ComponentId>& ids) {
+            const auto parent_dirty = [&](
+                const std::vector<ComponentId>& ids,
+                orlrig::TransformNodeKind kind) {
                 return std::any_of(
                     ids.begin(), ids.end(),
                     [&](ComponentId id) {
-                        return evaluation_plan_->transform_children
-                            .contains(id.value);
+                        return evaluation_plan_->mixed_transform_children
+                            .contains(orlrig::TransformNodeKey{
+                                kind, id.value});
                     });
             };
-            if (parent_dirty(dirty.joints)
-                || parent_dirty(dirty.locators))
+            if (parent_dirty(
+                    dirty.joints, orlrig::TransformNodeKind::Joint)
+                || parent_dirty(
+                    dirty.locators, orlrig::TransformNodeKind::Locator))
             {
                 // The previous frame's locator view is final output. A
                 // changed parent invalidates that view; materialize the new
@@ -1601,7 +1611,9 @@ bool GraphSceneRuntime::resolve_scene_input_node(
         element_kind = SceneElementKind::Joint;
     } else if (element_name == "locator") {
         element_kind = SceneElementKind::Locator;
-    } else if (element_name == "mesh") {
+    } else if (element_name == "mesh"
+        || element_name == "mesh_handle")
+    {
         element_kind = SceneElementKind::Mesh;
     } else {
         return false;
@@ -1615,6 +1627,21 @@ bool GraphSceneRuntime::resolve_scene_input_node(
         std::cerr << "Deformer: scene find node '" << instance.name
             << "' has no selected element\n";
         return false;
+    }
+    if (element_name == "mesh_handle") {
+        const auto* object = graph_context_.components().document()
+            .scene().find_object(*name);
+        if (object == nullptr) {
+            std::cerr << "Deformer: scene find node '" << instance.name
+                << "' cannot resolve mesh object '" << *name << "'\n";
+            return false;
+        }
+        if (!object->solver_participates) {
+            std::cerr << "Deformer: mesh object '" << *name
+                << "' is excluded from solver participation\n";
+            return false;
+        }
+        return true;
     }
     if (!graph_context_.scene_inputs().resolve_element_handle(
             element_kind, *name).has_value())
@@ -1876,7 +1903,8 @@ bool GraphSceneRuntime::prepare_runtime_output_expressions(
                 }
             } else if (runtime_name == "orlrig.input.find_joint"
                 || runtime_name == "orlrig.input.find_locator"
-                || runtime_name == "orlrig.input.find_mesh")
+                || runtime_name == "orlrig.input.find_mesh"
+                || runtime_name == "orlrig.input.find_mesh_handle")
             {
                 const auto* name = element_name(*instance);
                 if (name == nullptr || name->empty()) {
@@ -1900,6 +1928,12 @@ bool GraphSceneRuntime::prepare_runtime_output_expressions(
                         == "orlrig::locator_handle")
                 {
                     kind = SceneElementKind::Locator;
+                } else if (handle_output != nullptr
+                    && handle_output->type.is_handle()
+                    && handle_output->type.name
+                        == "orlrig::mesh_handle")
+                {
+                    kind = SceneElementKind::Mesh;
                 } else if (element_name == "joint") {
                     kind = SceneElementKind::Joint;
                 } else if (element_name == "locator") {
@@ -1907,17 +1941,28 @@ bool GraphSceneRuntime::prepare_runtime_output_expressions(
                 }
 
                 if (output.name == "handle") {
-                    if (kind != SceneElementKind::Mesh) {
+                    const bool typed_mesh =
+                        kind == SceneElementKind::Mesh
+                        && handle_output != nullptr
+                        && handle_output->type.is_handle()
+                        && handle_output->type.name
+                            == "orlrig::mesh_handle";
+                    if (kind != SceneElementKind::Mesh || typed_mesh) {
                         const std::string binding =
                             kind == SceneElementKind::Joint
                             ? scene_joint_handle_binding(*name)
-                            : scene_locator_handle_binding(*name);
+                            : kind == SceneElementKind::Locator
+                                ? scene_locator_handle_binding(*name)
+                                : scene_mesh_handle_binding(*name);
                         const auto handle_type =
                             kind == SceneElementKind::Joint
                             ? orlgraph::LogicalType::handle(
                                 "orlrig::joint_handle")
-                            : orlgraph::LogicalType::handle(
-                                "orlrig::locator_handle");
+                            : kind == SceneElementKind::Locator
+                                ? orlgraph::LogicalType::handle(
+                                    "orlrig::locator_handle")
+                                : orlgraph::LogicalType::handle(
+                                    "orlrig::mesh_handle");
                         if (!add_scene_execution_input(
                                 module, binding,
                                 "find_" + instance->name + "_handle",
@@ -1925,7 +1970,9 @@ bool GraphSceneRuntime::prepare_runtime_output_expressions(
                                 orlgraph::Shape::scalar(),
                                 kind == SceneElementKind::Joint
                                     ? "scene.joint.handle"
-                                    : "scene.locator.handle",
+                                    : kind == SceneElementKind::Locator
+                                        ? "scene.locator.handle"
+                                        : "scene.mesh.handle",
                                 {}, &output_expression, error))
                         {
                             return false;
@@ -3369,8 +3416,20 @@ bool GraphSceneRuntime::execute_orl_segment(
     // handle arenas device-only. A CUDA segment produced by the conservative
     // fallback may still be a single segment, but it must retain the
     // host-readback/write-through behavior of that fallback.
+    const bool segment_writes_mesh_transforms =
+        stage_.has_value()
+        && *stage_ == orlgraph::GraphStage::Solver
+        && evaluation_plan_ != nullptr
+        && std::any_of(
+            segment.region_nodes.begin(), segment.region_nodes.end(),
+            [this](const orlgraph::StableId& node_id) {
+                const auto* region = evaluation_plan_->region(node_id);
+                return region != nullptr
+                    && !region->write_mesh_objects.empty();
+            });
     const bool fused_device_evaluation =
-        solver_device_evaluation && segment.fused_solver;
+        solver_device_evaluation && segment.fused_solver
+        && !segment_writes_mesh_transforms;
     std::optional<exec::GraphEvaluationResult> result;
     if (fused_device_evaluation || deformer_device_evaluation) {
         if (!execution.evaluate_device()) {

@@ -6,6 +6,7 @@ use joint;
 
 handle joint_handle;
 handle locator_handle;
+handle mesh_handle;
 
 // Topology helpers are compiler/runtime built-ins. Their public signatures
 // are:
@@ -15,5 +16,9 @@ handle locator_handle;
 //   joint_is_ancestor(joint_handle, joint_handle)
 
 struct WorldTransform {
+    matrix xform;
+}
+
+struct MeshTransform {
     matrix xform;
 }

@@ -698,6 +698,18 @@ int main(int argc, char** argv) {
     }
     auto* hierarchy_outliner = new ORL::HierarchyOutliner(
         selection, components, document.scene());
+    if (hierarchy_outliner != nullptr) {
+        hierarchy_outliner->set_mesh_object_create_handler(
+            [&scene](
+                std::string_view object_name,
+                std::string_view mesh_name,
+                const glm::mat4& model) {
+                return scene.add_object(
+                    std::string{object_name},
+                    std::string{mesh_name},
+                    model);
+            });
+    }
     if (window_backend.add_dock_panel(
             hierarchy_outliner, "Hierarchy",
             Qt::LeftDockWidgetArea) < 0)
@@ -913,8 +925,11 @@ int main(int argc, char** argv) {
                 }
                 for (const auto& object : document.scene().objects()) {
                     data.objects.push_back({
-                        object.id, object.name, object.mesh_name, object.model});
+                        object.id, object.name, object.mesh_name,
+                        object.solver_participates,
+                        object.model, object.evaluated_model});
                 }
+                data.object_parents = document.scene().object_parents();
                 return data;
             });
         node_graph_editor->set_project_scene_loader(
@@ -989,7 +1004,11 @@ int main(int argc, char** argv) {
                 if (scene.drawable_mgr == nullptr) {
                     return errors.empty();
                 }
-                if (data.objects.empty()) {
+                if (!data.objects_present) {
+                    // Legacy projects did not serialize scene-object
+                    // instances. Preserve their old behavior by creating
+                    // one instance per imported mesh; current projects
+                    // serialize an explicit (possibly empty) objects array.
                     for (const auto& mesh : data.meshes) {
                         if (!scene.add_object(mesh.name, mesh.name)) {
                             errors.push_back(
@@ -1016,7 +1035,20 @@ int main(int argc, char** argv) {
                             document.scene().add_object(
                                 object.name, object.mesh_name, object.model,
                                 object.id);
+                            document.scene().set_object_evaluated_model(
+                                object.id, object.evaluated_model);
+                            document.scene().set_object_solver_participates(
+                                object.id, object.solver_participates);
                         }
+                    }
+                }
+                for (const auto& relation : data.object_parents) {
+                    if (!document.scene().set_object_parent(
+                            relation.child, relation,
+                            glm::mat4{1.0f}, false))
+                    {
+                        errors.push_back(
+                            "Unable to restore mesh-object parent relation");
                     }
                 }
                 return errors.empty();
@@ -1560,6 +1592,54 @@ int main(int argc, char** argv) {
         };
         embedded_python->set_live_control_callbacks(
             std::move(callbacks));
+
+        ORL::python::EmbeddedViewportCaptureCallbacks capture_callbacks;
+        capture_callbacks.capture =
+            [&adapter](
+                ORL::python::EmbeddedViewportCapture& capture,
+                std::string* error) {
+                ORL::Rhi::FramebufferReadback readback;
+                const auto status = adapter.capture_viewport(readback);
+                if (!status) {
+                    if (error != nullptr) {
+                        *error = status.message;
+                    }
+                    return false;
+                }
+
+                const auto format_name =
+                    [](ORL::Rhi::FramebufferPixelFormat format) {
+                        switch (format) {
+                        case ORL::Rhi::FramebufferPixelFormat::rgba8_unorm:
+                            return std::string{"rgba8_unorm"};
+                        case ORL::Rhi::FramebufferPixelFormat::rgba8_srgb:
+                            return std::string{"rgba8_srgb"};
+                        case ORL::Rhi::FramebufferPixelFormat::bgra8_unorm:
+                            return std::string{"bgra8_unorm"};
+                        case ORL::Rhi::FramebufferPixelFormat::bgra8_srgb:
+                            return std::string{"bgra8_srgb"};
+                        default:
+                            return std::string{"unknown"};
+                        }
+                    };
+                capture.width = readback.extent.width;
+                capture.height = readback.extent.height;
+                capture.bytes_per_pixel = readback.bytes_per_pixel;
+                capture.row_pitch = readback.row_pitch;
+                capture.format = format_name(readback.format);
+                capture.native_format = readback.native_format;
+                capture.frame_serial = readback.frame_serial;
+                capture.pixels.resize(readback.pixels.size());
+                if (!readback.pixels.empty()) {
+                    std::memcpy(
+                        capture.pixels.data(),
+                        readback.pixels.data(),
+                        readback.pixels.size());
+                }
+                return true;
+            };
+        embedded_python->set_viewport_capture_callbacks(
+            std::move(capture_callbacks));
     };
     if (startup.embedded_python) {
         embedded_python = std::make_unique<ORL::python::EmbeddedPythonHost>(

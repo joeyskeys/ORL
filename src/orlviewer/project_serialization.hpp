@@ -53,12 +53,18 @@ struct ProjectSceneObject {
     std::uint64_t id = 0;
     std::string name;
     std::string mesh_name;
+    bool solver_participates = true;
     glm::mat4 model{1.0f};
+    glm::mat4 evaluated_model{1.0f};
 };
 
 struct ProjectSceneData {
     std::vector<ProjectMeshReference> meshes;
     std::vector<ProjectSceneObject> objects;
+    std::vector<viewer_core::SceneObjectParentRelation> object_parents;
+    // Older project files omitted scene.objects entirely. An explicit,
+    // possibly empty array represents the current pool/instance split.
+    bool objects_present = false;
 };
 
 using ProjectSceneLoader = std::function<bool(

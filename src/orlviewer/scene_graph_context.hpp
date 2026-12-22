@@ -33,11 +33,13 @@ struct ChangeSet {
     std::vector<ComponentId> joints;
     std::vector<ComponentId> controllers;
     std::vector<ComponentId> locators;
+    std::vector<viewer_core::SceneObjectId> scene_objects;
 
     bool empty() const {
         return !full_evaluation && !plan_invalidated
             && pose_revision == 0
-            && joints.empty() && controllers.empty() && locators.empty();
+            && joints.empty() && controllers.empty() && locators.empty()
+            && scene_objects.empty();
     }
 };
 
@@ -177,6 +179,12 @@ public:
     const std::optional<orlrig::TransformHierarchyPlan>&
     transform_hierarchy_plan() const {
         return compiled_transform_hierarchy_plan_;
+    }
+    bool ensure_mixed_transform_hierarchy_plan(
+        std::string* error = nullptr);
+    const std::optional<orlrig::MixedTransformHierarchyPlan>&
+    mixed_transform_hierarchy_plan() const {
+        return compiled_mixed_transform_hierarchy_plan_;
     }
     bool apply_transform_hierarchy(std::string* error = nullptr);
     bool apply_transform_hierarchy_preserving(
@@ -348,6 +356,9 @@ private:
     std::optional<orlrig::TransformHierarchyPlan>
         compiled_transform_hierarchy_plan_;
     std::size_t compiled_transform_hierarchy_signature_ = 0;
+    std::optional<orlrig::MixedTransformHierarchyPlan>
+        compiled_mixed_transform_hierarchy_plan_;
+    std::size_t compiled_mixed_transform_hierarchy_signature_ = 0;
     std::shared_ptr<const orlrig::EvaluationPlan> compiled_evaluation_plan_;
     std::size_t compiled_evaluation_signature_ = 0;
     orlrig::EvaluationPlanStatus evaluation_plan_status_ =
@@ -359,10 +370,15 @@ private:
     std::uint64_t change_generation_ = 0;
     ChangeSet pending_changes_;
     std::map<std::uint64_t, std::size_t> pose_snapshots_;
+    std::map<viewer_core::SceneObjectId, glm::mat4>
+        scene_object_pose_snapshots_;
     std::optional<PoseBlueprint> pose_blueprint_;
     std::size_t observed_topology_signature_ = 0;
     std::size_t observed_scene_input_revision_ = 0;
     std::uint64_t observed_document_revision_ = 0;
+    std::uint64_t observed_scene_revision_ = 0;
+    std::uint64_t observed_scene_relation_revision_ = 0;
+    std::uint64_t observed_scene_pose_revision_ = 0;
     std::uint64_t observed_inventory_revision_ = 0;
     std::uint64_t observed_relation_revision_ = 0;
     std::uint64_t observed_authoring_input_revision_ = 0;
@@ -372,6 +388,7 @@ private:
     std::uint64_t synchronized_authoring_input_revision_ = 0;
     std::uint64_t synchronized_runtime_pose_revision_ = 0;
     std::uint64_t synchronized_scene_revision_ = 0;
+    std::uint64_t synchronized_scene_pose_revision_ = 0;
     std::uint64_t synchronized_coordinate_frame_revision_ = 0;
 };
 

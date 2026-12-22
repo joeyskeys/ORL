@@ -18,6 +18,7 @@ namespace ORL
 
 std::string scene_joint_handle_binding(std::string_view name);
 std::string scene_locator_handle_binding(std::string_view name);
+std::string scene_mesh_handle_binding(std::string_view name);
 
 struct SceneInputDescriptor {
     orlgraph::StableId id;
@@ -53,11 +54,14 @@ public:
     bool refresh_pose_values(
         const std::vector<ComponentId>& joints,
         const std::vector<ComponentId>& locators,
-        const std::vector<ComponentId>& controllers);
+        const std::vector<ComponentId>& controllers,
+        const std::vector<viewer_core::SceneObjectId>&
+            scene_objects = {});
     void invalidate_value_cache() {
         packed_joint_source_revision_ = 0;
         packed_locator_source_revision_ = 0;
         packed_controller_source_revision_ = 0;
+        packed_mesh_source_revision_ = 0;
     }
     void set_coordinate_frame_revision(std::uint64_t revision);
     std::uint64_t coordinate_frame_revision() const {
@@ -143,6 +147,8 @@ public:
     // must pass false and is rejected to avoid committing stale TRS values.
     bool commit_joints(bool host_readback_complete,
         std::string* error = nullptr);
+    bool commit_mesh_transforms(bool host_readback_complete,
+        std::string* error = nullptr);
 
 private:
     enum class SourceKind {
@@ -163,6 +169,7 @@ private:
         ControllerCount,
         JointHandle,
         LocatorHandle,
+        MeshHandle,
     };
 
     struct Source {
@@ -193,6 +200,7 @@ private:
     bool pack_joints();
     bool pack_locators();
     bool pack_controllers();
+    bool pack_mesh_transforms();
     bool pack_locator(ComponentId id, const std::string& binding);
     bool pack_controller(ComponentId id, const std::string& binding);
     bool prepare_packed_inputs();
@@ -206,9 +214,11 @@ private:
         std::vector<ComponentId> joint_ids;
         std::vector<ComponentId> locator_ids;
         std::vector<ComponentId> controller_ids;
+        std::vector<viewer_core::SceneObjectId> mesh_ids;
         std::size_t joints_offset = 0;
         std::size_t locators_offset = 0;
         std::size_t controllers_offset = 0;
+        std::size_t meshes_offset = 0;
         std::uint64_t version = 1;
         std::vector<exec::PackedBufferRange> dirty_ranges;
         std::vector<std::byte> device_host_joints_snapshot;
@@ -225,6 +235,7 @@ private:
     std::unordered_map<std::string, exec::OrlBuffer> controller_xforms_;
     std::unordered_map<std::string, exec::OrlBuffer>
         joint_handle_collections_;
+    exec::OrlBuffer mesh_transforms_;
     exec::OrlBuffer joints_;
     std::optional<exec::DeviceBufferView> computed_joints_device_;
     std::size_t computed_joints_device_count_ = 0;
@@ -234,12 +245,14 @@ private:
     std::uint64_t packed_joint_source_revision_ = 0;
     std::uint64_t packed_locator_source_revision_ = 0;
     std::uint64_t packed_controller_source_revision_ = 0;
+    std::uint64_t packed_mesh_source_revision_ = 0;
     exec::OrlBuffer locators_;
     exec::OrlBuffer controllers_;
     std::vector<ComponentId> joint_ids_;
     std::vector<ComponentId> packed_joint_ids_;
     std::vector<ComponentId> locator_ids_;
     std::vector<ComponentId> controller_ids_;
+    std::vector<viewer_core::SceneObjectId> mesh_ids_;
     PackedSolverInputs packed_solver_inputs;
     orlrig::HandleViewContext handle_view_context_;
     bool cuda_evaluation = false;

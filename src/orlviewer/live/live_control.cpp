@@ -514,6 +514,45 @@ viewer_core::AuthoringDocument::ComponentId resolve_id(
         : component->id;
 }
 
+const viewer_core::SceneObject* find_scene_object(
+    const viewer_headless::Session& session,
+    const Json* object,
+    const char* selector_key = "object")
+{
+    if (const auto* selector = member(object, selector_key);
+        selector != nullptr)
+    {
+        if (selector->IsString()) {
+            return session.document().scene().find_object(
+                selector->GetString());
+        }
+        if (selector->IsUint64()) {
+            return session.document().scene().find_object(
+                selector->GetUint64());
+        }
+    }
+    if (const auto* id = member(object, "id");
+        id != nullptr && id->IsUint64())
+    {
+        return session.document().scene().find_object(id->GetUint64());
+    }
+    if (const auto* name = member(object, "name");
+        name != nullptr && name->IsString())
+    {
+        return session.document().scene().find_object(name->GetString());
+    }
+    return nullptr;
+}
+
+viewer_core::SceneObjectId resolve_scene_object_id(
+    const viewer_headless::Session& session,
+    const Json* object,
+    const char* selector_key = "object")
+{
+    const auto* value = find_scene_object(session, object, selector_key);
+    return value == nullptr ? 0 : value->id;
+}
+
 std::string unique_name(
     const viewer_headless::Session& session,
     std::string_view prefix)
@@ -853,6 +892,27 @@ CommandResult execute_command(
                 allocator);
         }
         result.AddMember("objects", std::move(values), allocator);
+        return success();
+    }
+
+    if (method == "get_scene_object") {
+        const auto id = resolve_scene_object_id(session, arguments);
+        if (id == 0) {
+            return failure("not_found", "Scene object was not found");
+        }
+        const auto snapshot = viewer_core::build_scene_snapshot(
+            session.document(), session.backend(), session.epoch(),
+            session.revision());
+        const auto found = std::find_if(
+            snapshot.scene_objects.begin(), snapshot.scene_objects.end(),
+            [id](const viewer_core::QuerySceneObject& object) {
+                return object.id == id;
+            });
+        if (found == snapshot.scene_objects.end()) {
+            return failure("not_found", "Scene object was not found");
+        }
+        result = query_value_json(
+            viewer_core::to_query_value(*found), allocator);
         return success();
     }
 
@@ -1628,6 +1688,226 @@ CommandResult execute_command(
             return failure("operation_failed", error);
         }
         changed = true;
+        return success();
+    }
+
+    if (method == "set_scene_object_transform") {
+        const auto id = resolve_scene_object_id(session, arguments);
+        if (id == 0) {
+            return failure("not_found", "Scene object was not found");
+        }
+        const auto* matrix_value = member(arguments, "matrix");
+        const auto* world_value = member(arguments, "world_matrix");
+        const auto* local_value = member(arguments, "local_matrix");
+        const int supplied = (matrix_value != nullptr ? 1 : 0)
+            + (world_value != nullptr ? 1 : 0)
+            + (local_value != nullptr ? 1 : 0);
+        if (supplied != 1) {
+            return failure(
+                "invalid_argument",
+                "Provide exactly one of matrix, world_matrix, or "
+                "local_matrix");
+        }
+        glm::mat4 matrix{1.0f};
+        const char* matrix_key = local_value != nullptr
+            ? "local_matrix"
+            : world_value != nullptr ? "world_matrix" : "matrix";
+        if (!matrix_member(arguments, matrix_key, matrix)) {
+            return failure(
+                "invalid_argument",
+                "Scene object transform requires matrix, world_matrix, "
+                "or local_matrix");
+        }
+        const bool local_space = local_value != nullptr;
+        std::string error;
+        const bool ok = local_space
+            ? session.set_scene_object_local_transform(id, matrix, &error)
+            : session.set_scene_object_world_transform(id, matrix, &error);
+        if (!ok) {
+            return failure("operation_failed", error);
+        }
+        changed = true;
+        const auto value = session.get_scene_object(id);
+        if (value.has_value()) {
+            result = query_value_json(
+                viewer_core::to_query_value(*value), allocator);
+        }
+        return success();
+    }
+
+    if (method == "set_scene_object_solver_participates") {
+        const auto id = resolve_scene_object_id(session, arguments);
+        if (id == 0) {
+            return failure("not_found", "Scene object was not found");
+        }
+        const auto* value = member(arguments, "participates");
+        if (value == nullptr || !value->IsBool()) {
+            return failure(
+                "invalid_argument",
+                "participates must be a boolean");
+        }
+        std::string error;
+        if (!session.set_scene_object_solver_participates(
+                id, value->GetBool(), &error))
+        {
+            return failure("operation_failed", error);
+        }
+        changed = true;
+        const auto object = session.get_scene_object(id);
+        if (object.has_value()) {
+            result = query_value_json(
+                viewer_core::to_query_value(*object), allocator);
+        }
+        return success();
+    }
+
+    if (method == "set_scene_object_parent") {
+        const auto child = resolve_scene_object_id(
+            session, arguments, "child");
+        if (child == 0) {
+            return failure("not_found", "Scene object child was not found");
+        }
+        std::string parent_kind{"world"};
+        if (const auto* value = member(arguments, "parent_kind");
+            value != nullptr && value->IsString())
+        {
+            parent_kind = value->GetString();
+            std::transform(parent_kind.begin(), parent_kind.end(),
+                parent_kind.begin(), [](unsigned char character) {
+                    return static_cast<char>(std::tolower(character));
+                });
+        }
+        viewer_core::SceneObjectParentRelation relation;
+        relation.child = child;
+        if (parent_kind == "world" || parent_kind.empty()) {
+            relation.parent_kind =
+                viewer_core::SceneObjectParentKind::World;
+        } else if (parent_kind == "joint"
+            || parent_kind == "locator")
+        {
+            relation.parent_kind = parent_kind == "joint"
+                ? viewer_core::SceneObjectParentKind::Joint
+                : viewer_core::SceneObjectParentKind::Locator;
+            const auto parent = resolve_id(session, arguments, "parent");
+            if (!parent) {
+                return failure(
+                    "not_found",
+                    "Scene object parent component was not found");
+            }
+            const auto* component =
+                session.document().components().find(parent);
+            if (component == nullptr
+                || (relation.parent_kind
+                        == viewer_core::SceneObjectParentKind::Joint
+                    && component->kind != orlrig::ComponentKind::Joint)
+                || (relation.parent_kind
+                        == viewer_core::SceneObjectParentKind::Locator
+                    && component->kind != orlrig::ComponentKind::Locator))
+            {
+                return failure(
+                    "invalid_argument",
+                    "Scene object parent kind does not match the component");
+            }
+            relation.parent_id = parent.value;
+        } else if (parent_kind == "scene_object"
+            || parent_kind == "object")
+        {
+            relation.parent_kind =
+                viewer_core::SceneObjectParentKind::SceneObject;
+            const auto parent = resolve_scene_object_id(
+                session, arguments, "parent");
+            if (parent == 0) {
+                return failure(
+                    "not_found",
+                    "Scene object parent was not found");
+            }
+            relation.parent_id = parent;
+        } else {
+            return failure(
+                "invalid_argument",
+                "parent_kind must be world, joint, locator, or "
+                "scene_object");
+        }
+        if (!matrix_member(arguments, "local_offset",
+                relation.local_offset))
+        {
+            relation.local_offset = glm::mat4{1.0f};
+        }
+        const auto read_bool = [&](const char* key, bool& target) {
+            if (const auto* value = member(arguments, key);
+                value != nullptr)
+            {
+                if (!value->IsBool()) {
+                    return false;
+                }
+                target = value->GetBool();
+            }
+            return true;
+        };
+        if (!read_bool("inherit_translation",
+                relation.inherit_translation)
+            || !read_bool("inherit_rotation",
+                relation.inherit_rotation)
+            || !read_bool("inherit_scale", relation.inherit_scale))
+        {
+            return failure(
+                "invalid_argument",
+                "Inheritance flags must be booleans");
+        }
+        bool maintain_world = true;
+        if (const auto* value = member(arguments, "maintain_world");
+            value != nullptr)
+        {
+            if (!value->IsBool()) {
+                return failure(
+                    "invalid_argument",
+                    "maintain_world must be a boolean");
+            }
+            maintain_world = value->GetBool();
+        }
+        std::string error;
+        if (!session.set_scene_object_parent(
+                child, relation, maintain_world, &error))
+        {
+            return failure("operation_failed", error);
+        }
+        changed = true;
+        const auto value = session.get_scene_object(child);
+        if (value.has_value()) {
+            result = query_value_json(
+                viewer_core::to_query_value(*value), allocator);
+        }
+        return success();
+    }
+
+    if (method == "clear_scene_object_parent") {
+        const auto child = resolve_scene_object_id(session, arguments);
+        if (child == 0) {
+            return failure("not_found", "Scene object was not found");
+        }
+        bool maintain_world = true;
+        if (const auto* value = member(arguments, "maintain_world");
+            value != nullptr)
+        {
+            if (!value->IsBool()) {
+                return failure(
+                    "invalid_argument",
+                    "maintain_world must be a boolean");
+            }
+            maintain_world = value->GetBool();
+        }
+        std::string error;
+        if (!session.clear_scene_object_parent(
+                child, maintain_world, &error))
+        {
+            return failure("operation_failed", error);
+        }
+        changed = true;
+        const auto value = session.get_scene_object(child);
+        if (value.has_value()) {
+            result = query_value_json(
+                viewer_core::to_query_value(*value), allocator);
+        }
         return success();
     }
 

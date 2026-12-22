@@ -19,6 +19,21 @@ constexpr const char* kPipelineName = "orl_rhi_fixed_color";
 constexpr const char* kInstanceBlockName = "FixedColorInstanceAttrs";
 constexpr const char* kCameraBlockName = "CameraUBO";
 
+FramebufferPixelFormat to_framebuffer_format(vk::Format format) {
+    switch (format) {
+    case vk::Format::eR8G8B8A8Unorm:
+        return FramebufferPixelFormat::rgba8_unorm;
+    case vk::Format::eR8G8B8A8Srgb:
+        return FramebufferPixelFormat::rgba8_srgb;
+    case vk::Format::eB8G8R8A8Unorm:
+        return FramebufferPixelFormat::bgra8_unorm;
+    case vk::Format::eB8G8R8A8Srgb:
+        return FramebufferPixelFormat::bgra8_srgb;
+    default:
+        return FramebufferPixelFormat::unknown;
+    }
+}
+
 } // namespace
 
 VkkkAdapter::Impl::~Impl() {
@@ -122,6 +137,8 @@ Status VkkkAdapter::initialize(const AdapterConfig& config) {
         if (!pipeline_status) {
             return pipeline_status;
         }
+        impl_->caps.framebuffer_capture =
+            impl_->context->supports_swapchain_framebuffer_readback();
         impl_->initialized = true;
         return Status::success();
     }
@@ -430,6 +447,53 @@ Status VkkkAdapter::end_frame(FrameState& frame, bool present) {
         impl_->clear_frame_commands();
         impl_->active_frame.reset();
         return exception_status(StatusCode::device_failure, error);
+    }
+}
+
+Status VkkkAdapter::capture_viewport(FramebufferReadback& readback) {
+    readback = {};
+    if (!impl_->initialized || impl_->context == nullptr) {
+        return Status::failure(
+            StatusCode::not_initialized,
+            "vkkk RHI adapter has not been initialized");
+    }
+    if (impl_->active_frame.has_value()) {
+        return Status::failure(
+            StatusCode::invalid_argument,
+            "vkkk viewport capture cannot run during an active frame");
+    }
+    if (!impl_->context->supports_swapchain_framebuffer_readback()) {
+        return Status::failure(
+            StatusCode::unsupported,
+            "vkkk swapchain does not support transfer-source readback");
+    }
+
+    try {
+        vkkk::Context::FramebufferReadback native_readback;
+        if (!impl_->context->read_swapchain_framebuffer(native_readback)) {
+            return Status::failure(
+                StatusCode::drawable_unavailable,
+                "vkkk has no completed swapchain frame to capture");
+        }
+        readback.extent = {
+            native_readback.width, native_readback.height};
+        readback.bytes_per_pixel = native_readback.bytes_per_pixel;
+        readback.row_pitch = native_readback.row_pitch;
+        readback.format = to_framebuffer_format(native_readback.format);
+        readback.native_format =
+            static_cast<std::uint32_t>(native_readback.format);
+        readback.frame_serial = native_readback.frame_serial;
+        readback.pixels.resize(native_readback.pixels.size());
+        if (!native_readback.pixels.empty()) {
+            std::memcpy(
+                readback.pixels.data(),
+                native_readback.pixels.data(),
+                native_readback.pixels.size());
+        }
+        return Status::success();
+    }
+    catch (const std::exception& error) {
+        return exception_status(StatusCode::resource_failure, error);
     }
 }
 

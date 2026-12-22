@@ -11,6 +11,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace orlrig
@@ -33,6 +34,8 @@ struct SolverRegion {
     std::vector<ComponentId> write_controllers;
     std::vector<ComponentId> read_locators;
     std::vector<ComponentId> write_locators;
+    std::vector<std::uint64_t> read_mesh_objects;
+    std::vector<std::uint64_t> write_mesh_objects;
     std::vector<orlgraph::StableId> read_resources;
     std::vector<orlgraph::StableId> write_resources;
 
@@ -50,10 +53,12 @@ struct DirtyInputs {
     std::vector<ComponentId> joints;
     std::vector<ComponentId> controllers;
     std::vector<ComponentId> locators;
+    std::vector<std::uint64_t> mesh_objects;
 
     bool empty() const {
         return !full_evaluation && joints.empty()
-            && controllers.empty() && locators.empty();
+            && controllers.empty() && locators.empty()
+            && mesh_objects.empty();
     }
 };
 
@@ -93,6 +98,8 @@ struct EvaluationPlan {
     std::map<std::uint64_t, std::vector<orlgraph::StableId>>
         locator_regions;
     std::map<std::uint64_t, std::vector<orlgraph::StableId>>
+        mesh_object_regions;
+    std::map<std::uint64_t, std::vector<orlgraph::StableId>>
         joint_readers;
     std::map<std::uint64_t, std::vector<orlgraph::StableId>>
         joint_writers;
@@ -101,6 +108,11 @@ struct EvaluationPlan {
     // rebuilding the evaluation plan.
     std::map<std::uint64_t, std::vector<ComponentId>>
         transform_children;
+    std::unordered_map<
+        TransformNodeKey,
+        std::vector<TransformNodeKey>,
+        TransformNodeKeyHash>
+        mixed_transform_children;
 
     // Compiled dirty-dispatch metadata. Bits use the dense index in
     // `regions`; successor masks include the source and preserve the
@@ -108,6 +120,7 @@ struct EvaluationPlan {
     std::map<std::uint64_t, DynamicRegionMask> joint_seed_masks;
     std::map<std::uint64_t, DynamicRegionMask> controller_seed_masks;
     std::map<std::uint64_t, DynamicRegionMask> locator_seed_masks;
+    std::map<std::uint64_t, DynamicRegionMask> mesh_object_seed_masks;
     DynamicRegionMask global_region_mask;
     DynamicRegionMask stateful_region_mask;
     DynamicRegionMask sparse_unsupported_mask;
@@ -120,6 +133,8 @@ struct EvaluationPlan {
         ComponentId id) const;
     const std::vector<orlgraph::StableId>& regions_for_locator(
         ComponentId id) const;
+    const std::vector<orlgraph::StableId>& regions_for_mesh_object(
+        std::uint64_t id) const;
 };
 
 enum class EvaluationPlanStatus {
@@ -179,7 +194,9 @@ EvaluationPlanCompileResult compile_evaluation_plan(
     const orlgraph::NodeRegistry& registry,
     const ComponentStore& components,
     const HierarchyPlan& hierarchy,
-    const TransformHierarchyPlan* transform_hierarchy = nullptr);
+    const TransformHierarchyPlan* transform_hierarchy = nullptr,
+    const MixedTransformHierarchyPlan* mixed_transform_hierarchy = nullptr,
+    const std::map<std::string, std::uint64_t>& scene_objects = {});
 
 DynamicDispatchPlan build_dynamic_dispatch_plan(
     const EvaluationPlan& plan, const DirtyInputs& dirty,

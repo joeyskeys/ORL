@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <glm/vec3.hpp>
+#include <glm/mat4x4.hpp>
 
 #include "orlrig/abi.hpp"
 #include "orlrig/component_store.hpp"
@@ -207,6 +208,9 @@ TEST_CASE("orlrig registers exact handle views and guards storage access",
     REQUIRE(registry.find(
         orlrig::kLocatorHandleCanonical, "Locator") != nullptr);
     REQUIRE(registry.find(
+        orlrig::kMeshHandleCanonical,
+        orlrig::kMeshTransformStruct) != nullptr);
+    REQUIRE(registry.find(
         orlrig::kJointHandleCanonical,
         orlrig::kWorldTransformStruct) != nullptr);
     REQUIRE(registry.register_view({
@@ -248,6 +252,24 @@ TEST_CASE("orlrig registers exact handle views and guards storage access",
     REQUIRE(orlrig::write_world_matrix(
         context, joint_handle, world, &error));
     REQUIRE(joints[1].translation[0] == Catch::Approx(6.0));
+
+    double mesh_storage[16] = {};
+    for (int index = 0; index < 16; ++index) {
+        mesh_storage[index] = index == 0 || index == 5
+            || index == 10 || index == 15 ? 1.0 : 0.0;
+    }
+    context.meshes = {
+        mesh_storage, 1, orlrig::kMeshTransformStride, true};
+    const auto mesh_handle = orlcomp::HandleValue{
+        orlcomp::HandleTypeIdFor(orlrig::kMeshHandleCanonical), 0};
+    double mesh_matrix[16] = {};
+    REQUIRE(orlrig::read_mesh_matrix(
+        context, mesh_handle, mesh_matrix, &error));
+    REQUIRE(mesh_matrix[0] == Catch::Approx(1.0));
+    mesh_matrix[3] = 4.0;
+    REQUIRE(orlrig::write_mesh_matrix(
+        context, mesh_handle, mesh_matrix, &error));
+    REQUIRE(mesh_storage[3] == Catch::Approx(4.0));
 
     REQUIRE_FALSE(orlrig::read_joint_vec4(
         context,
@@ -1542,6 +1564,45 @@ TEST_CASE("transform hierarchy propagates joint parents to locators",
         *transform.plan, *hierarchy.plan, store,
         &joints, &locators));
     REQUIRE(glm::vec3{locators[0][3]}.x == Catch::Approx(16.0f));
+}
+
+TEST_CASE("mixed transform hierarchy keeps typed ID spaces separate",
+    "[orlrig][hierarchy][mixed]")
+{
+    const orlrig::TransformNodeKey joint{
+        orlrig::TransformNodeKind::Joint, 1};
+    const orlrig::TransformNodeKey locator{
+        orlrig::TransformNodeKind::Locator, 1};
+    const orlrig::TransformNodeKey mesh{
+        orlrig::TransformNodeKind::SceneObject, 1};
+    std::vector<orlrig::MixedTransformNodeSpec> specs{
+        {joint, std::nullopt, glm::mat4{1.0f}, true, true, true},
+        {locator, joint, glm::mat4{1.0f}, true, true, true},
+        {mesh, locator, glm::mat4{1.0f}, true, true, true},
+    };
+    const auto compiled =
+        orlrig::compile_mixed_transform_hierarchy_plan(specs, 4, 7);
+    REQUIRE(compiled);
+    REQUIRE(compiled.plan->node_index(joint).has_value());
+    REQUIRE(compiled.plan->node_index(locator).has_value());
+    REQUIRE(compiled.plan->node_index(mesh).has_value());
+    REQUIRE(
+        compiled.plan->node_index(
+            orlrig::TransformNodeKey{
+                orlrig::TransformNodeKind::SceneObject, 2})
+        == std::nullopt);
+
+    std::vector<glm::mat4> local(3, glm::mat4{1.0f});
+    local[0][3].x = 3.0f;
+    local[1][3].x = 4.0f;
+    local[2][3].x = 5.0f;
+    std::vector<glm::mat4> world;
+    REQUIRE(orlrig::evaluate_mixed_transform_hierarchy(
+        *compiled.plan, local, &world));
+    REQUIRE(world.size() == 3);
+    REQUIRE(glm::vec3{world[0][3]}.x == Catch::Approx(3.0f));
+    REQUIRE(glm::vec3{world[1][3]}.x == Catch::Approx(7.0f));
+    REQUIRE(glm::vec3{world[2][3]}.x == Catch::Approx(12.0f));
 }
 
 TEST_CASE("transform hierarchy rejects locator parent cycles",

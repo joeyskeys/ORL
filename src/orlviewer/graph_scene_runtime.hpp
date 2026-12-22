@@ -60,6 +60,7 @@ public:
         std::size_t dirty_joint_count = 0;
         std::size_t dirty_controller_count = 0;
         std::size_t dirty_locator_count = 0;
+        std::size_t dirty_mesh_object_count = 0;
         std::size_t segment_count = 0;
         std::size_t evaluated_segments = 0;
         std::size_t skipped_segments = 0;

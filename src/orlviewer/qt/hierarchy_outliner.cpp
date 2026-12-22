@@ -3,6 +3,7 @@
 #if ORL_USE_QT6
 
 #include "mesh_pool_widget.hpp"
+#include "../comps/joint.hpp"
 #include "../runtime_config.hpp"
 
 #include <algorithm>
@@ -17,18 +18,24 @@
 #include <QBrush>
 #include <QColor>
 #include <QCursor>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
 #include <QEvent>
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QMimeData>
 #include <QSignalBlocker>
 #include <QString>
+#include <QStringList>
 #include <QSplitter>
 #include <QToolTip>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVariant>
 #include <QVBoxLayout>
+#include <QDropEvent>
 
 namespace ORL
 {
@@ -38,12 +45,16 @@ namespace
 
 constexpr int kKindRole = Qt::UserRole;
 constexpr int kIdRole = Qt::UserRole + 1;
+constexpr int kSceneObjectNameRole = Qt::UserRole + 2;
 
 class HierarchyTreeWidget final : public QTreeWidget {
 public:
     using DragBeginHandler = std::function<void()>;
     using TargetHandler = std::function<void(const QPoint&, bool)>;
     using DropHandler = std::function<void(bool)>;
+    using ExternalTargetHandler = std::function<void(const QPoint&, bool)>;
+    using ExternalDropHandler =
+        std::function<void(const QPoint&, const QStringList&)>;
 
     explicit HierarchyTreeWidget(QWidget* parent = nullptr)
         : QTreeWidget(parent)
@@ -64,6 +75,14 @@ public:
 
     void set_drop_handler(DropHandler handler) {
         drop_handler_ = std::move(handler);
+    }
+
+    void set_external_target_handler(ExternalTargetHandler handler) {
+        external_target_handler_ = std::move(handler);
+    }
+
+    void set_external_drop_handler(ExternalDropHandler handler) {
+        external_drop_handler_ = std::move(handler);
     }
 
 protected:
@@ -111,6 +130,51 @@ protected:
         QTreeWidget::keyPressEvent(event);
     }
 
+    void dragEnterEvent(QDragEnterEvent* event) override {
+        if (is_mesh_pool_drag(event)) {
+            if (external_target_handler_) {
+                external_target_handler_(
+                    event->position().toPoint(), true);
+            }
+            event->acceptProposedAction();
+            return;
+        }
+        QTreeWidget::dragEnterEvent(event);
+    }
+
+    void dragMoveEvent(QDragMoveEvent* event) override {
+        if (is_mesh_pool_drag(event)) {
+            if (external_target_handler_) {
+                external_target_handler_(
+                    event->position().toPoint(), true);
+            }
+            event->acceptProposedAction();
+            return;
+        }
+        QTreeWidget::dragMoveEvent(event);
+    }
+
+    void dragLeaveEvent(QDragLeaveEvent* event) override {
+        if (external_target_handler_) {
+            external_target_handler_({}, false);
+        }
+        QTreeWidget::dragLeaveEvent(event);
+    }
+
+    void dropEvent(QDropEvent* event) override {
+        if (is_mesh_pool_drag(event)) {
+            if (external_drop_handler_) {
+                external_drop_handler_(
+                    event->position().toPoint(),
+                    mesh_pool_names(event->mimeData()));
+            }
+            event->setDropAction(Qt::CopyAction);
+            event->accept();
+            return;
+        }
+        QTreeWidget::dropEvent(event);
+    }
+
     bool eventFilter(QObject* watched, QEvent* event) override {
         if (middle_drag_ && event != nullptr) {
             switch (event->type()) {
@@ -143,6 +207,27 @@ protected:
     }
 
 private:
+    static bool is_mesh_pool_drag(const QDropEvent* event) {
+        return event != nullptr
+            && event->mimeData() != nullptr
+            && event->mimeData()->hasFormat(kMeshPoolMimeType);
+    }
+
+    static bool is_mesh_pool_drag(const QDragMoveEvent* event) {
+        return event != nullptr
+            && event->mimeData() != nullptr
+            && event->mimeData()->hasFormat(kMeshPoolMimeType);
+    }
+
+    static QStringList mesh_pool_names(const QMimeData* data) {
+        if (data == nullptr || !data->hasFormat(kMeshPoolMimeType)) {
+            return {};
+        }
+        return QString::fromUtf8(
+            data->data(kMeshPoolMimeType)).split(
+                QLatin1Char('\n'), Qt::SkipEmptyParts);
+    }
+
     QPoint viewport_point(const QMouseEvent* event) const {
         return viewport()->mapFromGlobal(event->globalPosition().toPoint());
     }
@@ -225,6 +310,8 @@ private:
     DragBeginHandler drag_begin_handler_;
     TargetHandler target_handler_;
     DropHandler drop_handler_;
+    ExternalTargetHandler external_target_handler_;
+    ExternalDropHandler external_drop_handler_;
     bool middle_drag_ = false;
     bool filter_installed_ = false;
 };
@@ -257,6 +344,19 @@ std::optional<ComponentId> item_id(const QTreeWidgetItem* item)
     }
     const ComponentId id{item->data(0, kIdRole).toULongLong()};
     return id ? std::optional<ComponentId>{id} : std::nullopt;
+}
+
+std::optional<viewer_core::SceneObjectId>
+scene_object_id(const QTreeWidgetItem* item)
+{
+    if (item == nullptr) {
+        return std::nullopt;
+    }
+    const auto value = item->data(0, kSceneObjectNameRole);
+    if (value.isValid() && !value.toString().isEmpty()) {
+        return item->data(0, kIdRole).toULongLong();
+    }
+    return std::nullopt;
 }
 
 ComponentKind item_kind(const QTreeWidgetItem* item)
@@ -335,7 +435,8 @@ HierarchyOutliner::HierarchyOutliner(
     tree_->setUniformRowHeights(true);
     tree_->setRootIsDecorated(true);
     tree_->setDragEnabled(false);
-    tree_->setAcceptDrops(false);
+    tree_->setAcceptDrops(true);
+    tree_->setDragDropMode(QAbstractItemView::DropOnly);
     tree_->header()->setStretchLastSection(false);
     tree_->header()->setSectionResizeMode(
         0, QHeaderView::Stretch);
@@ -365,6 +466,22 @@ HierarchyOutliner::HierarchyOutliner(
         });
     hierarchy_tree->set_drop_handler(
         [this](bool canceled) { finish_hierarchy_drag(canceled); });
+    hierarchy_tree->set_external_target_handler(
+        [this](const QPoint& pos, bool inside) {
+            if (inside) {
+                begin_mesh_pool_drag();
+                update_drop_proposal(pos, true);
+            } else if (external_dragging_) {
+                external_dragging_ = false;
+                dragging_ = false;
+                drag_mesh_names_.clear();
+                clear_drop_visuals();
+            }
+        });
+    hierarchy_tree->set_external_drop_handler(
+        [this](const QPoint& pos, const QStringList& mesh_names) {
+            finish_mesh_pool_drop(pos, mesh_names);
+        });
     QObject::connect(tree_, &QTreeWidget::itemSelectionChanged,
         this, [this] { apply_tree_selection(); });
     refresh();
@@ -442,6 +559,12 @@ bool HierarchyOutliner::entries_equal(
     return true;
 }
 
+std::optional<viewer_core::SceneObjectId>
+HierarchyOutliner::item_scene_object_id(const QTreeWidgetItem* item)
+{
+    return scene_object_id(item);
+}
+
 void HierarchyOutliner::rebuild(std::vector<Entry> entries)
 {
     clear_drop_visuals();
@@ -457,6 +580,7 @@ void HierarchyOutliner::rebuild(std::vector<Entry> entries)
 
     entries_ = std::move(entries);
     items_.clear();
+    mesh_items_.clear();
 
     std::unordered_map<std::uint64_t, std::size_t> indices;
     indices.reserve(entries_.size());
@@ -507,6 +631,66 @@ void HierarchyOutliner::rebuild(std::vector<Entry> entries)
     for (std::size_t index = 0; index < entries_.size(); ++index) {
         add(index, nullptr);
     }
+    std::unordered_map<std::uint64_t,
+        const viewer_core::SceneObject*> objects;
+    objects.reserve(scene_model_.objects().size());
+    for (const auto& object : scene_model_.objects()) {
+        objects.emplace(object.id, &object);
+    }
+    const std::function<QTreeWidgetItem*(viewer_core::SceneObjectId)>
+        add_object = [&](viewer_core::SceneObjectId id) -> QTreeWidgetItem* {
+            const auto found = objects.find(id);
+            if (found == objects.end()) {
+                return nullptr;
+            }
+            const auto existing = mesh_items_.find(id);
+            if (existing != mesh_items_.end()) {
+                return existing->second;
+            }
+            const auto* object = found->second;
+            QTreeWidgetItem* parent_item = nullptr;
+            if (const auto* relation = scene_model_.object_parent(id);
+                relation != nullptr && relation->enabled)
+            {
+                if (relation->parent_kind
+                    == viewer_core::SceneObjectParentKind::SceneObject)
+                {
+                    if (relation->parent_id == id)
+                    {
+                        parent_item = nullptr;
+                    } else {
+                        parent_item = add_object(relation->parent_id);
+                    }
+                } else if (relation->parent_kind
+                    == viewer_core::SceneObjectParentKind::Joint
+                    || relation->parent_kind
+                        == viewer_core::SceneObjectParentKind::Locator)
+                {
+                    const auto component = items_.find(relation->parent_id);
+                    if (component != items_.end()) {
+                        parent_item = component->second;
+                    }
+                }
+            }
+            auto* item = parent_item == nullptr
+                ? new QTreeWidgetItem(tree_)
+                : new QTreeWidgetItem(parent_item);
+            item->setText(0, QString::fromStdString(object->name));
+            item->setText(1, QStringLiteral("Mesh Object"));
+            item->setData(
+                0, kKindRole, static_cast<int>(ComponentKind::Weight));
+            item->setData(
+                0, kIdRole,
+                QVariant::fromValue<qulonglong>(object->id));
+            item->setData(
+                0, kSceneObjectNameRole,
+                QString::fromStdString(object->name));
+            mesh_items_[object->id] = item;
+            return item;
+        };
+    for (const auto& object : scene_model_.objects()) {
+        add_object(object.id);
+    }
     tree_->expandAll();
 }
 
@@ -519,18 +703,22 @@ void HierarchyOutliner::refresh()
         return;
     }
     const auto& document = components_.document();
+    const bool scene_structure_changed =
+        scene_revision_ != scene_model_.revision();
     const bool structure_changed =
         inventory_revision_ != document.inventory_revision()
-        || relation_revision_ != document.relation_revision();
+        || relation_revision_ != document.relation_revision()
+        || scene_structure_changed;
     bool rebuilt = false;
     if (structure_changed) {
         const auto current = collect_entries();
-        rebuilt = !entries_equal(current);
+        rebuilt = scene_structure_changed || !entries_equal(current);
         if (rebuilt) {
             rebuild(current);
         }
         inventory_revision_ = document.inventory_revision();
         relation_revision_ = document.relation_revision();
+        scene_revision_ = scene_model_.revision();
     }
     if (rebuilt || selection_revision_ != selection_.revision()) {
         sync_selection();
@@ -553,8 +741,22 @@ void HierarchyOutliner::sync_selection()
     QTreeWidgetItem* current = nullptr;
     for (const auto& ref : selection_.refs()) {
         if (ref.kind != SelectionRef::Kind::Joint
-            && ref.kind != SelectionRef::Kind::Locator)
+            && ref.kind != SelectionRef::Kind::Locator
+            && ref.kind != SelectionRef::Kind::SceneObject)
         {
+            continue;
+        }
+        if (ref.kind == SelectionRef::Kind::SceneObject) {
+            const auto* object = scene_model_.find_object(ref.object_name);
+            if (object == nullptr) {
+                continue;
+            }
+            const auto found = mesh_items_.find(object->id);
+            if (found == mesh_items_.end()) {
+                continue;
+            }
+            found->second->setSelected(true);
+            current = found->second;
             continue;
         }
         const auto found = items_.find(ref.component.value);
@@ -589,6 +791,13 @@ void HierarchyOutliner::apply_tree_selection()
             continue;
         }
         const auto kind = item_kind(item);
+        const auto scene_name =
+            item->data(0, kSceneObjectNameRole).toString();
+        if (!scene_name.isEmpty()) {
+            refs.push_back(
+                SelectionRef::scene_object(scene_name.toStdString()));
+            continue;
+        }
         const auto id = item_id(item);
         if (!id.has_value()) {
             continue;
@@ -616,13 +825,22 @@ void HierarchyOutliner::apply_tree_selection()
 void HierarchyOutliner::begin_hierarchy_drag()
 {
     dragging_ = true;
+    external_dragging_ = false;
+    drag_mesh_names_.clear();
     drag_ids_.clear();
+    drag_scene_object_ids_.clear();
     drop_ = {};
     if (tree_ == nullptr) {
         return;
     }
     std::vector<ComponentId> selected;
     for (auto* item : tree_->selectedItems()) {
+        if (const auto object_id = item_scene_object_id(item);
+            object_id.has_value())
+        {
+            drag_scene_object_ids_.push_back(*object_id);
+            continue;
+        }
         const auto id = item_id(item);
         const auto* component = id.has_value()
             ? components_.find(*id) : nullptr;
@@ -636,6 +854,19 @@ void HierarchyOutliner::begin_hierarchy_drag()
         }
     }
     drag_ids_ = selection_roots(selected);
+}
+
+void HierarchyOutliner::begin_mesh_pool_drag()
+{
+    if (external_dragging_) {
+        return;
+    }
+    external_dragging_ = true;
+    dragging_ = true;
+    drag_mesh_names_.clear();
+    drag_ids_.clear();
+    drag_scene_object_ids_.clear();
+    drop_ = {};
 }
 
 ComponentId HierarchyOutliner::parent_of(ComponentId id) const
@@ -666,6 +897,18 @@ ComponentId HierarchyOutliner::parent_of(ComponentId id) const
         return relation->parent;
     }
     return {};
+}
+
+viewer_core::SceneObjectId HierarchyOutliner::scene_object_parent_of(
+    viewer_core::SceneObjectId id) const
+{
+    const auto* relation = scene_model_.object_parent(id);
+    if (relation == nullptr || !relation->enabled) {
+        return 0;
+    }
+    return relation->parent_kind
+        == viewer_core::SceneObjectParentKind::SceneObject
+        ? relation->parent_id : 0;
 }
 
 std::vector<ComponentId> HierarchyOutliner::selection_roots(
@@ -729,7 +972,12 @@ HierarchyOutliner::DropProposal HierarchyOutliner::propose_drop(
 
     if (onto_band) {
         proposal.action = DropProposal::Action::ParentUnder;
-        if (const auto id = item_id(item); id.has_value()) {
+        if (const auto id = item_scene_object_id(item);
+            id.has_value())
+        {
+            proposal.parent_is_scene_object = true;
+            proposal.scene_object_parent = *id;
+        } else if (const auto id = item_id(item); id.has_value()) {
             proposal.parent = *id;
         }
         proposal.item = item;
@@ -746,7 +994,14 @@ HierarchyOutliner::DropProposal HierarchyOutliner::propose_drop(
 
     proposal.action = DropProposal::Action::Reparent;
     if (sibling->parent() != nullptr) {
-        if (const auto id = item_id(sibling->parent()); id.has_value()) {
+        if (const auto id = item_scene_object_id(sibling->parent());
+            id.has_value())
+        {
+            proposal.parent_is_scene_object = true;
+            proposal.scene_object_parent = *id;
+        } else if (const auto id = item_id(sibling->parent());
+            id.has_value())
+        {
             proposal.parent = *id;
         } else {
             proposal.action = DropProposal::Action::World;
@@ -838,19 +1093,195 @@ void HierarchyOutliner::report_drop_error(const QString& message)
 void HierarchyOutliner::finish_hierarchy_drag(bool canceled)
 {
     dragging_ = false;
+    external_dragging_ = false;
     if (canceled) {
         drag_ids_.clear();
+        drag_scene_object_ids_.clear();
         clear_drop_visuals();
         return;
     }
     apply_hierarchy_drop();
     drag_ids_.clear();
+    drag_scene_object_ids_.clear();
     clear_drop_visuals();
+}
+
+bool HierarchyOutliner::add_mesh_object_instance(
+    std::string_view mesh_name, const DropProposal& proposal)
+{
+    if (mesh_name.empty()
+        || scene_model_.find_mesh(mesh_name) == nullptr)
+    {
+        report_drop_error(QStringLiteral("Mesh pool item is unavailable."));
+        return false;
+    }
+    if (!mesh_object_create_handler_) {
+        report_drop_error(
+            QStringLiteral("Mesh hierarchy authoring is unavailable."));
+        return false;
+    }
+
+    std::string object_name{mesh_name};
+    for (int index = 1;
+         scene_model_.find_object(object_name) != nullptr; ++index)
+    {
+        object_name = std::string{mesh_name}
+            + "_" + std::to_string(index);
+    }
+
+    const auto object_id = scene_model_.add_object(
+        object_name, std::string{mesh_name});
+    if (object_id == 0) {
+        report_drop_error(
+            QStringLiteral("Unable to create mesh-transform node."));
+        return false;
+    }
+
+    const ComponentId parent_component = proposal.parent;
+    const auto* parent_object = proposal.parent_is_scene_object
+        ? scene_model_.find_object(proposal.scene_object_parent)
+        : nullptr;
+    const auto parent_world = [&]() {
+        if (parent_object != nullptr) {
+            return parent_object->evaluated_model;
+        }
+        if (!parent_component) {
+            return glm::mat4{1.0f};
+        }
+        const auto* component = components_.find(parent_component);
+        if (component == nullptr) {
+            return glm::mat4{1.0f};
+        }
+        if (component->kind == ComponentKind::Joint) {
+            const auto ids = components_.packed_joint_ids();
+            const auto joints = components_.packed_joints();
+            const auto index = components_.joint_index(parent_component);
+            if (index >= 0
+                && static_cast<std::size_t>(index) < joints.size()
+                && static_cast<std::size_t>(index) < ids.size())
+            {
+                return orlviewer::joint_world_matrix(joints, index);
+            }
+        } else if (component->kind == ComponentKind::Locator) {
+            if (const auto* locator =
+                    components_.rigging().locator(parent_component);
+                locator != nullptr)
+            {
+                return locator->xform;
+            }
+        }
+        return glm::mat4{1.0f};
+    };
+
+    if (parent_object != nullptr || parent_component) {
+        viewer_core::SceneObjectParentRelation relation;
+        relation.child = object_id;
+        relation.local_offset = glm::mat4{1.0f};
+        relation.inherit_translation = true;
+        relation.inherit_rotation = true;
+        relation.inherit_scale = true;
+        if (parent_object != nullptr) {
+            relation.parent_kind =
+                viewer_core::SceneObjectParentKind::SceneObject;
+            relation.parent_id = parent_object->id;
+        } else {
+            const auto* component = components_.find(parent_component);
+            if (component == nullptr
+                || !is_supported_kind(component->kind))
+            {
+                scene_model_.remove_object(object_id);
+                report_drop_error(
+                    QStringLiteral("Invalid mesh-transform parent."));
+                return false;
+            }
+            relation.parent_kind = component->kind == ComponentKind::Joint
+                ? viewer_core::SceneObjectParentKind::Joint
+                : viewer_core::SceneObjectParentKind::Locator;
+            relation.parent_id = parent_component.value;
+        }
+
+        std::string error;
+        if (!scene_model_.set_object_parent(
+                object_id, relation, parent_world(), true, &error))
+        {
+            scene_model_.remove_object(object_id);
+            report_drop_error(
+                error.empty()
+                    ? QStringLiteral("Unable to parent mesh-transform node.")
+                    : QString::fromStdString(error));
+            return false;
+        }
+    }
+
+    const auto* object = scene_model_.find_object(object_id);
+    if (object == nullptr
+        || !mesh_object_create_handler_(
+            object->name, object->mesh_name, object->evaluated_model))
+    {
+        scene_model_.remove_object(object_id);
+        report_drop_error(
+            QStringLiteral("Unable to create the viewport mesh instance."));
+        return false;
+    }
+
+    selection_.replace(
+        SelectionRef::scene_object(object->name),
+        SelectionChangeReason::Pick);
+    return true;
+}
+
+void HierarchyOutliner::finish_mesh_pool_drop(
+    const QPoint& viewport_pos, const QStringList& mesh_names)
+{
+    if (!external_dragging_) {
+        return;
+    }
+    external_dragging_ = false;
+    dragging_ = false;
+
+    const auto names = mesh_names;
+    if (names.isEmpty()) {
+        drag_mesh_names_.clear();
+        clear_drop_visuals();
+        return;
+    }
+    if (runtime_config.evaluate_orl
+        || runtime_config.evaluation_phase
+            != OrlEvaluationPhase::Disabled)
+    {
+        report_drop_error(
+            QStringLiteral("Disable evaluation before authoring hierarchy."));
+        drag_mesh_names_.clear();
+        clear_drop_visuals();
+        return;
+    }
+
+    const auto proposal = propose_drop(viewport_pos);
+    if (proposal.action == DropProposal::Action::None) {
+        drag_mesh_names_.clear();
+        clear_drop_visuals();
+        return;
+    }
+
+    std::unordered_set<std::string> unique_names;
+    unique_names.reserve(static_cast<std::size_t>(names.size()));
+    for (const auto& name : names) {
+        const auto mesh_name = name.toStdString();
+        if (!unique_names.insert(mesh_name).second) {
+            continue;
+        }
+        if (!add_mesh_object_instance(mesh_name, proposal)) {
+            break;
+        }
+    }
+    drag_mesh_names_.clear();
+    clear_drop_visuals();
+    refresh();
 }
 
 void HierarchyOutliner::apply_hierarchy_drop()
 {
-    if (drag_ids_.empty()
+    if ((drag_ids_.empty() && drag_scene_object_ids_.empty())
         || drop_.action == DropProposal::Action::None)
     {
         return;
@@ -865,6 +1296,13 @@ void HierarchyOutliner::apply_hierarchy_drop()
     }
 
     const ComponentId new_parent = drop_.parent;
+    const auto scene_parent = drop_.parent_is_scene_object
+        ? scene_model_.find_object(drop_.scene_object_parent)
+        : nullptr;
+    if (drop_.parent_is_scene_object && scene_parent == nullptr) {
+        report_drop_error(QStringLiteral("Invalid mesh-object target."));
+        return;
+    }
     if (new_parent) {
         const auto* target_component = components_.find(new_parent);
         if (target_component == nullptr
@@ -873,6 +1311,13 @@ void HierarchyOutliner::apply_hierarchy_drop()
             report_drop_error(QStringLiteral("Invalid hierarchy target."));
             return;
         }
+    }
+    if (drop_.parent_is_scene_object && !drag_ids_.empty()) {
+        report_drop_error(
+            QStringLiteral(
+                "Joints and locators cannot be parented under a mesh "
+                "object."));
+        return;
     }
 
     std::unordered_set<std::uint64_t> selected_ids;
@@ -885,6 +1330,36 @@ void HierarchyOutliner::apply_hierarchy_drop()
             QStringLiteral("An item cannot be parented to itself."));
         return;
     }
+
+    const auto parent_world = [&]() {
+        if (drop_.parent_is_scene_object && scene_parent != nullptr) {
+            return scene_parent->evaluated_model;
+        }
+        if (!new_parent) {
+            return glm::mat4{1.0f};
+        }
+        const auto* parent_component = components_.find(new_parent);
+        if (parent_component == nullptr) {
+            return glm::mat4{1.0f};
+        }
+        if (parent_component->kind == ComponentKind::Joint) {
+            const auto ids = components_.packed_joint_ids();
+            const auto joints = components_.packed_joints();
+            const auto index = components_.joint_index(new_parent);
+            if (index >= 0
+                && static_cast<std::size_t>(index) < joints.size()
+                && static_cast<std::size_t>(index) < ids.size())
+            {
+                return orlviewer::joint_world_matrix(joints, index);
+            }
+        } else if (parent_component->kind == ComponentKind::Locator) {
+            const auto* locator = components_.rigging().locator(new_parent);
+            if (locator != nullptr) {
+                return locator->xform;
+            }
+        }
+        return glm::mat4{1.0f};
+    };
 
     for (const ComponentId id : drag_ids_) {
         const auto* component = components_.find(id);
@@ -957,6 +1432,90 @@ void HierarchyOutliner::apply_hierarchy_drop()
             report_drop_error(
                 error.empty()
                     ? QStringLiteral("Unable to change hierarchy.")
+                    : QString::fromStdString(error));
+            if (changed) {
+                refresh();
+            }
+            return;
+        }
+        changed = true;
+    }
+    for (const auto id : drag_scene_object_ids_) {
+        auto* object = scene_model_.find_object(id);
+        if (object == nullptr) {
+            report_drop_error(
+                QStringLiteral("Invalid mesh-object child."));
+            return;
+        }
+        if (drop_.parent_is_scene_object
+            && drop_.scene_object_parent == id)
+        {
+            report_drop_error(
+                QStringLiteral("A mesh object cannot parent itself."));
+            return;
+        }
+        const auto* current = scene_model_.object_parent(id);
+        const bool current_world = current == nullptr
+            || !current->enabled
+            || current->parent_kind
+                == viewer_core::SceneObjectParentKind::World;
+        bool applied = true;
+        std::string error;
+        if (!drop_.parent_is_scene_object && !new_parent) {
+            if (!current_world) {
+                applied = scene_model_.clear_object_parent(id, true);
+                if (!applied) {
+                    error = "Unable to clear the mesh object parent";
+                }
+            }
+        } else if (current != nullptr
+            && current->enabled
+            && ((drop_.parent_is_scene_object
+                    && current->parent_kind
+                        == viewer_core::SceneObjectParentKind::SceneObject
+                    && current->parent_id == drop_.scene_object_parent)
+                || (!drop_.parent_is_scene_object && new_parent
+                    && ((new_parent
+                            && current->parent_kind
+                                == viewer_core::SceneObjectParentKind::Joint
+                            && components_.find(new_parent)->kind
+                                == ComponentKind::Joint
+                            && current->parent_id == new_parent.value)
+                        || (new_parent
+                            && current->parent_kind
+                                == viewer_core::SceneObjectParentKind::Locator
+                            && components_.find(new_parent)->kind
+                                == ComponentKind::Locator
+                            && current->parent_id == new_parent.value)))))
+        {
+            applied = true;
+        } else {
+            viewer_core::SceneObjectParentRelation relation;
+            relation.child = id;
+            relation.local_offset = glm::mat4{1.0f};
+            relation.inherit_translation = true;
+            relation.inherit_rotation = true;
+            relation.inherit_scale = true;
+            if (drop_.parent_is_scene_object) {
+                relation.parent_kind =
+                    viewer_core::SceneObjectParentKind::SceneObject;
+                relation.parent_id = drop_.scene_object_parent;
+            } else {
+                const auto* parent_component =
+                    components_.find(new_parent);
+                relation.parent_kind = parent_component->kind
+                    == ComponentKind::Joint
+                    ? viewer_core::SceneObjectParentKind::Joint
+                    : viewer_core::SceneObjectParentKind::Locator;
+                relation.parent_id = new_parent.value;
+            }
+            applied = scene_model_.set_object_parent(
+                id, relation, parent_world(), true, &error);
+        }
+        if (!applied) {
+            report_drop_error(
+                error.empty()
+                    ? QStringLiteral("Unable to change mesh hierarchy.")
                     : QString::fromStdString(error));
             if (changed) {
                 refresh();

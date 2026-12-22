@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace ORL::Rhi {
 
@@ -57,6 +58,7 @@ struct Capabilities {
     bool blending = false;
     bool picking = false;
     bool host_upload = false;
+    bool framebuffer_capture = false;
 };
 
 struct AdapterConfig {
@@ -85,6 +87,25 @@ struct CameraState {
     // Column-major matrices match GLM and the existing vkkk camera UBO.
     std::array<float, 16> view{};
     std::array<float, 16> projection{};
+};
+
+enum class FramebufferPixelFormat : std::uint8_t {
+    unknown,
+    rgba8_unorm,
+    rgba8_srgb,
+    bgra8_unorm,
+    bgra8_srgb,
+};
+
+struct FramebufferReadback {
+    Extent2D extent{};
+    std::uint32_t bytes_per_pixel = 0;
+    std::uint32_t row_pitch = 0;
+    FramebufferPixelFormat format = FramebufferPixelFormat::unknown;
+    // Backend-native format value, when the backend has one.
+    std::uint32_t native_format = 0;
+    std::uint64_t frame_serial = 0;
+    std::vector<std::byte> pixels;
 };
 
 struct IndexedMeshUpload {
@@ -137,6 +158,8 @@ concept StaticAdapter = requires(
     { adapter.upload_indexed_mesh(token, upload) } -> std::same_as<Status>;
     { adapter.draw_indexed(mesh, std::uint32_t{}) } -> std::same_as<Status>;
     { adapter.end_frame(frame, bool{}) } -> std::same_as<Status>;
+    { adapter.capture_viewport(std::declval<FramebufferReadback&>()) }
+        -> std::same_as<Status>;
     { adapter.wait_idle() } noexcept;
     // Drains the device and persists native caches; call once before exit.
     { adapter.shutdown() } -> std::same_as<Status>;

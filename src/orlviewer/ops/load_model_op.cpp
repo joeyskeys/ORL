@@ -63,7 +63,7 @@ void LoadModelOp::on_eval(const InputEvent&) {
         return;
     }
     std::string error;
-    if (!load_file(path, nullptr, &error)) {
+    if (!load_file(path, nullptr, &error, false)) {
         std::cerr << "LoadModelOp: " << error << '\n';
     }
 }

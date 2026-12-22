@@ -71,6 +71,19 @@ double* locator_at(const HandleStorage& storage, std::int64_t slot) {
         + static_cast<std::size_t>(slot) * storage.stride);
 }
 
+const double* mesh_at_const(
+    const HandleStorage& storage, std::int64_t slot) {
+    return reinterpret_cast<const double*>(
+        static_cast<const std::byte*>(storage.data)
+        + static_cast<std::size_t>(slot) * storage.stride);
+}
+
+double* mesh_at(const HandleStorage& storage, std::int64_t slot) {
+    return reinterpret_cast<double*>(
+        static_cast<std::byte*>(storage.data)
+        + static_cast<std::size_t>(slot) * storage.stride);
+}
+
 bool writable(const HandleStorage& storage, std::string* error) {
     if (!storage.writable) {
         set_error(error, "Handle view storage is read-only");
@@ -146,6 +159,19 @@ bool register_rig_handle_views(
                 "xform", orlcomp::HandleViewFieldKind::Matrix, 0,
                 "__orlrig_locator_read_matrix",
                 "__orlrig_locator_write_matrix",
+                "matrix", 0, 128,
+            }}}))
+    {
+        return false;
+    }
+    if (!ensure({
+            std::string{kMeshHandleCanonical},
+            std::string{kMeshTransformStruct}, 1, 3,
+            "mesh_arena",
+            {{
+                "xform", orlcomp::HandleViewFieldKind::Matrix, 0,
+                "__orlrig_mesh_read_matrix",
+                "__orlrig_mesh_write_matrix",
                 "matrix", 0, 128,
             }}}))
     {
@@ -374,6 +400,36 @@ bool write_locator_matrix(const HandleViewContext& context,
     return true;
 }
 
+bool read_mesh_matrix(const HandleViewContext& context,
+    orlcomp::HandleValue handle, double value[16], std::string* error)
+{
+    if (value == nullptr
+        || !valid_handle(context, handle,
+            orlcomp::HandleTypeIdFor(kMeshHandleCanonical),
+            context.meshes, kMeshTransformStride, error))
+    {
+        return false;
+    }
+    std::copy_n(mesh_at_const(context.meshes, handle.slot), 16, value);
+    return true;
+}
+
+bool write_mesh_matrix(const HandleViewContext& context,
+    orlcomp::HandleValue handle, const double value[16],
+    std::string* error)
+{
+    if (value == nullptr
+        || !valid_handle(context, handle,
+            orlcomp::HandleTypeIdFor(kMeshHandleCanonical),
+            context.meshes, kMeshTransformStride, error)
+        || !writable(context.meshes, error))
+    {
+        return false;
+    }
+    std::copy_n(value, 16, mesh_at(context.meshes, handle.slot));
+    return true;
+}
+
 bool read_world_matrix(const HandleViewContext& context,
     orlcomp::HandleValue handle, double value[16],
     std::string* error)
@@ -489,6 +545,24 @@ extern "C" void __orlrig_locator_write_matrix(
     if (active_context != nullptr && value != nullptr) {
         write_locator_matrix(
             *active_context, {type_id, slot}, value);
+    }
+}
+
+extern "C" void __orlrig_mesh_read_matrix(
+    double* value, std::uint64_t type_id, std::int64_t slot,
+    std::int64_t)
+{
+    if (active_context != nullptr && value != nullptr) {
+        read_mesh_matrix(*active_context, {type_id, slot}, value);
+    }
+}
+
+extern "C" void __orlrig_mesh_write_matrix(
+    const double* value, std::uint64_t type_id, std::int64_t slot,
+    std::int64_t)
+{
+    if (active_context != nullptr && value != nullptr) {
+        write_mesh_matrix(*active_context, {type_id, slot}, value);
     }
 }
 

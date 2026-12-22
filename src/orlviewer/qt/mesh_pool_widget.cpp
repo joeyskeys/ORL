@@ -5,10 +5,50 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QListWidgetItem>
+#include <QMimeData>
 #include <QVBoxLayout>
 
 namespace ORL
 {
+
+namespace
+{
+
+class MeshPoolListWidget final : public QListWidget {
+public:
+    explicit MeshPoolListWidget(QWidget* parent = nullptr)
+        : QListWidget(parent)
+    {
+        setDragEnabled(true);
+        setDragDropMode(QAbstractItemView::DragOnly);
+        setDefaultDropAction(Qt::CopyAction);
+    }
+
+protected:
+    QMimeData* mimeData(
+        const QList<QListWidgetItem*>& items) const override
+    {
+        auto* data = QListWidget::mimeData(items);
+        if (data == nullptr) {
+            data = new QMimeData;
+        }
+
+        QStringList names;
+        for (const auto* item : items) {
+            if (item != nullptr && !item->text().isEmpty()) {
+                names.push_back(item->text());
+            }
+        }
+        if (!names.isEmpty()) {
+            data->setData(
+                QByteArray{kMeshPoolMimeType},
+                names.join(QLatin1Char('\n')).toUtf8());
+        }
+        return data;
+    }
+};
+
+} // namespace
 
 MeshPoolWidget::MeshPoolWidget(
     const viewer_core::MeshPool& mesh_pool, QWidget* parent)
@@ -20,12 +60,13 @@ MeshPoolWidget::MeshPoolWidget(
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(2);
 
-    auto* title = new QLabel(QStringLiteral("Mesh Pool"), this);
+    auto* title = new QLabel(
+        QStringLiteral("Mesh Pool (drag into Hierarchy)"), this);
     title->setObjectName(QStringLiteral("meshPoolTitle"));
     layout->addWidget(title);
 
-    list_ = new QListWidget(this);
-    list_->setSelectionMode(QAbstractItemView::SingleSelection);
+    list_ = new MeshPoolListWidget(this);
+    list_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     list_->setAlternatingRowColors(true);
     list_->setUniformItemSizes(true);
     layout->addWidget(list_);

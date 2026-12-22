@@ -661,6 +661,7 @@ SceneQuerySnapshot build_scene_snapshot(
     result.selection_revision = document.selection_revision();
     result.graph_revision = document.graph_revision();
     result.scene_revision = document.scene().revision();
+    result.scene_pose_revision = document.scene().pose_revision();
     result.coordinate_frame = QueryFrame{
         document.coordinate_frame().flag,
         document.coordinate_frame().right_handed};
@@ -917,9 +918,64 @@ SceneQuerySnapshot build_scene_snapshot(
         });
 
     for (const auto& object : document.scene().objects()) {
-        result.scene_objects.push_back(QuerySceneObject{
-            object.id, object.name, object.mesh_name,
-            query_matrix(object.model)});
+        QuerySceneObject value;
+        value.id = object.id;
+        value.name = object.name;
+        value.mesh_name = object.mesh_name;
+        value.solver_participates = object.solver_participates;
+        value.model = query_matrix(object.evaluated_model);
+        value.authored_model = query_matrix(object.model);
+        value.evaluated_model = query_matrix(object.evaluated_model);
+        if (const auto* relation =
+                document.scene().object_parent(object.id);
+            relation != nullptr)
+        {
+            QueryTransformParent parent;
+            parent.child = {
+                object.id, object.name, "scene_object"};
+            parent.parent_kind = relation->parent_kind
+                == SceneObjectParentKind::Joint ? "joint"
+                : relation->parent_kind == SceneObjectParentKind::Locator
+                    ? "locator"
+                    : relation->parent_kind
+                        == SceneObjectParentKind::SceneObject
+                        ? "scene_object" : "world";
+            if (relation->parent_kind
+                != SceneObjectParentKind::World)
+            {
+                if (relation->parent_kind
+                    == SceneObjectParentKind::SceneObject)
+                {
+                    if (const auto* parent_object =
+                            document.scene().find_object(
+                                relation->parent_id);
+                        parent_object != nullptr)
+                    {
+                        parent.parent = QueryRef{
+                            parent_object->id,
+                            parent_object->name,
+                            "scene_object"};
+                    }
+                } else {
+                    const auto* parent_component =
+                        document.components().find(
+                            orlrig::ComponentId{relation->parent_id});
+                    if (parent_component != nullptr) {
+                        parent.parent = QueryRef{
+                            parent_component->id.value,
+                            parent_component->name,
+                            parent.parent_kind};
+                    }
+                }
+            }
+            parent.local_offset = query_matrix(relation->local_offset);
+            parent.inherit_translation = relation->inherit_translation;
+            parent.inherit_rotation = relation->inherit_rotation;
+            parent.inherit_scale = relation->inherit_scale;
+            parent.enabled = relation->enabled;
+            value.parent = std::move(parent);
+        }
+        result.scene_objects.push_back(std::move(value));
     }
     std::sort(result.scene_objects.begin(), result.scene_objects.end(),
         [](const QuerySceneObject& left, const QuerySceneObject& right) {
@@ -1192,7 +1248,15 @@ QueryValue to_query_value(const QuerySceneObject& object) {
     result.emplace("id", object.id);
     result.emplace("name", object.name);
     result.emplace("mesh_name", object.mesh_name);
+    result.emplace("solver_participates", object.solver_participates);
     result.emplace("model", matrix_value(object.model));
+    result.emplace("authored_model", matrix_value(object.authored_model));
+    result.emplace(
+        "evaluated_model", matrix_value(object.evaluated_model));
+    if (object.parent.has_value()) {
+        result.emplace(
+            "parent", transform_parent_value(*object.parent));
+    }
     return QueryValue{std::move(result)};
 }
 
@@ -1362,6 +1426,8 @@ QueryValue to_query_value(const SceneQuerySnapshot& snapshot) {
     result.emplace("selection_revision", snapshot.selection_revision);
     result.emplace("graph_revision", snapshot.graph_revision);
     result.emplace("scene_revision", snapshot.scene_revision);
+    result.emplace(
+        "scene_pose_revision", snapshot.scene_pose_revision);
     QueryValue::Object frame;
     frame.emplace("flag",
         static_cast<std::uint64_t>(snapshot.coordinate_frame.flag));
@@ -1437,6 +1503,8 @@ QueryValue to_session_info_value(const SceneQuerySnapshot& snapshot) {
     result.emplace("selection_revision", snapshot.selection_revision);
     result.emplace("graph_revision", snapshot.graph_revision);
     result.emplace("scene_revision", snapshot.scene_revision);
+    result.emplace(
+        "scene_pose_revision", snapshot.scene_pose_revision);
     result.emplace("component_count",
         static_cast<std::uint64_t>(snapshot.components.size()));
     QueryValue::Array selection_names;

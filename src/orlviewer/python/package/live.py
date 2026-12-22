@@ -199,6 +199,11 @@ class LiveSession:
         result = self.command("get_scene_objects")
         return list(result.get("objects", []))
 
+    def get_scene_object(self, object: str | int) -> dict[str, Any]:
+        return dict(self.command(
+            "get_scene_object", {"object": object}
+        ))
+
     def get_graph(self, stage: str = "") -> list[dict[str, Any]]:
         params = {"stage": stage} if stage else {}
         result = self.command("get_graph", params)
@@ -329,6 +334,65 @@ class LiveSession:
             "set_transform",
             {"name": name, "translation": list(translation)},
         )
+
+    def set_scene_object_transform(
+        self,
+        object: str | int,
+        *,
+        matrix: Sequence[Sequence[float]] | Sequence[float],
+        local: bool = False,
+    ) -> dict[str, Any]:
+        return dict(self._mutate(
+            "set_scene_object_transform",
+            {
+                "object": object,
+                "local_matrix" if local else "world_matrix": matrix,
+            },
+        ))
+
+    def set_scene_object_solver_participates(
+        self,
+        object: str | int,
+        participates: bool = True,
+    ) -> dict[str, Any]:
+        return dict(self._mutate(
+            "set_scene_object_solver_participates",
+            {"object": object, "participates": participates},
+        ))
+
+    def set_scene_object_parent(
+        self,
+        child: str | int,
+        parent: str | int | None = None,
+        *,
+        parent_kind: str = "world",
+        local_offset: Sequence[Sequence[float]] | Sequence[float] | None = None,
+        maintain_world: bool = True,
+        inherit_translation: bool = True,
+        inherit_rotation: bool = True,
+        inherit_scale: bool = True,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "child": child,
+            "parent_kind": parent_kind,
+            "maintain_world": maintain_world,
+            "inherit_translation": inherit_translation,
+            "inherit_rotation": inherit_rotation,
+            "inherit_scale": inherit_scale,
+        }
+        if parent is not None:
+            params["parent"] = parent
+        if local_offset is not None:
+            params["local_offset"] = local_offset
+        return dict(self._mutate("set_scene_object_parent", params))
+
+    def clear_scene_object_parent(
+        self, object: str | int, *, maintain_world: bool = True
+    ) -> dict[str, Any]:
+        return dict(self._mutate(
+            "clear_scene_object_parent",
+            {"object": object, "maintain_world": maintain_world},
+        ))
 
     def create_ik(self, end_joint: str) -> dict[str, Any]:
         return dict(self._mutate("create_ik", {"end_joint": end_joint}))

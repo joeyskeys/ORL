@@ -178,9 +178,11 @@ bool pack_solver_context(
         static_cast<std::int64_t>(joints.count()),
         static_cast<std::int64_t>(controllers.count()),
         static_cast<std::int64_t>(locators.count()),
+        0,
         static_cast<std::int64_t>(joints_offset),
         static_cast<std::int64_t>(controllers_offset),
         static_cast<std::int64_t>(locators_offset),
+        static_cast<std::int64_t>(offset),
     };
     std::memcpy(storage.data(), context, sizeof(*context));
     const auto copy = [&storage](

@@ -482,7 +482,10 @@ void SceneGraphContext::synchronize_scene_input_values_preserving(
     const bool runtime_changed =
         synchronized_runtime_pose_revision_
             != authored_document.runtime_pose_revision();
-    if (!authoring_changed && !runtime_changed) {
+    const bool scene_pose_changed =
+        synchronized_scene_pose_revision_
+            != authored_document.scene().pose_revision();
+    if (!authoring_changed && !runtime_changed && !scene_pose_changed) {
         update_change_set();
         return;
     }
@@ -515,7 +518,8 @@ void SceneGraphContext::synchronize_scene_input_values_preserving(
     std::vector<ComponentId> dirty_controllers = pending_changes_.controllers;
     bool values_refreshed = false;
     if (runtime_changed || (dirty_joints.empty()
-            && dirty_locators.empty() && dirty_controllers.empty()))
+            && dirty_locators.empty() && dirty_controllers.empty()
+            && pending_changes_.scene_objects.empty()))
     {
         values_refreshed = scene_inputs_.refresh_pose_values();
     } else {
@@ -550,7 +554,8 @@ void SceneGraphContext::synchronize_scene_input_values_preserving(
                 dirty_controllers.begin(), dirty_controllers.end()),
             dirty_controllers.end());
         values_refreshed = scene_inputs_.refresh_pose_values(
-            dirty_joints, dirty_locators, dirty_controllers);
+            dirty_joints, dirty_locators, dirty_controllers,
+            pending_changes_.scene_objects);
     }
     if (!values_refreshed) {
         // The component ordering changed behind the revision gate or a
@@ -569,6 +574,8 @@ void SceneGraphContext::synchronize_scene_input_values_preserving(
     synchronized_runtime_pose_revision_ =
         authored_document.runtime_pose_revision();
     synchronized_scene_revision_ = authored_document.scene().revision();
+    synchronized_scene_pose_revision_ =
+        authored_document.scene().pose_revision();
     synchronized_coordinate_frame_revision_ =
         coordinate_frame_revision_;
 }
@@ -590,6 +597,8 @@ void SceneGraphContext::refresh_scene_inputs_impl(
         || synchronized_runtime_pose_revision_
             != authored_document.runtime_pose_revision()
         || synchronized_scene_revision_ != authored_document.scene().revision()
+        || synchronized_scene_pose_revision_
+            != authored_document.scene().pose_revision()
         || synchronized_coordinate_frame_revision_
             != coordinate_frame_revision_;
     if (!needs_sync) {
@@ -632,6 +641,8 @@ void SceneGraphContext::refresh_scene_inputs_impl(
     synchronized_runtime_pose_revision_ =
         authored_document.runtime_pose_revision();
     synchronized_scene_revision_ = authored_document.scene().revision();
+    synchronized_scene_pose_revision_ =
+        authored_document.scene().pose_revision();
     synchronized_coordinate_frame_revision_ =
         coordinate_frame_revision_;
     update_change_set(force_compatibility_scan);
@@ -691,6 +702,38 @@ std::size_t SceneGraphContext::hierarchy_signature() const
     for (const ComponentId id : components_.rigging().packed_locator_ids()) {
         signature ^= std::hash<std::uint64_t>{}(id.value)
             + static_cast<std::size_t>(0x9e3779b9)
+            + (signature << 6) + (signature >> 2);
+    }
+    const auto& scene_model = components_.document().scene();
+    signature ^= std::hash<std::uint64_t>{}(scene_model.revision())
+        + static_cast<std::size_t>(0x9e3779b9)
+        + (signature << 6) + (signature >> 2);
+    signature ^= std::hash<std::uint64_t>{}(scene_model.relation_revision())
+        + static_cast<std::size_t>(0x9e3779b9)
+        + (signature << 6) + (signature >> 2);
+    for (const auto& object : scene_model.objects()) {
+        signature ^= std::hash<std::uint64_t>{}(object.id)
+            + static_cast<std::size_t>(0x9e3779b9)
+            + (signature << 6) + (signature >> 2);
+        signature ^= std::hash<std::string>{}(object.name)
+            + static_cast<std::size_t>(0x9e3779b9)
+            + (signature << 6) + (signature >> 2);
+    }
+    for (const auto& relation : scene_model.object_parents()) {
+        signature ^= std::hash<std::uint64_t>{}(relation.child)
+            + (signature << 6) + (signature >> 2);
+        signature ^= std::hash<std::uint64_t>{}(relation.parent_id)
+            + (signature << 6) + (signature >> 2);
+        signature ^= std::hash<int>{}(
+                static_cast<int>(relation.parent_kind))
+            + (signature << 6) + (signature >> 2);
+        signature ^= std::hash<bool>{}(relation.inherit_translation)
+            + (signature << 6) + (signature >> 2);
+        signature ^= std::hash<bool>{}(relation.inherit_rotation)
+            + (signature << 6) + (signature >> 2);
+        signature ^= std::hash<bool>{}(relation.inherit_scale)
+            + (signature << 6) + (signature >> 2);
+        signature ^= std::hash<bool>{}(relation.enabled)
             + (signature << 6) + (signature >> 2);
     }
     return signature;
@@ -772,6 +815,8 @@ void SceneGraphContext::invalidate_evaluation_plan()
     compiled_evaluation_signature_ = 0;
     compiled_transform_hierarchy_plan_.reset();
     compiled_transform_hierarchy_signature_ = 0;
+    compiled_mixed_transform_hierarchy_plan_.reset();
+    compiled_mixed_transform_hierarchy_signature_ = 0;
     evaluation_plan_status_ = orlrig::EvaluationPlanStatus::Success;
     evaluation_order_conflicts_.clear();
 }
@@ -804,6 +849,18 @@ void hash_matrix(std::size_t* result, const glm::mat4& matrix)
             hash_value(result, matrix[column][row]);
         }
     }
+}
+
+bool same_matrix(const glm::mat4& left, const glm::mat4& right)
+{
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) {
+            if (left[column][row] != right[column][row]) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -855,14 +912,30 @@ void SceneGraphContext::update_change_set(bool force_compatibility_scan)
         authored_document.inventory_revision();
     const auto relation_revision =
         authored_document.relation_revision();
+    const auto& scene_model = authored_document.scene();
+    const auto scene_revision = scene_model.revision();
+    const auto scene_relation_revision = scene_model.relation_revision();
+    const auto scene_pose_revision = scene_model.pose_revision();
     const bool structural_change =
         (observed_inventory_revision_ != 0
             && observed_inventory_revision_ != inventory_revision)
         || (observed_relation_revision_ != 0
             && observed_relation_revision_ != relation_revision)
+        || (observed_scene_revision_ != 0
+            && observed_scene_revision_ != scene_revision)
+        || (observed_scene_relation_revision_ != 0
+            && observed_scene_relation_revision_
+                != scene_relation_revision)
         || journal.inventory_changed || journal.relations_changed;
     observed_inventory_revision_ = inventory_revision;
     observed_relation_revision_ = relation_revision;
+    observed_scene_revision_ = scene_revision;
+    observed_scene_relation_revision_ = scene_relation_revision;
+
+    const bool scene_pose_changed =
+        observed_scene_pose_revision_ != 0
+        && observed_scene_pose_revision_ != scene_pose_revision;
+    observed_scene_pose_revision_ = scene_pose_revision;
 
     if (structural_change) {
         mark_plan_invalidated();
@@ -889,6 +962,36 @@ void SceneGraphContext::update_change_set(bool force_compatibility_scan)
     append_unique(pending_changes_.joints, journal.joints);
     append_unique(pending_changes_.controllers, journal.controllers);
     append_unique(pending_changes_.locators, journal.locators);
+    bool scene_object_pose_changed = false;
+    if (structural_change) {
+        for (const auto& object : scene_model.objects()) {
+            if (std::find(
+                    pending_changes_.scene_objects.begin(),
+                    pending_changes_.scene_objects.end(), object.id)
+                == pending_changes_.scene_objects.end())
+            {
+                pending_changes_.scene_objects.push_back(object.id);
+            }
+            scene_object_pose_changed = true;
+        }
+    } else if (scene_pose_changed) {
+        for (const auto& object : scene_model.objects()) {
+            const auto previous =
+                scene_object_pose_snapshots_.find(object.id);
+            if (previous == scene_object_pose_snapshots_.end()
+                || !same_matrix(previous->second, object.evaluated_model))
+            {
+                scene_object_pose_changed = true;
+                if (std::find(
+                        pending_changes_.scene_objects.begin(),
+                        pending_changes_.scene_objects.end(), object.id)
+                    == pending_changes_.scene_objects.end())
+                {
+                    pending_changes_.scene_objects.push_back(object.id);
+                }
+            }
+        }
+    }
 
     const auto document_revision = authored_document.revision();
     const auto runtime_pose_revision =
@@ -940,10 +1043,19 @@ void SceneGraphContext::update_change_set(bool force_compatibility_scan)
         // complete scene on clean evaluation frames.
         pose_snapshots_ = capture_pose_snapshot();
     }
+    if (structural_change || scene_pose_changed
+        || scene_object_pose_snapshots_.empty())
+    {
+        scene_object_pose_snapshots_.clear();
+        for (const auto& object : scene_model.objects()) {
+            scene_object_pose_snapshots_.emplace(
+                object.id, object.evaluated_model);
+        }
+    }
 
     const bool authored_pose_change = !journal.joints.empty()
         || !journal.controllers.empty() || !journal.locators.empty()
-        || compatibility_pose_changed;
+        || compatibility_pose_changed || scene_object_pose_changed;
     if (authored_pose_change)
     {
         ++pose_revision_;
@@ -960,6 +1072,33 @@ void SceneGraphContext::update_change_set(bool force_compatibility_scan)
 void SceneGraphContext::acknowledge_pose_changes()
 {
     pose_snapshots_ = capture_pose_snapshot();
+    scene_object_pose_snapshots_.clear();
+    for (const auto& object :
+         components_.document().scene().objects())
+    {
+        scene_object_pose_snapshots_.emplace(
+            object.id, object.evaluated_model);
+    }
+    // Solver writeback updates the neutral scene after the synchronization
+    // pass that prepared the current frame. Advance the observed revisions
+    // here so the next clean eval tick does not reinterpret our own
+    // writeback as a fresh external pose edit.
+    const auto& document = components_.document();
+    synchronized_scene_revision_ = document.scene().revision();
+    synchronized_scene_pose_revision_ =
+        document.scene().pose_revision();
+    observed_scene_revision_ = synchronized_scene_revision_;
+    observed_scene_relation_revision_ =
+        document.scene().relation_revision();
+    observed_scene_pose_revision_ = synchronized_scene_pose_revision_;
+    synchronized_runtime_pose_revision_ =
+        document.runtime_pose_revision();
+    synchronized_authoring_input_revision_ =
+        document.authoring_input_revision();
+    observed_runtime_pose_revision_ =
+        synchronized_runtime_pose_revision_;
+    observed_authoring_input_revision_ =
+        synchronized_authoring_input_revision_;
 }
 
 void SceneGraphContext::begin_pose_session()
@@ -1073,6 +1212,9 @@ bool SceneGraphContext::ensure_evaluation_plan(
     if (!ensure_hierarchy_plan(error)) {
         return false;
     }
+    if (!ensure_mixed_transform_hierarchy_plan(error)) {
+        return false;
+    }
     const auto signature = evaluation_signature(stage);
     if (compiled_evaluation_plan_ != nullptr
         && compiled_evaluation_signature_ == signature)
@@ -1083,7 +1225,16 @@ bool SceneGraphContext::ensure_evaluation_plan(
         stage_graph(stage), registry_, components_.rigging(),
         *compiled_hierarchy_plan,
         compiled_transform_hierarchy_plan_
-            ? &*compiled_transform_hierarchy_plan_ : nullptr);
+            ? &*compiled_transform_hierarchy_plan_ : nullptr,
+        compiled_mixed_transform_hierarchy_plan_
+            ? &*compiled_mixed_transform_hierarchy_plan_ : nullptr,
+        [&] {
+            std::map<std::string, std::uint64_t> objects;
+            for (const auto& object : document().scene().objects()) {
+                objects.emplace(object.name, object.id);
+            }
+            return objects;
+        }());
     if (!result.plan.has_value() || !result.errors.empty()
         || !result.order_conflicts.empty()) {
         std::atomic_store(&compiled_evaluation_plan_,
@@ -1228,6 +1379,120 @@ bool SceneGraphContext::ensure_transform_hierarchy_plan(
     return true;
 }
 
+bool SceneGraphContext::ensure_mixed_transform_hierarchy_plan(
+    std::string* error)
+{
+    if (!compiled_hierarchy_plan.has_value()
+        && !ensure_hierarchy_plan(error))
+    {
+        return false;
+    }
+    const auto signature = hierarchy_signature();
+    if (compiled_mixed_transform_hierarchy_plan_.has_value()
+        && compiled_mixed_transform_hierarchy_signature_ == signature)
+    {
+        return true;
+    }
+
+    std::vector<orlrig::MixedTransformNodeSpec> specs;
+    const auto joint_ids = components_.rigging().packed_joint_ids();
+    const auto joints = components_.rigging().packed_joints();
+    specs.reserve(
+        joint_ids.size()
+        + components_.rigging().packed_locator_ids().size()
+        + components_.document().scene().objects().size());
+
+    for (std::size_t index = 0;
+         index < joint_ids.size() && index < joints.size();
+         ++index)
+    {
+        orlrig::MixedTransformNodeSpec spec;
+        spec.key = {
+            orlrig::TransformNodeKind::Joint, joint_ids[index].value};
+        if (joints[index].parent >= 0
+            && static_cast<std::size_t>(joints[index].parent)
+                < joint_ids.size())
+        {
+            spec.parent = orlrig::TransformNodeKey{
+                orlrig::TransformNodeKind::Joint,
+                joint_ids[static_cast<std::size_t>(
+                    joints[index].parent)].value};
+        }
+        specs.push_back(spec);
+    }
+
+    const auto locator_ids = components_.rigging().packed_locator_ids();
+    for (const ComponentId id : locator_ids) {
+        orlrig::MixedTransformNodeSpec spec;
+        spec.key = {orlrig::TransformNodeKind::Locator, id.value};
+        if (const auto* relation =
+                components_.rigging().transform_parent(id);
+            relation != nullptr && relation->enabled
+                && relation->parent_kind != orlrig::TransformParentKind::World)
+        {
+            spec.local_offset = relation->local_offset;
+            spec.inherit_translation = relation->inherit_translation;
+            spec.inherit_rotation = relation->inherit_rotation;
+            spec.inherit_scale = relation->inherit_scale;
+            spec.parent = orlrig::TransformNodeKey{
+                relation->parent_kind == orlrig::TransformParentKind::Joint
+                    ? orlrig::TransformNodeKind::Joint
+                    : orlrig::TransformNodeKind::Locator,
+                relation->parent.value};
+        }
+        specs.push_back(spec);
+    }
+
+    const auto& scene_model = components_.document().scene();
+    for (const auto& object : scene_model.objects()) {
+        orlrig::MixedTransformNodeSpec spec;
+        spec.key = {
+            orlrig::TransformNodeKind::SceneObject, object.id};
+        if (const auto* relation = scene_model.object_parent(object.id);
+            relation != nullptr && relation->enabled
+                && relation->parent_kind
+                    != viewer_core::SceneObjectParentKind::World)
+        {
+            spec.local_offset = relation->local_offset;
+            spec.inherit_translation = relation->inherit_translation;
+            spec.inherit_rotation = relation->inherit_rotation;
+            spec.inherit_scale = relation->inherit_scale;
+            orlrig::TransformNodeKind parent_kind =
+                orlrig::TransformNodeKind::SceneObject;
+            if (relation->parent_kind
+                == viewer_core::SceneObjectParentKind::Joint)
+            {
+                parent_kind = orlrig::TransformNodeKind::Joint;
+            } else if (relation->parent_kind
+                == viewer_core::SceneObjectParentKind::Locator)
+            {
+                parent_kind = orlrig::TransformNodeKind::Locator;
+            }
+            spec.parent = orlrig::TransformNodeKey{
+                parent_kind, relation->parent_id};
+        }
+        specs.push_back(spec);
+    }
+
+    const auto result =
+        orlrig::compile_mixed_transform_hierarchy_plan(
+            std::move(specs), topology_revision_,
+            scene_model.relation_revision()
+                ^ components_.rigging().relation_revision());
+    if (!result) {
+        compiled_mixed_transform_hierarchy_plan_.reset();
+        compiled_mixed_transform_hierarchy_signature_ = 0;
+        std::string message = "Mixed transform hierarchy compilation failed";
+        for (const auto& detail : result.errors) {
+            message += ": " + detail;
+        }
+        return set_error(error, std::move(message));
+    }
+    compiled_mixed_transform_hierarchy_plan_ = result.plan;
+    compiled_mixed_transform_hierarchy_signature_ = signature;
+    return true;
+}
+
 bool SceneGraphContext::apply_transform_hierarchy(std::string* error)
 {
     return apply_transform_hierarchy_preserving({}, error);
@@ -1237,40 +1502,107 @@ bool SceneGraphContext::apply_transform_hierarchy_preserving(
     const std::vector<ComponentId>& preserve_locators,
     std::string* error)
 {
-    if (!ensure_hierarchy_plan(error)
-        || !compiled_transform_hierarchy_plan_.has_value())
+    if (!ensure_mixed_transform_hierarchy_plan(error)
+        || !compiled_mixed_transform_hierarchy_plan_.has_value())
     {
         return false;
     }
-    std::vector<glm::mat4> joint_world;
-    std::vector<glm::mat4> locator_world;
-    if (!orlrig::evaluate_transform_hierarchy(
-            *compiled_transform_hierarchy_plan_,
-            *compiled_hierarchy_plan,
-            components_.rigging(), preserve_locators,
-            &joint_world, &locator_world, error))
+    const auto& plan = *compiled_mixed_transform_hierarchy_plan_;
+    std::vector<glm::mat4> local_matrices(
+        plan.nodes.size(), glm::mat4{1.0f});
+    std::vector<orlrig::TransformNodeKey> preserve_keys;
+    preserve_keys.reserve(preserve_locators.size());
+    for (const ComponentId id : preserve_locators) {
+        preserve_keys.push_back({
+            orlrig::TransformNodeKind::Locator, id.value});
+    }
+    auto& scene_model = components_.document().scene();
+    for (std::size_t index = 0; index < plan.nodes.size(); ++index) {
+        const auto& node = plan.nodes[index];
+        switch (node.key.kind) {
+        case orlrig::TransformNodeKind::Joint: {
+            const auto* joint = components_.rigging().joint(
+                ComponentId{node.key.value});
+            if (joint == nullptr) {
+                return set_error(error,
+                    "Mixed transform joint input is unavailable");
+            }
+            local_matrices[index] = orlrig::joint_local_matrix(*joint);
+            break;
+        }
+        case orlrig::TransformNodeKind::Locator: {
+            const ComponentId id{node.key.value};
+            const auto* locator = components_.rigging().locator(id);
+            if (locator == nullptr) {
+                return set_error(error,
+                    "Mixed transform locator input is unavailable");
+            }
+            const auto* relation =
+                components_.rigging().transform_parent(id);
+            const bool parented = relation != nullptr && relation->enabled
+                && relation->parent_kind
+                    != orlrig::TransformParentKind::World;
+            local_matrices[index] = parented
+                ? glm::mat4{1.0f} : locator->xform;
+            break;
+        }
+        case orlrig::TransformNodeKind::SceneObject: {
+            const auto* object = scene_model.find_object(node.key.value);
+            if (object == nullptr) {
+                return set_error(error,
+                    "Mixed transform scene-object input is unavailable");
+            }
+            local_matrices[index] = object->model;
+            break;
+        }
+        }
+    }
+
+    std::vector<glm::mat4> world_matrices;
+    if (!orlrig::evaluate_mixed_transform_hierarchy(
+            plan, local_matrices, preserve_keys,
+            &world_matrices, error))
     {
         return false;
     }
-    const auto locator_ids = components_.rigging().packed_locator_ids();
-    if (locator_ids.size() != locator_world.size()) {
-        return set_error(error,
-            "Transform hierarchy locator output count is inconsistent");
-    }
-    for (std::size_t index = 0; index < locator_ids.size(); ++index) {
-        if (std::find(
-                preserve_locators.begin(),
-                preserve_locators.end(), locator_ids[index])
-            != preserve_locators.end())
-        {
+    for (std::size_t index = 0; index < plan.nodes.size(); ++index) {
+        const auto& node = plan.nodes[index];
+        const bool preserved = std::find(
+            preserve_keys.begin(), preserve_keys.end(), node.key)
+            != preserve_keys.end();
+        if (preserved) {
             continue;
         }
-        auto* locator = components_.rigging().locator(locator_ids[index]);
-        if (locator == nullptr) {
-            return set_error(error,
-                "Transform hierarchy locator output is unavailable");
+        switch (node.key.kind) {
+        case orlrig::TransformNodeKind::Joint:
+            break;
+        case orlrig::TransformNodeKind::Locator:
+            if (auto* locator = components_.rigging().locator(
+                    ComponentId{node.key.value});
+                locator != nullptr)
+            {
+                locator->xform = world_matrices[index];
+            }
+            break;
+        case orlrig::TransformNodeKind::SceneObject: {
+            const auto object_id =
+                static_cast<viewer_core::SceneObjectId>(node.key.value);
+            auto* object = scene_model.find_object(object_id);
+            if (object == nullptr
+                || !components_.document().scene().set_object_evaluated_model(
+                    object_id, world_matrices[index]))
+            {
+                return set_error(error,
+                    "Mixed transform scene-object writeback failed");
+            }
+            if (auto* render_object = scene_.find_object(object->name);
+                render_object != nullptr)
+            {
+                render_object->model = world_matrices[index];
+            }
+            break;
         }
-        locator->xform = locator_world[index];
+        }
     }
     return true;
 }
@@ -1561,6 +1893,11 @@ bool SceneGraphContext::commit_scene_writes(
     bool host_readback_complete, std::string* error)
 {
     if (!scene_inputs_.commit_joints(host_readback_complete, error)) {
+        return false;
+    }
+    if (!scene_inputs_.commit_mesh_transforms(
+            host_readback_complete, error))
+    {
         return false;
     }
     // CPU / host-readback solver results publish the shared joints buffer as

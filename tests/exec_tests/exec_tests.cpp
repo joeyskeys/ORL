@@ -109,7 +109,7 @@ TEST_CASE("CPU execution walks joint topology through handles",
     };
     joints[1].parent = 0;
     orlrig::HandleViewContext context{
-        {joints, 2, sizeof(orlrig::Joint), true}, {}, 9};
+        {joints, 2, sizeof(orlrig::Joint), true}, {}, {}, 9};
     REQUIRE(execution.bind_handle_view_context(context));
     const auto handle_type =
         orlcomp::HandleTypeIdFor("orlrig::joint_handle");
@@ -247,7 +247,7 @@ TEST_CASE("CPU execution binds storage-backed Joint views",
     joint.parent = 7;
     joint.translation[0] = 1.0;
     orlrig::HandleViewContext context{
-        {&joint, 1, sizeof(orlrig::Joint), true}, {}, 1};
+        {&joint, 1, sizeof(orlrig::Joint), true}, {}, {}, 1};
     REQUIRE(execution.bind_handle_view_context(context));
     REQUIRE(execution.bind_handle("value", HandleValue{
         orlcomp::HandleTypeIdFor("orlrig::joint_handle"), 0}));
@@ -638,10 +638,11 @@ TEST_CASE("orlexec exposes packed rig buffers through solver context",
         controller, sizeof(controller));
 
     const orlrig::SolverContext context{
-        1, 1, 1,
+        1, 1, 1, 0,
         static_cast<std::int64_t>(joints_offset),
         static_cast<std::int64_t>(controllers_offset),
-        static_cast<std::int64_t>(locators_offset)};
+        static_cast<std::int64_t>(locators_offset),
+        0};
     std::memcpy(storage.data(), &context, sizeof(context));
 
     auto execution = OrlExecution::Create(program, Backend::Cpu);
@@ -685,10 +686,11 @@ TEST_CASE("orlexec keeps typed and direct solver state in one CUDA arena",
         static_cast<std::byte*>(storage.data()) + joints_offset,
         &joint, sizeof(joint));
     const orlrig::SolverContext context{
-        1, 0, 0,
+        1, 0, 0, 0,
         static_cast<std::int64_t>(joints_offset),
         static_cast<std::int64_t>(locators_offset),
-        static_cast<std::int64_t>(locators_offset)};
+        static_cast<std::int64_t>(locators_offset),
+        0};
     std::memcpy(storage.data(), &context, sizeof(context));
     const auto handle_type =
         orlcomp::HandleTypeIdFor("orlrig::joint_handle");
@@ -697,9 +699,11 @@ TEST_CASE("orlexec keeps typed and direct solver state in one CUDA arena",
             1, orlrig::kJointStride, true},
         {static_cast<std::byte*>(storage.data()) + locators_offset,
             0, orlrig::kLocatorStride, false},
+        {},
         1,
         storage.version(),
-        storage.version()};
+        storage.version(),
+        0};
 
     const auto bind = [&](OrlExecution& execution) {
         REQUIRE(execution.bind_solver_context(PackedBufferView{
@@ -785,6 +789,8 @@ TEST_CASE("orlexec shares a published typed-handle device arena",
     orlrig::HandleViewContext producer_context{
         {&joint, 1, orlrig::kJointStride, true},
         {},
+        {},
+        1,
         1,
         1,
         1,
@@ -803,6 +809,8 @@ TEST_CASE("orlexec shares a published typed-handle device arena",
         {&joint, 1, orlrig::kJointStride, true,
             published->device_ptr, published->bytes},
         {},
+        {},
+        1,
         1,
         1,
         1,
@@ -857,10 +865,11 @@ TEST_CASE("orlexec shares published mixed solver state across executions",
         static_cast<std::byte*>(storage.data()) + joints_offset,
         &joint, sizeof(joint));
     const orlrig::SolverContext context{
-        1, 0, 0,
+        1, 0, 0, 0,
         static_cast<std::int64_t>(joints_offset),
         static_cast<std::int64_t>(locators_offset),
-        static_cast<std::int64_t>(locators_offset)};
+        static_cast<std::int64_t>(locators_offset),
+        0};
     std::memcpy(storage.data(), &context, sizeof(context));
     const auto type_id =
         orlcomp::HandleTypeIdFor("orlrig::joint_handle");
@@ -876,9 +885,11 @@ TEST_CASE("orlexec shares published mixed solver state across executions",
         {static_cast<std::byte*>(storage.data()) + joints_offset,
             1, orlrig::kJointStride, true},
         {},
+        {},
         1,
         storage.version(),
         storage.version(),
+        0,
     };
     REQUIRE(producer.bind_solver_context(PackedBufferView{
         storage.data(), storage.byte_size(), 0,
@@ -902,9 +913,11 @@ TEST_CASE("orlexec shares published mixed solver state across executions",
             1, orlrig::kJointStride, true,
             device_joints->device_ptr, device_joints->bytes},
         {},
+        {},
         1,
         storage.version(),
         storage.version(),
+        0,
     };
     REQUIRE(consumer.bind_device_buffer(
         orlcomp::kSolverContextParameterName,
@@ -1106,10 +1119,11 @@ TEST_CASE("orlexec keeps a persistent packed arena after locator host edit",
         pole_xform, sizeof(pole_xform));
 
     const auto solver_context = orlrig::SolverContext{
-        3, 0, 2,
+        3, 0, 2, 0,
         static_cast<std::int64_t>(joints_offset),
         0,
-        static_cast<std::int64_t>(locators_offset)};
+        static_cast<std::int64_t>(locators_offset),
+        0};
     auto* storage_data = storage.data();
     std::memcpy(storage_data, &solver_context,
         sizeof(solver_context));
@@ -1138,9 +1152,11 @@ TEST_CASE("orlexec keeps a persistent packed arena after locator host edit",
     orlrig::HandleViewContext first_context{
         {joint_bytes, 3, orlrig::kJointStride, true},
         {locator_bytes, 2, orlrig::kLocatorStride, true},
+        {},
         1,
         storage.version(),
         storage.version(),
+        0,
     };
     bind(execution, first_context);
     REQUIRE(execution.evaluate_device());
@@ -1156,9 +1172,11 @@ TEST_CASE("orlexec keeps a persistent packed arena after locator host edit",
     orlrig::HandleViewContext second_context{
         {joint_bytes, 3, orlrig::kJointStride, true},
         {locator_bytes, 2, orlrig::kLocatorStride, true},
+        {},
         1,
         edited_version,
         edited_version,
+        0,
     };
     REQUIRE(execution.bind_persistent_packed_arena(PackedBufferView{
         storage_data, storage.byte_size(), 0,

@@ -38,6 +38,7 @@ Commands* g_commands = nullptr;
 viewer_headless::Session* g_session = nullptr;
 bool g_module_registered = false;
 EmbeddedLiveControlCallbacks* g_live_control_callbacks = nullptr;
+EmbeddedViewportCaptureCallbacks* g_viewport_capture_callbacks = nullptr;
 
 struct ModuleState {
     Commands* commands = nullptr;
@@ -517,6 +518,60 @@ Commands* require_commands(PyObject* self) {
             "Embedded ORL Python module is not attached to a session");
     }
     return commands;
+}
+
+viewer_headless::Session* require_session(PyObject* self) {
+    auto* state = module_state(self);
+    if (state == nullptr || state->session == nullptr) {
+        PyErr_SetString(
+            PyExc_RuntimeError,
+            "Embedded ORL Python module is not attached to a session");
+        return nullptr;
+    }
+    return state->session;
+}
+
+std::optional<viewer_core::SceneObjectId>
+parse_scene_object_id(
+    viewer_headless::Session& session, PyObject* selector)
+{
+    if (PyUnicode_Check(selector)) {
+        const char* name = PyUnicode_AsUTF8(selector);
+        if (name == nullptr) {
+            return std::nullopt;
+        }
+        const auto* object = session.document().scene().find_object(name);
+        return object == nullptr
+            ? std::nullopt
+            : std::optional<viewer_core::SceneObjectId>{object->id};
+    }
+    if (PyLong_Check(selector)) {
+        const auto id = PyLong_AsUnsignedLongLong(selector);
+        if (PyErr_Occurred()) {
+            return std::nullopt;
+        }
+        const auto* object = session.document().scene().find_object(
+            static_cast<viewer_core::SceneObjectId>(id));
+        return object == nullptr
+            ? std::nullopt
+            : std::optional<viewer_core::SceneObjectId>{object->id};
+    }
+    PyErr_SetString(
+        PyExc_TypeError,
+        "scene object selector must be a name or numeric stable ID");
+    return std::nullopt;
+}
+
+PyObject* scene_object_result(
+    viewer_headless::Session& session,
+    viewer_core::SceneObjectId id)
+{
+    const auto value = session.get_scene_object(id);
+    if (!value.has_value()) {
+        return runtime_error("Scene object was not found");
+    }
+    return query_value_to_python(
+        viewer_core::to_query_value(*value));
 }
 
 PyObject* py_new_project(PyObject* self, PyObject*) {
@@ -1028,6 +1083,253 @@ PyObject* py_get_scene_objects(PyObject* self, PyObject*) {
         Py_DECREF(value);
     }
     return result;
+}
+
+PyObject* py_get_scene_object(
+    PyObject* self, PyObject* args, PyObject* kwargs)
+{
+    PyObject* selector = nullptr;
+    static const char* keywords[] = {"object", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "O:get_scene_object",
+            const_cast<char**>(keywords), &selector))
+    {
+        return nullptr;
+    }
+    auto* session = require_session(self);
+    if (session == nullptr) {
+        return nullptr;
+    }
+    const auto id = parse_scene_object_id(*session, selector);
+    if (!id.has_value()) {
+        if (!PyErr_Occurred()) {
+            return runtime_error("Scene object was not found");
+        }
+        return nullptr;
+    }
+    return scene_object_result(*session, *id);
+}
+
+PyObject* py_set_scene_object_transform(
+    PyObject* self, PyObject* args, PyObject* kwargs)
+{
+    PyObject* selector = nullptr;
+    PyObject* matrix = nullptr;
+    int local = 0;
+    static const char* keywords[] = {
+        "object", "matrix", "local", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "OO|p:set_scene_object_transform",
+            const_cast<char**>(keywords),
+            &selector, &matrix, &local))
+    {
+        return nullptr;
+    }
+    auto* session = require_session(self);
+    if (session == nullptr) {
+        return nullptr;
+    }
+    const auto id = parse_scene_object_id(*session, selector);
+    if (!id.has_value()) {
+        if (!PyErr_Occurred()) {
+            return runtime_error("Scene object was not found");
+        }
+        return nullptr;
+    }
+    glm::mat4 value{1.0f};
+    if (!parse_mat4(matrix, value)) {
+        return nullptr;
+    }
+    std::string error;
+    const bool ok = local
+        ? session->set_scene_object_local_transform(*id, value, &error)
+        : session->set_scene_object_world_transform(*id, value, &error);
+    if (!ok) {
+        return runtime_error(error);
+    }
+    return scene_object_result(*session, *id);
+}
+
+PyObject* py_set_scene_object_solver_participates(
+    PyObject* self, PyObject* args, PyObject* kwargs)
+{
+    PyObject* selector = nullptr;
+    int participates = 1;
+    static const char* keywords[] = {
+        "object", "participates", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "O|p:set_scene_object_solver_participates",
+            const_cast<char**>(keywords),
+            &selector, &participates))
+    {
+        return nullptr;
+    }
+    auto* session = require_session(self);
+    if (session == nullptr) {
+        return nullptr;
+    }
+    const auto id = parse_scene_object_id(*session, selector);
+    if (!id.has_value()) {
+        if (!PyErr_Occurred()) {
+            return runtime_error("Scene object was not found");
+        }
+        return nullptr;
+    }
+    std::string error;
+    if (!session->set_scene_object_solver_participates(
+            *id, participates != 0, &error))
+    {
+        return runtime_error(error);
+    }
+    return scene_object_result(*session, *id);
+}
+
+PyObject* py_set_scene_object_parent(
+    PyObject* self, PyObject* args, PyObject* kwargs)
+{
+    PyObject* child_selector = nullptr;
+    PyObject* parent_selector = Py_None;
+    const char* parent_kind = "world";
+    PyObject* local_offset = nullptr;
+    int maintain_world = 1;
+    int inherit_translation = 1;
+    int inherit_rotation = 1;
+    int inherit_scale = 1;
+    static const char* keywords[] = {
+        "child", "parent", "parent_kind", "local_offset",
+        "maintain_world", "inherit_translation", "inherit_rotation",
+        "inherit_scale", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "O|OsOpppp:set_scene_object_parent",
+            const_cast<char**>(keywords), &child_selector,
+            &parent_selector, &parent_kind, &local_offset,
+            &maintain_world, &inherit_translation,
+            &inherit_rotation, &inherit_scale))
+    {
+        return nullptr;
+    }
+    auto* session = require_session(self);
+    if (session == nullptr) {
+        return nullptr;
+    }
+    const auto child = parse_scene_object_id(*session, child_selector);
+    if (!child.has_value()) {
+        if (!PyErr_Occurred()) {
+            return runtime_error("Scene object child was not found");
+        }
+        return nullptr;
+    }
+    std::string kind{parent_kind == nullptr ? "world" : parent_kind};
+    for (char& value : kind) {
+        value = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(value)));
+    }
+    viewer_core::SceneObjectParentRelation relation;
+    relation.child = *child;
+    if (kind == "world" || kind.empty()) {
+        relation.parent_kind = viewer_core::SceneObjectParentKind::World;
+    } else if (kind == "scene_object" || kind == "object") {
+        relation.parent_kind =
+            viewer_core::SceneObjectParentKind::SceneObject;
+        const auto parent = parse_scene_object_id(
+            *session, parent_selector);
+        if (!parent.has_value()) {
+            if (!PyErr_Occurred()) {
+                return runtime_error("Scene object parent was not found");
+            }
+            return nullptr;
+        }
+        relation.parent_id = *parent;
+    } else if (kind == "joint" || kind == "locator") {
+        if (!PyUnicode_Check(parent_selector)
+            && !PyLong_Check(parent_selector))
+        {
+            PyErr_SetString(
+                PyExc_TypeError,
+                "component parent must be a name or numeric ID");
+            return nullptr;
+        }
+        const orlrig::Component* component = nullptr;
+        if (PyUnicode_Check(parent_selector)) {
+            const char* name = PyUnicode_AsUTF8(parent_selector);
+            if (name != nullptr) {
+                component =
+                    session->document().components().find(name);
+            }
+        } else {
+            const auto id = PyLong_AsUnsignedLongLong(parent_selector);
+            if (PyErr_Occurred()) {
+                return nullptr;
+            }
+            component = session->document().components().find(
+                ComponentId{static_cast<std::uint64_t>(id)});
+        }
+        if (component == nullptr
+            || (kind == "joint"
+                && component->kind != orlrig::ComponentKind::Joint)
+            || (kind == "locator"
+                && component->kind != orlrig::ComponentKind::Locator))
+        {
+            return runtime_error(
+                "Component parent was not found or has the wrong kind");
+        }
+        relation.parent_kind = kind == "joint"
+            ? viewer_core::SceneObjectParentKind::Joint
+            : viewer_core::SceneObjectParentKind::Locator;
+        relation.parent_id = component->id.value;
+    } else {
+        return runtime_error(
+            "parent_kind must be world, joint, locator, or scene_object");
+    }
+    if (local_offset != nullptr && local_offset != Py_None) {
+        if (!parse_mat4(local_offset, relation.local_offset)) {
+            return nullptr;
+        }
+    }
+    relation.inherit_translation = inherit_translation != 0;
+    relation.inherit_rotation = inherit_rotation != 0;
+    relation.inherit_scale = inherit_scale != 0;
+    std::string error;
+    if (!session->set_scene_object_parent(
+            *child, relation, maintain_world != 0, &error))
+    {
+        return runtime_error(error);
+    }
+    return scene_object_result(*session, *child);
+}
+
+PyObject* py_clear_scene_object_parent(
+    PyObject* self, PyObject* args, PyObject* kwargs)
+{
+    PyObject* selector = nullptr;
+    int maintain_world = 1;
+    static const char* keywords[] = {
+        "object", "maintain_world", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "O|p:clear_scene_object_parent",
+            const_cast<char**>(keywords),
+            &selector, &maintain_world))
+    {
+        return nullptr;
+    }
+    auto* session = require_session(self);
+    if (session == nullptr) {
+        return nullptr;
+    }
+    const auto id = parse_scene_object_id(*session, selector);
+    if (!id.has_value()) {
+        if (!PyErr_Occurred()) {
+            return runtime_error("Scene object was not found");
+        }
+        return nullptr;
+    }
+    std::string error;
+    if (!session->clear_scene_object_parent(
+            *id, maintain_world != 0, &error))
+    {
+        return runtime_error(error);
+    }
+    return scene_object_result(*session, *id);
 }
 
 PyObject* py_get_graph(
@@ -1832,6 +2134,57 @@ PyObject* py_live_control_status(PyObject*, PyObject*) {
     return live_endpoint_dict(endpoint, available, running);
 }
 
+PyObject* py_capture_viewport(PyObject*, PyObject*) {
+    auto* callbacks = g_viewport_capture_callbacks;
+    if (callbacks == nullptr || !callbacks->capture) {
+        return runtime_error(
+            "Viewport capture is not connected to the current viewer");
+    }
+
+    EmbeddedViewportCapture capture;
+    std::string error;
+    if (!callbacks->capture(capture, &error)) {
+        return runtime_error(
+            error.empty() ? "Unable to capture the current viewport" : error);
+    }
+
+    PyObject* result = PyDict_New();
+    if (result == nullptr) {
+        return nullptr;
+    }
+    const auto add = [&](const char* key, PyObject* value) {
+        if (value == nullptr || PyDict_SetItemString(result, key, value) != 0) {
+            Py_XDECREF(value);
+            return false;
+        }
+        Py_DECREF(value);
+        return true;
+    };
+    if (!add("width", PyLong_FromUnsignedLong(capture.width))
+        || !add("height", PyLong_FromUnsignedLong(capture.height))
+        || !add(
+            "bytes_per_pixel",
+            PyLong_FromUnsignedLong(capture.bytes_per_pixel))
+        || !add("row_pitch", PyLong_FromUnsignedLong(capture.row_pitch))
+        || !add("format", PyUnicode_FromString(capture.format.c_str()))
+        || !add(
+            "native_format",
+            PyLong_FromUnsignedLong(capture.native_format))
+        || !add(
+            "frame_serial",
+            PyLong_FromUnsignedLongLong(capture.frame_serial))
+        || !add(
+            "pixels",
+            PyBytes_FromStringAndSize(
+                reinterpret_cast<const char*>(capture.pixels.data()),
+                static_cast<Py_ssize_t>(capture.pixels.size()))))
+    {
+        Py_DECREF(result);
+        return nullptr;
+    }
+    return result;
+}
+
 PyMethodDef module_methods[] = {
     {"start_live_control",
         reinterpret_cast<PyCFunction>(py_start_live_control),
@@ -1841,6 +2194,8 @@ PyMethodDef module_methods[] = {
         "Stop the local live-control bridge."},
     {"live_control_status", py_live_control_status, METH_NOARGS,
         "Return local live-control availability and endpoint metadata."},
+    {"capture_viewport", py_capture_viewport, METH_NOARGS,
+        "Return raw pixels from the most recently completed viewport frame."},
     {"new_project", py_new_project, METH_NOARGS,
         "Reset the shared GUI document."},
     {"save", py_save, METH_VARARGS, "Save the shared project."},
@@ -1888,6 +2243,28 @@ PyMethodDef module_methods[] = {
         "Return scene meshes and optional mesh arrays."},
     {"get_scene_objects", py_get_scene_objects, METH_NOARGS,
         "Return scene objects and model matrices."},
+    {"get_scene_object",
+        reinterpret_cast<PyCFunction>(py_get_scene_object),
+        METH_VARARGS | METH_KEYWORDS,
+        "Return one scene object by name or stable ID."},
+    {"set_scene_object_transform",
+        reinterpret_cast<PyCFunction>(py_set_scene_object_transform),
+        METH_VARARGS | METH_KEYWORDS,
+        "Set a scene object world or local transform."},
+    {"set_scene_object_solver_participates",
+        reinterpret_cast<PyCFunction>(
+            py_set_scene_object_solver_participates),
+        METH_VARARGS | METH_KEYWORDS,
+        "Enable or disable typed solver-handle participation for a scene "
+        "object."},
+    {"set_scene_object_parent",
+        reinterpret_cast<PyCFunction>(py_set_scene_object_parent),
+        METH_VARARGS | METH_KEYWORDS,
+        "Set a typed scene object parent relation."},
+    {"clear_scene_object_parent",
+        reinterpret_cast<PyCFunction>(py_clear_scene_object_parent),
+        METH_VARARGS | METH_KEYWORDS,
+        "Clear a scene object parent relation."},
     {"get_graph",
         reinterpret_cast<PyCFunction>(py_get_graph),
         METH_VARARGS | METH_KEYWORDS,
@@ -2177,6 +2554,7 @@ bool EmbeddedPythonHost::initialize(std::string* error) {
     g_commands = &commands_;
     g_session = session_;
     g_live_control_callbacks = &live_control_callbacks_;
+    g_viewport_capture_callbacks = &viewport_capture_callbacks_;
     if (!g_module_registered) {
         if (PyImport_AppendInittab(
                 "orlviewer_live", &PyInit_orlviewer_live) == -1)
@@ -2184,6 +2562,7 @@ bool EmbeddedPythonHost::initialize(std::string* error) {
             g_commands = nullptr;
             g_session = nullptr;
             g_live_control_callbacks = nullptr;
+            g_viewport_capture_callbacks = nullptr;
             if (error != nullptr) {
                 *error = "Unable to register the embedded ORL Python module";
             }
@@ -2196,6 +2575,7 @@ bool EmbeddedPythonHost::initialize(std::string* error) {
         g_commands = nullptr;
         g_session = nullptr;
         g_live_control_callbacks = nullptr;
+        g_viewport_capture_callbacks = nullptr;
         if (error != nullptr) {
             *error = "Unable to initialize CPython";
         }
@@ -2287,6 +2667,15 @@ void EmbeddedPythonHost::set_live_control_callbacks(
     }
 }
 
+void EmbeddedPythonHost::set_viewport_capture_callbacks(
+    EmbeddedViewportCaptureCallbacks callbacks)
+{
+    viewport_capture_callbacks_ = std::move(callbacks);
+    if (initialized_) {
+        g_viewport_capture_callbacks = &viewport_capture_callbacks_;
+    }
+}
+
 void EmbeddedPythonHost::shutdown() {
     if (!initialized_) {
         return;
@@ -2306,6 +2695,9 @@ void EmbeddedPythonHost::shutdown() {
     g_session = nullptr;
     if (g_live_control_callbacks == &live_control_callbacks_) {
         g_live_control_callbacks = nullptr;
+    }
+    if (g_viewport_capture_callbacks == &viewport_capture_callbacks_) {
+        g_viewport_capture_callbacks = nullptr;
     }
     Py_FinalizeEx();
 }

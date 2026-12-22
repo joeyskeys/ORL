@@ -3,6 +3,7 @@
 #include <utility>
 
 #include <catch2/catch_test_macros.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 
 #include "embedded_python.hpp"
 
@@ -11,6 +12,11 @@ TEST_CASE("embedded Python uses the shared semantic document",
 {
     ORL::viewer_headless::Session session;
     auto& document = session.document();
+    REQUIRE(document.scene().add_mesh({"body", {}, {}}));
+    REQUIRE(document.scene().add_object(
+        "body_object", "body",
+        glm::translate(glm::mat4{1.0f}, glm::vec3{1.0f, 2.0f, 3.0f}))
+        != 0);
     ORL::python::EmbeddedPythonHost host(session);
     std::string error;
     REQUIRE(host.initialize(&error));
@@ -22,9 +28,21 @@ TEST_CASE("embedded Python uses the shared semantic document",
         "assert renamed['name'] == 'root_named'\n"
         "assert orl.get_session_info()['component_count'] == 1\n"
         "snapshot = orl.get_scene_snapshot()\n"
-        "assert snapshot['schema_version'] == 2\n"
+        "assert snapshot['schema_version'] == 3\n"
         "assert snapshot['components'][0]['joint']['world_translation'] == [0.0, 1.0, 0.0]\n"
         "assert orl.get_component('root_named')['kind'] == 'joint'\n"
+        "objects = orl.get_scene_objects()\n"
+        "assert len(objects) == 1\n"
+        "assert objects[0]['name'] == 'body_object'\n"
+        "assert orl.get_scene_object('body_object')['solver_participates']\n"
+        "moved = orl.set_scene_object_transform(\n"
+        "    'body_object', [[1,0,0,4], [0,1,0,5], [0,0,1,6], [0,0,0,1]])\n"
+        "assert moved['evaluated_model'][0][3] == 4.0\n"
+        "assert moved['evaluated_model'][1][3] == 5.0\n"
+        "assert moved['evaluated_model'][2][3] == 6.0\n"
+        "excluded = orl.set_scene_object_solver_participates(\n"
+        "    'body_object', False)\n"
+        "assert not excluded['solver_participates']\n"
         "assert orl.get_selection() == []\n"
         "assert orl.get_roles() == []\n"
         "assert orl.get_graph_definitions('solver')\n"
@@ -103,5 +121,29 @@ TEST_CASE("embedded Python uses the shared semantic document",
         "assert not orl.live_control_status()['running']\n",
         &error));
     REQUIRE(stopped);
+
+    ORL::python::EmbeddedViewportCaptureCallbacks capture_callbacks;
+    capture_callbacks.capture = [](
+        ORL::python::EmbeddedViewportCapture& capture,
+        std::string*) {
+        capture.width = 2;
+        capture.height = 1;
+        capture.bytes_per_pixel = 4;
+        capture.row_pitch = 8;
+        capture.format = "bgra8_srgb";
+        capture.native_format = 44;
+        capture.frame_serial = 7;
+        capture.pixels = {1, 2, 3, 4, 5, 6, 7, 8};
+        return true;
+    };
+    host.set_viewport_capture_callbacks(std::move(capture_callbacks));
+    REQUIRE(host.run_string(
+        "capture = orl.capture_viewport()\n"
+        "assert capture['width'] == 2\n"
+        "assert capture['height'] == 1\n"
+        "assert capture['format'] == 'bgra8_srgb'\n"
+        "assert capture['frame_serial'] == 7\n"
+        "assert capture['pixels'] == bytes([1,2,3,4,5,6,7,8])\n",
+        &error));
     host.shutdown();
 }

@@ -272,7 +272,7 @@ bool OrlGraphExecution::set_solver_context(
     std::int64_t joint_count, std::int64_t controller_count)
 {
     return set_solver_context(orlrig::SolverContext{
-        joint_count, controller_count, 0, 0, 0, 0});
+        joint_count, controller_count, 0, 0, 0, 0, 0, 0});
 }
 
 bool OrlGraphExecution::set_solver_context(
