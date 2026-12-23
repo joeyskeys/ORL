@@ -129,11 +129,13 @@ void dump_weights(const WeightData& weight,
 AutoWeightFeature::AutoWeightFeature(vkkk::Scene& scene,
     ComponentManager& components,
     ComponentId weight_id,
-    const Selection& selection)
+    const Selection& selection,
+    vkkk::Context* context)
     : scene(scene)
     , components(components)
     , weight_id(weight_id)
     , selection(selection)
+    , gpu_context(context)
     , runner("closest_distance", backend_from_config())
 {
 }
@@ -217,8 +219,41 @@ bool AutoWeightFeature::run() {
         std::cerr << "Auto weight: no joints\n";
         return false;
     }
+    std::optional<exec::DeviceBufferView> device_positions;
     orlrig::MeshData input;
-    if (!extract_mesh(input, *mesh, selection.selected_mesh_model())) {
+    const bool use_device =
+        runtime_config.device == ComputeDevice::Gpu
+        && gpu_context != nullptr;
+    if (use_device) {
+        if (!gpu_positions.prepare(mesh->vcnt)) {
+            std::cerr << "Auto weight: failed to allocate GPU positions\n";
+            return false;
+        }
+        device_positions = gpu_positions.device_view();
+        if (!device_positions.has_value()) {
+            std::cerr << "Auto weight: GPU positions are unavailable\n";
+            return false;
+        }
+        double model[16] = {};
+        const auto matrix = selection.selected_mesh_model();
+        for (int column = 0; column < 4; ++column) {
+            for (int row = 0; row < 4; ++row) {
+                model[column * 4 + row] =
+                    static_cast<double>(matrix[column][row]);
+            }
+        }
+        if (!gpu_context->write_mesh_positions_to_cuda(
+                mesh_name, device_positions->device_ptr,
+                device_positions->bytes, mesh->vcnt, mesh->comp_size,
+                static_cast<uint32_t>(vertex_float_offset(*mesh)),
+                model))
+        {
+            std::cerr << "Auto weight: failed to convert GPU positions\n";
+            return false;
+        }
+    } else if (!extract_mesh(
+            input, *mesh, selection.selected_mesh_model()))
+    {
         std::cerr << "Auto weight: failed to pack mesh\n";
         return false;
     }
@@ -240,8 +275,12 @@ bool AutoWeightFeature::run() {
         }
     }
 
-    const auto status = runner.run(
-        input, packed, nullptr, *weight, dropoff, published);
+    const auto status = device_positions.has_value()
+        ? runner.run_device(
+            *device_positions, mesh->vcnt, packed, nullptr,
+            *weight, dropoff, published)
+        : runner.run(
+            input, packed, nullptr, *weight, dropoff, published);
     if (!status) {
         print_runner_errors(status.errors);
         return false;

@@ -99,6 +99,7 @@ void SceneInputCatalog::set_coordinate_frame_revision(
     packed_controller_source_revision_ = 0;
     packed_mesh_source_revision_ = 0;
     packed_solver_inputs.ready = false;
+    mesh_position_gpu_.clear();
     persistent_device_state_ = false;
     ++packed_solver_inputs.version;
     ++revision_;
@@ -386,6 +387,7 @@ bool SceneInputCatalog::set_cuda_evaluation(bool enabled)
     if (!enabled) {
         clear_computed_joints_device();
         clear_computed_locators_device();
+        mesh_position_gpu_.clear();
         persistent_device_state_ = false;
     }
     return true;
@@ -674,6 +676,20 @@ bool SceneInputCatalog::resolve(const orlgraph::InterfacePort& port,
     case SourceKind::MeshPositions: {
         if (!pack_mesh_positions(source->second.object_name, key)) {
             return set_error(error, "Unable to pack scene mesh positions for '" + key + "'");
+        }
+        if (cuda_evaluation) {
+            const auto gpu = mesh_position_gpu_.find(key);
+            if (gpu != mesh_position_gpu_.end()) {
+                const auto view = gpu->second.device_view();
+                if (view.has_value()) {
+                    binding.kind = exec::ParameterKind::Buffer;
+                    binding.device_ptr = view->device_ptr;
+                    binding.bytes = view->bytes;
+                    binding.element_count =
+                        gpu->second.positions().count();
+                    return true;
+                }
+            }
         }
         const auto found = mesh_positions_.find(key);
         if (found == mesh_positions_.end()) {
@@ -1660,7 +1676,7 @@ bool SceneInputCatalog::pack_mesh_positions(const std::string& object_name,
         return false;
     }
     const auto* mesh = scene_.drawable_mgr->find_mesh(object->mesh_name);
-    if (mesh == nullptr || mesh->vbuf == nullptr || mesh->vcnt == 0) {
+    if (mesh == nullptr || mesh->vcnt == 0) {
         return false;
     }
     const int offset = vertex_float_offset(*mesh);
@@ -1668,6 +1684,36 @@ bool SceneInputCatalog::pack_mesh_positions(const std::string& object_name,
         return false;
     }
 
+    if (cuda_evaluation && gpu_context_ != nullptr) {
+        auto [found, inserted] = mesh_position_gpu_.try_emplace(binding);
+        (void)inserted;
+        if (!found->second.prepare(mesh->vcnt)) {
+            return false;
+        }
+        const auto view = found->second.device_view();
+        if (!view.has_value()) {
+            return false;
+        }
+        double model[16] = {};
+        for (int column = 0; column < 4; ++column) {
+            for (int row = 0; row < 4; ++row) {
+                model[column * 4 + row] =
+                    static_cast<double>(object->model[column][row]);
+            }
+        }
+        if (!gpu_context_->write_mesh_positions_to_cuda(
+                object->mesh_name, view->device_ptr, view->bytes,
+                mesh->vcnt, mesh->comp_size,
+                static_cast<uint32_t>(offset), model))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    if (mesh->vbuf == nullptr) {
+        return false;
+    }
     auto [found, inserted] = mesh_positions_.try_emplace(
         binding, orlrig::kPointOrlType, orlrig::kPointStride);
     (void)inserted;

@@ -410,6 +410,45 @@ RunnerStatus LbsRunner::capture_bind(DeformerData& deformer,
     return success();
 }
 
+RunnerStatus LbsRunner::capture_bind_device(DeformerData& deformer,
+    std::size_t vertex_count, const glm::mat4& model,
+    const std::vector<Joint>& packed)
+{
+    if (packed.empty() || !fill_joints(joints, packed)) {
+        return failure("Failed to pack device bind pose joints");
+    }
+    return capture_bind_device(
+        deformer, vertex_count, model, joints);
+}
+
+RunnerStatus LbsRunner::capture_bind_device(DeformerData& deformer,
+    std::size_t vertex_count, const glm::mat4& model,
+    exec::OrlBuffer& packed)
+{
+    if (vertex_count == 0) {
+        return failure("Device bind capture requires mesh vertices");
+    }
+    if (const auto status = validate_joint_buffer(packed, "Bind capture");
+        !status)
+    {
+        return status;
+    }
+    if (const auto status = ensure_programs(deformer.type); !status) {
+        return status;
+    }
+    if (!deformer.bind_positions.resize(vertex_count)
+        || !deformer.inverse_binds.resize(packed.count()))
+    {
+        return failure("Failed to allocate device bind pose metadata");
+    }
+    deformer.bind_model = model;
+    if (const auto status = bind_capture(packed, deformer); !status) {
+        return status;
+    }
+    deformer.bound = true;
+    return success();
+}
+
 RunnerStatus LbsRunner::bind_deform(exec::OrlBuffer& packed,
     DeformerData& deformer,
     WeightData& weights,
@@ -974,6 +1013,129 @@ RunnerStatus AutoWeightRunner::run(const MeshData& mesh,
         }
     }
     if (!execution->evaluate(static_cast<std::uint32_t>(mesh.positions.size()))
+             .has_value())
+    {
+        return failure(execution->errors());
+    }
+    return success();
+}
+
+RunnerStatus AutoWeightRunner::run_device(
+    exec::DeviceBufferView position_view, std::size_t vertex_count,
+    const std::vector<Joint>& packed, const MeshCsrData* csr,
+    WeightData& weights, double dropoff, const PublishedCsr* published)
+{
+    if (compute_backend != exec::Backend::Cuda
+        || position_view.device_ptr == 0 || vertex_count == 0
+        || position_view.bytes < vertex_count * kPointStride)
+    {
+        return failure("CUDA auto-weight requires a valid device position buffer");
+    }
+    if (packed.empty()) {
+        return failure("Auto-weight requires joints");
+    }
+    if (const auto status = ensure_program(); !status) {
+        return status;
+    }
+    if (!fill_joints(packed_joints, packed)
+        || !fill_radii(radii, packed))
+    {
+        return failure("Failed to pack auto-weight inputs");
+    }
+
+    bool needs_csr = false;
+    bool needs_scratch = false;
+    for (const auto& parameter : program->parameters()) {
+        needs_csr = needs_csr
+            || parameter.name == "offsets"
+            || parameter.name == "neighbors";
+        needs_scratch = needs_scratch || parameter.name == "scratch";
+    }
+    const bool published_device = needs_csr
+        && published != nullptr
+        && published->offsets_device.has_value()
+        && published->neighbors_device.has_value();
+    if (needs_csr && csr == nullptr && published == nullptr) {
+        return failure("Auto-weight algorithm requires mesh CSR data");
+    }
+    if (needs_csr && published != nullptr && !published_device) {
+        if (published->offsets == nullptr
+            || published->neighbors == nullptr
+            || !exec::transfer_host_buffer(*published->offsets, offsets)
+            || !exec::transfer_host_buffer(*published->neighbors, neighbors))
+        {
+            return failure("Failed to transfer mesh CSR buffers");
+        }
+    } else if (needs_csr && csr != nullptr && !published_device
+        && (!fill_uints_as_int(offsets, csr->offsets)
+            || !fill_uints_as_int(neighbors, csr->neighbors)))
+    {
+        return failure("Failed to pack mesh CSR data");
+    }
+
+    std::int64_t weight_count = weights.weight_cnt;
+    if (weight_count <= 0) {
+        weight_count = static_cast<std::int64_t>(kDefaultWeightCount);
+        weights.weight_cnt = weight_count;
+    }
+    if (needs_scratch
+        && !scratch.resize(vertex_count * packed.size()))
+    {
+        return failure("Failed to allocate auto-weight scratch data");
+    }
+    if (!weights.weights.resize(
+            vertex_count * static_cast<std::size_t>(weight_count)))
+    {
+        return failure("Failed to resize weight buffer");
+    }
+
+    const std::int64_t vertex_count_value =
+        static_cast<std::int64_t>(vertex_count);
+    const std::int64_t joint_count =
+        static_cast<std::int64_t>(packed.size());
+    for (const auto& parameter : program->parameters()) {
+        bool bound = true;
+        if (parameter.name == "positions") {
+            bound = execution->bind_device_buffer(
+                "positions", position_view.device_ptr,
+                position_view.bytes);
+        } else if (parameter.name == "joints") {
+            bound = execution->bind_buffer("joints", packed_joints);
+        } else if (parameter.name == "weights") {
+            bound = execution->bind_buffer("weights", weights.weights);
+        } else if (parameter.name == "offsets") {
+            bound = published_device
+                ? execution->bind_device_buffer(
+                    "offsets", published->offsets_device->device_ptr,
+                    published->offsets_device->bytes)
+                : execution->bind_buffer("offsets", offsets);
+        } else if (parameter.name == "neighbors") {
+            bound = published_device
+                ? execution->bind_device_buffer(
+                    "neighbors", published->neighbors_device->device_ptr,
+                    published->neighbors_device->bytes)
+                : execution->bind_buffer("neighbors", neighbors);
+        } else if (parameter.name == "radii") {
+            bound = execution->bind_buffer("radii", radii);
+        } else if (parameter.name == "scratch") {
+            bound = execution->bind_buffer("scratch", scratch);
+        } else if (parameter.name == "vertex_count") {
+            bound = execution->bind_int("vertex_count", vertex_count_value);
+        } else if (parameter.name == "joint_count") {
+            bound = execution->bind_int("joint_count", joint_count);
+        } else if (parameter.name == "weight_cnt") {
+            bound = execution->bind_int("weight_cnt", weight_count);
+        } else if (parameter.name == "dropoff") {
+            bound = execution->bind_float("dropoff", dropoff);
+        } else {
+            return failure(
+                "Unhandled auto-weight parameter '" + parameter.name + "'");
+        }
+        if (!bound) {
+            return bind_error(*execution, "device auto-weight binding");
+        }
+    }
+    if (!execution->evaluate(static_cast<std::uint32_t>(vertex_count))
              .has_value())
     {
         return failure(execution->errors());

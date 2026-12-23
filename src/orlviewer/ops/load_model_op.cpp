@@ -14,6 +14,7 @@
 
 #include "asset_mgr/drawable_mgr.h"
 #include "../mesh_frame_conversion.hpp"
+#include "../runtime_config.hpp"
 #include "vk_ins/types.h"
 
 #if ORL_USE_QT6
@@ -180,6 +181,9 @@ bool LoadModelOp::load_file(const std::filesystem::path& path,
 
     context.wait_idle();
     scene.drawable_mgr->sync_to_gpu(&context);
+    if (runtime_config.device == ComputeDevice::Gpu) {
+        scene.drawable_mgr->release_cpu_meshes();
+    }
 
     if (create_scene_objects) {
         for (const auto& mesh_name : added) {

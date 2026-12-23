@@ -10,6 +10,7 @@
 
 #include "asset_mgr/scene.h"
 #include "component_manager.hpp"
+#include "orl_compute.hpp"
 #include "orl_graph_exec.hpp"
 #include "orlrig/handle_registry.hpp"
 
@@ -84,6 +85,7 @@ public:
     // buffer bindings for rig editing and CPU evaluation.
     bool set_cuda_evaluation(bool enabled);
     bool cuda_evaluation_enabled() const { return cuda_evaluation; }
+    void set_gpu_context(vkkk::Context* context) { gpu_context_ = context; }
     bool ensure_cuda_inputs();
     // Binds the complete packed host arena as the persistent device state for
     // one CUDA execution. The execution retains the allocation across normal
@@ -231,6 +233,8 @@ private:
     std::vector<SceneInputDescriptor> descriptors_;
     std::unordered_map<std::string, Source> sources_;
     std::unordered_map<std::string, exec::OrlBuffer> mesh_positions_;
+    std::unordered_map<std::string, exec::MeshPositionCompute>
+        mesh_position_gpu_;
     std::unordered_map<std::string, exec::OrlBuffer> locator_xforms_;
     std::unordered_map<std::string, exec::OrlBuffer> controller_xforms_;
     std::unordered_map<std::string, exec::OrlBuffer>
@@ -257,6 +261,7 @@ private:
     orlrig::HandleViewContext handle_view_context_;
     bool cuda_evaluation = false;
     bool persistent_device_state_ = false;
+    vkkk::Context* gpu_context_ = nullptr;
     std::uint64_t coordinate_frame_revision_ = 1;
     std::size_t revision_ = 0;
 };

@@ -26,7 +26,8 @@ struct MeshCsrBuffers {
 // Standalone ORL compute adjacency. The rig pipeline does not run this.
 class MeshCsrFeature final : public RhiFeature {
 public:
-    explicit MeshCsrFeature(vkkk::Scene& scene);
+    explicit MeshCsrFeature(vkkk::Scene& scene,
+        vkkk::Context* context = nullptr);
 
     void on_update(ViewerAdapter& adapter, const Rhi::FrameState&);
 
@@ -42,9 +43,11 @@ private:
     struct Cached {
         exec::OrlBuffer offsets{"int", sizeof(std::int64_t)};
         exec::OrlBuffer neighbors{"int", sizeof(std::int64_t)};
+        std::unique_ptr<exec::MeshCsrCompute> device_compute;
     };
 
     vkkk::Scene& scene;
+    vkkk::Context* gpu_context = nullptr;
     exec::Backend backend;
     exec::MeshCsrCompute compute;
     std::unordered_map<std::string, std::unique_ptr<Cached>> csrs;

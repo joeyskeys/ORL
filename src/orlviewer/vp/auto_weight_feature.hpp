@@ -18,7 +18,7 @@ namespace ORL
 class AutoWeightFeature final : public RhiFeature {
 public:
     AutoWeightFeature(vkkk::Scene& scene, ComponentManager& components, ComponentId weight_id,
-        const Selection& selection);
+        const Selection& selection, vkkk::Context* context = nullptr);
 
     void set_weight_id(ComponentId id) { weight_id = id; }
     void set_csr(MeshCsrFeature& feature);
@@ -43,10 +43,12 @@ private:
     ComponentManager& components;
     ComponentId weight_id;
     const Selection& selection;
+    vkkk::Context* gpu_context = nullptr;
     MeshCsrFeature* csr = nullptr;
     std::string algorithm_name{"closest_distance"};
     double dropoff = 4.0;
     orlrig::AutoWeightRunner runner;
+    exec::MeshPositionCompute gpu_positions;
     bool pending = false;
 };
 

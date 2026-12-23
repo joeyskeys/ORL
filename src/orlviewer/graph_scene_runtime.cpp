@@ -681,6 +681,29 @@ bool GraphSceneRuntime::resolve_deformer_input(
         if (connection.source.kind
             == orlgraph::EndpointKind::GraphInput)
         {
+            const auto found_input =
+                graph.inputs().find(connection.source.port);
+            if (found_input == graph.inputs().end()) {
+                if (error != nullptr) {
+                    *error = "Deformer graph input '"
+                        + connection.source.port.value
+                        + "' is unavailable";
+                }
+                return false;
+            }
+            exec::GraphInputBinding binding;
+            if (!graph_context_.resolve_graph_input(
+                    found_input->second, binding, error))
+            {
+                return false;
+            }
+            if (binding.device_ptr != 0) {
+                *device_positions = exec::DeviceBufferView{
+                    binding.device_ptr, binding.bytes};
+            }
+            if (binding.buffer != nullptr) {
+                *host_positions = binding.buffer;
+            }
             return true;
         }
         if (connection.source.kind
@@ -903,6 +926,7 @@ bool GraphSceneRuntime::prepare_coordinate_frame_switch(
 
 void GraphSceneRuntime::on_update(vkkk::Context& context) {
     diagnostics_ = {};
+    graph_context_.scene_inputs().set_gpu_context(&context);
     const bool solver_stage = stage_.has_value()
         && *stage_ == orlgraph::GraphStage::Solver;
     if (solver_stage && !runtime_config.evaluate_orl
@@ -1142,6 +1166,19 @@ bool GraphSceneRuntime::prepare_lbs_inputs(std::string* error)
         return false;
     }
 
+    // The CUDA deformer setup must resolve the mapped mesh positions through
+    // the uploaded GPU vertex resource. Do this before validating graph
+    // inputs; otherwise a released DrawableMgr mesh would be mistaken for a
+    // missing bind-pose input during the initial bind.
+    const bool cuda = runner_.backend() == exec::Backend::Cuda;
+    graph_context_.scene_inputs().set_cuda_evaluation(cuda);
+    if (cuda && !graph_context_.scene_inputs().ensure_cuda_inputs()) {
+        if (error != nullptr) {
+            *error = "Unable to prepare CUDA mesh inputs for bind";
+        }
+        return false;
+    }
+
     for (const auto& [_, input] : active_graph().inputs()) {
         exec::GraphInputBinding binding;
         if (!graph_context_.resolve_graph_input(input, binding, error)) {
@@ -1272,11 +1309,6 @@ bool GraphSceneRuntime::setup(vkkk::Context& context) {
         return false;
     }
 
-    orlrig::MeshData input;
-    if (!extract_mesh(input, *mesh, selection_.selected_mesh_model())) {
-        std::cerr << "Deformer: failed to pack bind pose\n";
-        return false;
-    }
     deformer->mesh_name = mesh_name;
     deformer->type = type_name;
     logged_rest = false;
@@ -3912,13 +3944,53 @@ bool GraphSceneRuntime::execute_lbs_capture_adapter(
     if (deformer == nullptr || mesh == nullptr || packed.empty()) {
         return false;
     }
-    orlrig::MeshData input;
-    if (!extract_mesh(input, *mesh, selection_.selected_mesh_model())) {
+    auto& layer_runner = deformer_runner(instance.id);
+    exec::OrlBuffer* host_input = nullptr;
+    std::optional<exec::DeviceBufferView> device_input;
+    std::string input_error;
+    if (!resolve_deformer_input(
+            instance, orlgraph::StableId{"bind_positions"},
+            deformer->bind_positions, &host_input,
+            &device_input, &input_error))
+    {
+        std::cerr << "Deformer: failed to resolve bind positions: "
+                  << input_error << '\n';
         return false;
     }
-    auto& layer_runner = deformer_runner(instance.id);
-    const auto status = layer_runner.capture_bind(
-        *deformer, input, packed);
+
+    orlrig::RunnerStatus status;
+    if (layer_runner.backend() == exec::Backend::Cuda
+        && device_input.has_value())
+    {
+        status = layer_runner.capture_bind_device(
+            *deformer, mesh->vcnt,
+            selection_.selected_mesh_model(), packed);
+    } else {
+        const bool restored_for_fallback =
+            layer_runner.backend() == exec::Backend::Cuda
+            && !mesh->cpu_data_resident();
+        if (restored_for_fallback
+            && !graph_context_.scene().drawable_mgr->restore_cpu_mesh(
+                &context, mesh_name))
+        {
+            std::cerr << "Deformer: CUDA bind fallback could not restore "
+                         "mesh CPU data\n";
+            return false;
+        }
+        orlrig::MeshData input;
+        if (!extract_mesh(input, *mesh, selection_.selected_mesh_model())) {
+            if (restored_for_fallback) {
+                graph_context_.scene().drawable_mgr->release_cpu_mesh(
+                    mesh_name);
+            }
+            return false;
+        }
+        status = layer_runner.capture_bind(*deformer, input, packed);
+        if (restored_for_fallback) {
+            graph_context_.scene().drawable_mgr->release_cpu_mesh(
+                mesh_name);
+        }
+    }
     if (!status) {
         print_runner_errors(status.errors);
         return false;
@@ -3976,7 +4048,7 @@ bool GraphSceneRuntime::execute_lbs_evaluate_adapter(
                   << input_error << '\n';
         return false;
     }
-    if (host_input == nullptr) {
+    if (host_input == nullptr && !device_input.has_value()) {
         std::cerr << "Deformer: position input is unavailable\n";
         return false;
     }
@@ -4083,7 +4155,20 @@ bool GraphSceneRuntime::execute_lbs_evaluate_adapter(
     }
 
     const auto& output = layer_runner.output_positions();
+    const bool restored_for_host_output =
+        runner_.backend() == exec::Backend::Cuda
+        && !mesh->cpu_data_resident();
+    if (restored_for_host_output
+        && !scene.drawable_mgr->restore_cpu_mesh(&context, mesh_name))
+    {
+        std::cerr << "Deformer: unable to restore mesh CPU data for "
+                     "host-output fallback\n";
+        return false;
+    }
     if (!write_positions(*mesh, output, deformer->bind_model)) {
+        if (restored_for_host_output) {
+            scene.drawable_mgr->release_cpu_mesh(mesh_name);
+        }
         std::cerr << "Deformer: failed to write mesh positions\n";
         return false;
     }
@@ -4100,9 +4185,15 @@ bool GraphSceneRuntime::execute_lbs_evaluate_adapter(
         logged_move = true;
     }
     if (!context.update_mesh(mesh_name, *mesh)) {
+        if (restored_for_host_output) {
+            scene.drawable_mgr->release_cpu_mesh(mesh_name);
+        }
         std::cerr << "Deformer: GPU mesh update failed for '"
                   << mesh_name << "'\n";
         return false;
+    }
+    if (restored_for_host_output) {
+        scene.drawable_mgr->release_cpu_mesh(mesh_name);
     }
     return true;
 }

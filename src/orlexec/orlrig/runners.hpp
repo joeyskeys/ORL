@@ -32,6 +32,15 @@ public:
     RunnerStatus capture_bind(DeformerData& deformer,
         const MeshData& mesh,
         ORL::exec::OrlBuffer& joints);
+    // LBS capture only computes inverse joint bind matrices; the mesh
+    // positions are retained as a device-resident input for the later
+    // deformer evaluation.
+    RunnerStatus capture_bind_device(DeformerData& deformer,
+        std::size_t vertex_count, const glm::mat4& model,
+        const std::vector<Joint>& joints);
+    RunnerStatus capture_bind_device(DeformerData& deformer,
+        std::size_t vertex_count, const glm::mat4& model,
+        ORL::exec::OrlBuffer& joints);
     RunnerStatus evaluate(DeformerData& deformer,
         WeightData& weights,
         const std::vector<Joint>& joints,
@@ -134,6 +143,14 @@ public:
     };
 
     RunnerStatus run(const MeshData& mesh,
+        const std::vector<Joint>& joints,
+        const MeshCsrData* csr,
+        WeightData& weights,
+        double dropoff,
+        const PublishedCsr* published = nullptr);
+    RunnerStatus run_device(
+        ORL::exec::DeviceBufferView positions,
+        std::size_t vertex_count,
         const std::vector<Joint>& joints,
         const MeshCsrData* csr,
         WeightData& weights,

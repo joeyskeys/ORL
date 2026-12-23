@@ -751,9 +751,10 @@ int main(int argc, char** argv) {
     const auto grid_handle = viewport.add_feature<ORL::WorldGridFeature>();
     const auto mesh_handle = viewport.add_feature<ORL::SceneMeshFeature>(
         scene, viewport_frame.right_handed, selection);
-    const auto csr_handle = viewport.add_feature<ORL::MeshCsrFeature>(scene);
+    const auto csr_handle = viewport.add_feature<ORL::MeshCsrFeature>(
+        scene, &context);
     const auto auto_weight_handle = viewport.add_feature<ORL::AutoWeightFeature>(
-        scene, components, weight_id, selection);
+        scene, components, weight_id, selection, &context);
     if (auto* auto_weight = viewport.find_feature(auto_weight_handle)) {
         if (auto* csr = viewport.find_feature(csr_handle)) {
             auto_weight->set_csr(*csr);
@@ -792,7 +793,7 @@ int main(int argc, char** argv) {
         auto* world_grid = viewport.find_feature(grid_handle);
         auto* frame_axis = viewport.find_feature(axis_handle);
         scene_graph.set_frame_switch_prepare_callback(
-            [solver, deformer, csr, auto_weight, &context](
+            [solver, deformer, csr, auto_weight, &context, &scene](
                 std::string* error) {
                 if (auto_weight != nullptr) {
                     auto_weight->prepare_coordinate_frame_switch();
@@ -811,6 +812,19 @@ int main(int argc, char** argv) {
                 if (csr != nullptr
                     && !csr->prepare_coordinate_frame_switch(error))
                 {
+                    return false;
+                }
+                // CUDA mode normally drops CPU mesh geometry. Coordinate
+                // frame editing is an explicit host-side operation, so
+                // restore an exact copy from the uploaded GPU resources
+                // before SceneGraphContext rewrites it.
+                if (scene.drawable_mgr != nullptr
+                    && !scene.drawable_mgr->restore_cpu_meshes(&context))
+                {
+                    if (error != nullptr) {
+                        *error = "Unable to restore mesh geometry for "
+                            "coordinate-frame conversion";
+                    }
                     return false;
                 }
                 return true;
@@ -880,6 +894,10 @@ int main(int argc, char** argv) {
                 }
                 if (scene.drawable_mgr != nullptr) {
                     scene.drawable_mgr->sync_to_gpu(&context);
+                    if (ORL::runtime_config.device
+                        == ORL::ComputeDevice::Gpu) {
+                        scene.drawable_mgr->release_cpu_meshes();
+                    }
                 }
                 (void)error;
                 return true;
