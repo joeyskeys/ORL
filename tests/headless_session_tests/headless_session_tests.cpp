@@ -1,19 +1,29 @@
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <optional>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+#include <stdexcept>
 
 #include <glm/mat4x4.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/vec4.hpp>
 
 #include "ORL/frame.h"
+#include "headless_mesh_store.hpp"
 #include "headless_session.hpp"
+#include "orlrig/deformer.hpp"
 #include "orlrig/joint.hpp"
 #include "project_serialization.hpp"
 
@@ -24,6 +34,16 @@ using ORL::frame_dx;
 using ORL::frame_gl;
 using ORL::viewer_core::MirrorAxis;
 using ORL::viewer_headless::Session;
+
+orlrig::MeshData make_triangle_mesh() {
+    orlrig::MeshData mesh;
+    mesh.positions = {
+        {0.0f, 0.0f, 0.0f},
+        {1.0f, 0.0f, 0.0f},
+        {0.0f, 1.0f, 0.0f}};
+    mesh.indices = {0, 1, 2};
+    return mesh;
+}
 
 } // namespace
 
@@ -170,7 +190,7 @@ TEST_CASE("headless session isolates graph, frame, scene, and selection state",
     first.document().reset_project_graphs();
     REQUIRE(first.document().set_coordinate_frame(frame_dx));
     REQUIRE(first.document().scene().add_mesh({
-        "body", std::filesystem::path{"models/body.obj"}, {}}));
+        "body", std::filesystem::path{"models/body.obj"}}));
     REQUIRE(first.document().scene().add_object("body_object", "body") != 0);
 
     REQUIRE(first.document().has_stage_graphs());
@@ -190,21 +210,27 @@ TEST_CASE("scene mesh pool is explicit inventory separate from hierarchy",
 {
     ORL::viewer_core::SceneModel scene;
 
-    ORL::viewer_core::MeshAsset body;
+    ORL::viewer_core::MeshReference body;
     body.name = "body";
     body.source_path = std::filesystem::path{"assets/body.obj"};
+    body.vertex_count = 3;
+    body.index_count = 3;
     REQUIRE(scene.add_mesh(std::move(body)));
     REQUIRE(scene.mesh_pool().contains("body"));
     REQUIRE(scene.mesh_pool().find("body") == scene.find_mesh("body"));
+    REQUIRE(scene.find_mesh("body")->vertex_count == 3);
+    REQUIRE(scene.find_mesh("body")->index_count == 3);
     REQUIRE(scene.objects().empty());
 
-    ORL::viewer_core::MeshAsset duplicate;
+    ORL::viewer_core::MeshReference duplicate;
     duplicate.name = "body";
     REQUIRE_FALSE(scene.add_mesh(std::move(duplicate)));
     REQUIRE(scene.mesh_pool().meshes().size() == 1);
 
+    REQUIRE(scene.add_object("body_object", "body") != 0);
     REQUIRE(scene.remove_mesh("body"));
     REQUIRE(scene.mesh_pool().meshes().empty());
+    REQUIRE(scene.objects().empty());
     REQUIRE_FALSE(scene.remove_mesh("body"));
 }
 
@@ -212,7 +238,7 @@ TEST_CASE("scene objects have typed transform relations with safe reparenting",
     "[headless][scene][mesh-transform-node]")
 {
     ORL::viewer_core::SceneModel scene;
-    REQUIRE(scene.add_mesh({"shared", {}, {}}));
+    REQUIRE(scene.add_mesh({"shared", {}}));
     const auto parent = scene.add_object(
         "parent", "shared",
         glm::translate(glm::mat4{1.0f}, glm::vec3{10.0f, 0.0f, 0.0f}));
@@ -261,7 +287,7 @@ TEST_CASE("headless scene-object transform APIs preserve hierarchy state",
 {
     Session session;
     REQUIRE(session.document().scene().add_mesh(
-        {"shared", std::filesystem::path{"shared.obj"}, {}}));
+        {"shared", std::filesystem::path{"shared.obj"}}));
     const auto parent = session.document().scene().add_object(
         "parent", "shared",
         glm::translate(glm::mat4{1.0f}, glm::vec3{10.0f, 0.0f, 0.0f}));
@@ -377,15 +403,7 @@ TEST_CASE("scene query snapshot covers authored data and gates large buffers",
     REQUIRE(weight);
     REQUIRE(deformer_id);
 
-    ORL::viewer_core::MeshAsset body_mesh;
-    body_mesh.name = "body";
-    body_mesh.source_path = std::filesystem::path{"body.obj"};
-    body_mesh.data.positions = {
-        {0.0f, 0.0f, 0.0f},
-        {1.0f, 0.0f, 0.0f},
-        {0.0f, 1.0f, 0.0f}};
-    body_mesh.data.indices = {0, 1, 2};
-    REQUIRE(session.document().scene().add_mesh(std::move(body_mesh)));
+    REQUIRE(session.add_mesh("body", make_triangle_mesh()));
     REQUIRE(session.document().scene().add_object(
         "body_object", "body") != 0);
     session.document().set_role("root", root);
@@ -673,7 +691,7 @@ TEST_CASE("shared core project state round-trips without a GUI",
     source.document().set_role("root", root);
     source.document().ensure_stage_graphs();
     REQUIRE(source.document().scene().add_mesh({
-        "body", std::filesystem::path{"assets/body.obj"}, {}}));
+        "body", std::filesystem::path{"assets/body.obj"}}));
     const auto body_object = source.document().scene().add_object(
         "body_object", "body");
     REQUIRE(body_object != 0);
@@ -790,4 +808,477 @@ TEST_CASE("project round-trips locator default controllers",
     REQUIRE(attachment->is_default);
     REQUIRE(restored.document().components().size(
         orlrig::ComponentKind::Controller) == 1);
+}
+
+namespace
+{
+
+std::string read_text_file(const std::filesystem::path& path) {
+    std::ifstream input(path);
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+}
+
+void write_text_file(
+    const std::filesystem::path& path, const std::string& text)
+{
+    std::ofstream output(path);
+    output << text;
+}
+
+class FakeGeometryProvider final
+    : public ORL::viewer_core::MeshGeometryProvider {
+public:
+    int rest_calls = 0;
+    orlrig::MeshData mesh = make_triangle_mesh();
+
+    std::optional<orlrig::MeshData> rest_geometry(
+        std::string_view,
+        bool,
+        std::string* = nullptr) override
+    {
+        ++rest_calls;
+        return mesh;
+    }
+
+    std::optional<ORL::exec::DeviceBufferView> device_rest_positions(
+        std::string_view, std::string* = nullptr) override
+    {
+        return std::nullopt;
+    }
+
+    std::optional<ORL::exec::DeviceBufferView> device_indices(
+        std::string_view, std::string* = nullptr) override
+    {
+        return std::nullopt;
+    }
+
+    bool write_evaluated_positions(
+        std::string_view,
+        const ORL::viewer_core::EvaluatedPositionSource&,
+        std::string* = nullptr) override
+    {
+        return false;
+    }
+
+    std::optional<orlrig::MeshData> evaluated_geometry(
+        std::string_view, std::string* = nullptr) override
+    {
+        return mesh;
+    }
+
+    std::size_t vertex_count(std::string_view) const override {
+        return mesh.positions.size();
+    }
+    std::size_t index_count(std::string_view) const override {
+        return mesh.indices.size();
+    }
+    std::uint64_t geometry_revision(std::string_view) const override {
+        return 1;
+    }
+};
+
+void require_headless_rig(Session& session) {
+    const auto root = session.create_joint(
+        "root", glm::vec3{0.0f, 0.0f, 0.0f});
+    REQUIRE(root);
+    REQUIRE(session.create_joint(
+        "tip", glm::vec3{0.0f, 1.0f, 0.0f}, root));
+    REQUIRE(session.add_mesh("body", make_triangle_mesh()));
+    orlrig::DeformerData deformer;
+    deformer.mesh_name = "body";
+    REQUIRE(session.document().create_deformer("skin", std::move(deformer)));
+}
+
+} // namespace
+
+TEST_CASE("headless sessions accept cpu cuda and gpu backends",
+    "[headless][backend]")
+{
+    Session cpu;
+    REQUIRE(cpu.backend() == "cpu");
+
+    REQUIRE_THROWS_AS(Session("opengl"), std::invalid_argument);
+
+    std::string cuda_error;
+    if (!ORL::viewer_headless::cuda_device_available(&cuda_error)) {
+        try {
+            Session unavailable("cuda");
+            FAIL("CUDA session creation should fail without a device");
+        } catch (const std::invalid_argument& error) {
+            REQUIRE(std::string{error.what()}.find("CUDA")
+                != std::string::npos);
+        }
+        SKIP("CUDA device is unavailable");
+    }
+
+    Session cuda("cuda");
+    Session gpu("gpu");
+    REQUIRE(cuda.backend() == "cuda");
+    REQUIRE(gpu.backend() == "cuda");
+}
+
+TEST_CASE("headless mesh store keeps ram geometry and converts layout",
+    "[headless][mesh-store]")
+{
+    ORL::viewer_headless::HeadlessMeshStore store;
+    REQUIRE(store.set_mesh("body", make_triangle_mesh()));
+    REQUIRE(store.ram_mesh_resident("body"));
+    REQUIRE(store.metadata("body") != nullptr);
+    REQUIRE(store.metadata("body")->vertex_count == 3);
+    REQUIRE(store.metadata("body")->index_count == 3);
+    const auto rest = store.rest_geometry("body", true);
+    REQUIRE(rest.has_value());
+    REQUIRE(rest->positions.size() == 3);
+    REQUIRE(store.vertex_count("body") == 3);
+    REQUIRE(store.index_count("body") == 3);
+    REQUIRE(store.ram_mesh_resident("body"));
+
+    const auto* points = store.host_rest_points("body");
+    const auto* indices = store.host_indices("body");
+    REQUIRE(points != nullptr);
+    REQUIRE(indices != nullptr);
+    REQUIRE(points->count() == 3);
+    double point[4]{};
+    REQUIRE(points->read(1, point, sizeof(point)));
+    REQUIRE(point[0] == Catch::Approx(1.0));
+    REQUIRE(point[3] == Catch::Approx(0.0));
+    std::int64_t index = -1;
+    REQUIRE(indices->read(2, &index));
+    REQUIRE(index == 2);
+    REQUIRE(store.upload_count() == 0);
+
+    const auto revision = store.geometry_revision("body");
+    REQUIRE(store.convert_coordinate_frame(frame_gl, frame_dx));
+    REQUIRE(store.geometry_revision("body") > revision);
+    const auto converted = store.rest_geometry("body", true);
+    REQUIRE(converted.has_value());
+    REQUIRE(converted->positions.size() == 3);
+    REQUIRE(store.contains("body"));
+
+    REQUIRE(store.remove_mesh("body"));
+    REQUIRE_FALSE(store.contains("body"));
+}
+
+TEST_CASE("headless metadata queries do not upload mesh buffers",
+    "[headless][mesh-store][query]")
+{
+    Session session;
+    REQUIRE(session.add_mesh("body", make_triangle_mesh()));
+    const auto metadata = session.get_scene_meshes();
+    REQUIRE(metadata.size() == 1);
+    REQUIRE_FALSE(metadata.front().data_included);
+    REQUIRE(session.mesh_upload_count() == 0);
+    REQUIRE(session.mesh_readback_count() == 0);
+    const auto rest = session.get_mesh_positions("body", false);
+    REQUIRE(rest.has_value());
+    REQUIRE(rest->size() == 3);
+    REQUIRE(session.mesh_upload_count() == 0);
+}
+
+TEST_CASE("headless cpu evaluation deforms a bound mesh",
+    "[headless][eval][cpu]")
+{
+    Session session;
+    require_headless_rig(session);
+    std::string error;
+    REQUIRE(session.evaluate(&error));
+    REQUIRE(error.empty());
+    const auto posed = session.get_mesh_positions("body", true, &error);
+    REQUIRE(posed.has_value());
+    REQUIRE(posed->size() == 3);
+    const auto rest = session.get_mesh_positions("body", false);
+    REQUIRE(rest.has_value());
+    REQUIRE(session.mesh_store().rest_geometry("body", true)->positions[1].x
+        == Catch::Approx(1.0f));
+}
+
+TEST_CASE("headless cuda mesh upload and evaluation stay on the gpu path",
+    "[headless][eval][cuda]")
+{
+    std::string cuda_error;
+    if (!ORL::viewer_headless::cuda_device_available(&cuda_error)) {
+        SKIP("CUDA device is unavailable");
+    }
+
+    Session cuda("cuda");
+    require_headless_rig(cuda);
+    REQUIRE(cuda.mesh_upload_count() == 0);
+    REQUIRE(cuda.get_scene_meshes().front().vertex_count == 3);
+    REQUIRE(cuda.mesh_upload_count() == 0);
+
+    std::string error;
+    const auto device_positions =
+        cuda.mesh_store().device_rest_positions("body", &error);
+    REQUIRE(device_positions.has_value());
+    REQUIRE(device_positions->device_ptr != 0);
+    REQUIRE(cuda.mesh_upload_count() == 1);
+    REQUIRE(cuda.mesh_store().device_resident("body"));
+
+    std::vector<double> uploaded_points;
+    REQUIRE(cuda.mesh_store().download_device_rest_points(
+        "body", uploaded_points, &error));
+    REQUIRE(uploaded_points.size() == 12);
+    REQUIRE(uploaded_points[4] == Catch::Approx(1.0));
+    std::vector<std::int64_t> uploaded_indices;
+    REQUIRE(cuda.mesh_store().download_device_indices(
+        "body", uploaded_indices, &error));
+    REQUIRE(uploaded_indices == std::vector<std::int64_t>{0, 1, 2});
+
+    const auto uploads_before_eval = cuda.mesh_upload_count();
+    REQUIRE(cuda.evaluate(&error));
+    REQUIRE(error.empty());
+    REQUIRE(cuda.deformer_readback_count() == 0);
+    REQUIRE(cuda.mesh_upload_count() >= uploads_before_eval);
+
+    const auto posed = cuda.get_mesh_positions("body", true, &error);
+    REQUIRE(posed.has_value());
+    REQUIRE(posed->size() == 3);
+    REQUIRE(cuda.deformer_readback_count() == 1);
+    const auto posed_again = cuda.get_mesh_positions("body", true, &error);
+    REQUIRE(posed_again.has_value());
+    REQUIRE(cuda.deformer_readback_count() == 1);
+
+    Session cpu;
+    require_headless_rig(cpu);
+    REQUIRE(cpu.evaluate(&error));
+    const auto cpu_posed = cpu.get_mesh_positions("body", true, &error);
+    REQUIRE(cpu_posed.has_value());
+    REQUIRE(cpu_posed->size() == posed->size());
+    for (std::size_t index = 0; index < posed->size(); ++index) {
+        REQUIRE((*posed)[index].x == Catch::Approx((*cpu_posed)[index].x).margin(1.0e-4));
+        REQUIRE((*posed)[index].y == Catch::Approx((*cpu_posed)[index].y).margin(1.0e-4));
+        REQUIRE((*posed)[index].z == Catch::Approx((*cpu_posed)[index].z).margin(1.0e-4));
+    }
+
+    const auto revision = cuda.mesh_store().geometry_revision("body");
+    REQUIRE(cuda.set_coordinate_frame(frame_dx, &error));
+    REQUIRE(cuda.mesh_store().geometry_revision("body") > revision);
+    REQUIRE_FALSE(cuda.mesh_store().device_resident("body"));
+    REQUIRE(cuda.mesh_store().device_rest_positions("body", &error).has_value());
+    REQUIRE(cuda.mesh_store().device_resident("body"));
+
+    cuda.new_project();
+    REQUIRE_FALSE(cuda.mesh_store().contains("body"));
+}
+
+TEST_CASE("headless cuda releases ram mesh unless preserve is set",
+    "[headless][mesh-store][cuda]")
+{
+    std::string cuda_error;
+    if (!ORL::viewer_headless::cuda_device_available(&cuda_error)) {
+        SKIP("CUDA device is unavailable");
+    }
+
+    auto mesh = make_triangle_mesh();
+    mesh.model = glm::translate(glm::mat4{1.0f}, glm::vec3{2.0f, 0.0f, 0.0f});
+
+    Session cuda("cuda");
+    REQUIRE_FALSE(cuda.preserve_ram_mesh());
+    REQUIRE(cuda.add_mesh("body", mesh));
+    REQUIRE(cuda.mesh_store().ram_mesh_resident("body"));
+    REQUIRE(cuda.mesh_store().metadata("body") != nullptr);
+    REQUIRE(cuda.mesh_store().metadata("body")->vertex_count == 3);
+    REQUIRE(cuda.mesh_store().vertex_count("body") == 3);
+    REQUIRE(cuda.mesh_store().index_count("body") == 3);
+
+    std::string error;
+    REQUIRE(cuda.mesh_store().device_rest_positions("body", &error).has_value());
+    REQUIRE(cuda.mesh_store().device_resident("body"));
+    REQUIRE_FALSE(cuda.mesh_store().ram_mesh_resident("body"));
+    REQUIRE(cuda.mesh_store().metadata("body")->vertex_count == 3);
+    REQUIRE(cuda.mesh_store().vertex_count("body") == 3);
+    REQUIRE(cuda.mesh_readback_count() == 0);
+
+    const auto rest = cuda.mesh_store().rest_geometry("body", true, &error);
+    REQUIRE(rest.has_value());
+    REQUIRE(rest->positions.size() == 3);
+    REQUIRE(rest->indices == mesh.indices);
+    REQUIRE(rest->positions[0].x == Catch::Approx(0.0f).margin(1.0e-5));
+    REQUIRE(rest->positions[1].x == Catch::Approx(1.0f).margin(1.0e-5));
+    REQUIRE(rest->positions[2].y == Catch::Approx(1.0f).margin(1.0e-5));
+    REQUIRE(cuda.mesh_readback_count() == 1);
+    REQUIRE_FALSE(cuda.mesh_store().ram_mesh_resident("body"));
+
+    const auto rest_positions = cuda.get_mesh_positions("body", false, &error);
+    REQUIRE(rest_positions.has_value());
+    REQUIRE(rest_positions->size() == 3);
+    REQUIRE((*rest_positions)[1].x == Catch::Approx(1.0f).margin(1.0e-5));
+    REQUIRE_FALSE(cuda.mesh_store().ram_mesh_resident("body"));
+
+    Session evaluated("cuda");
+    require_headless_rig(evaluated);
+    REQUIRE(evaluated.mesh_store().device_rest_positions("body", &error).has_value());
+    REQUIRE_FALSE(evaluated.mesh_store().ram_mesh_resident("body"));
+    const auto readbacks_before_eval = evaluated.mesh_readback_count();
+    REQUIRE(evaluated.evaluate(&error));
+    REQUIRE(error.empty());
+    REQUIRE(evaluated.mesh_readback_count() == readbacks_before_eval);
+    REQUIRE_FALSE(evaluated.mesh_store().ram_mesh_resident("body"));
+    const auto posed = evaluated.get_mesh_positions("body", true, &error);
+    REQUIRE(posed.has_value());
+    REQUIRE(posed->size() == 3);
+    REQUIRE(evaluated.mesh_readback_count() == readbacks_before_eval);
+    REQUIRE_FALSE(evaluated.mesh_store().ram_mesh_resident("body"));
+
+    Session preserved("cuda");
+    preserved.set_preserve_ram_mesh(true);
+    REQUIRE(preserved.preserve_ram_mesh());
+    REQUIRE(preserved.add_mesh("body", mesh));
+    REQUIRE(preserved.mesh_store().device_rest_positions("body", &error).has_value());
+    REQUIRE(preserved.mesh_store().ram_mesh_resident("body"));
+    const auto kept = preserved.mesh_store().rest_geometry("body", true, &error);
+    REQUIRE(kept.has_value());
+    REQUIRE(kept->positions[1].x == Catch::Approx(1.0f));
+    REQUIRE(preserved.mesh_store().ram_mesh_resident("body"));
+    REQUIRE(preserved.mesh_readback_count() == 0);
+}
+
+TEST_CASE("mesh pool stores references without geometry copies",
+    "[headless][mesh-pool][reference]")
+{
+    Session session;
+    REQUIRE(session.add_mesh("body", make_triangle_mesh()));
+    const auto* reference = session.document().scene().find_mesh("body");
+    REQUIRE(reference != nullptr);
+    REQUIRE(reference->name == "body");
+    REQUIRE(reference->vertex_count == 3);
+    REQUIRE(reference->index_count == 3);
+    REQUIRE(session.mesh_store().contains("body"));
+    const auto rest = session.mesh_store().rest_geometry("body", true);
+    REQUIRE(rest.has_value());
+    REQUIRE(rest->positions.size() == 3);
+}
+
+TEST_CASE("new project files omit mesh positions and indices",
+    "[headless][mesh-pool][serialization]")
+{
+    Session source;
+    REQUIRE(source.add_mesh("body", make_triangle_mesh()));
+    const auto path =
+        std::filesystem::temp_directory_path()
+        / "orl_reference_mesh_pool_v6.json";
+    std::filesystem::remove(path);
+    std::string error;
+    REQUIRE(source.save(path, &error));
+    const auto text = read_text_file(path);
+    REQUIRE(text.find("\"format_version\": 6") != std::string::npos);
+    REQUIRE(text.find("\"vertex_count\": 3") != std::string::npos);
+    REQUIRE(text.find("\"index_count\": 3") != std::string::npos);
+    REQUIRE(text.find("\"positions\"") == std::string::npos);
+    REQUIRE(text.find("\"indices\"") == std::string::npos);
+
+    Session restored;
+    REQUIRE(restored.load(path, &error));
+    std::filesystem::remove(path);
+    const auto* reference = restored.document().scene().find_mesh("body");
+    REQUIRE(reference != nullptr);
+    REQUIRE(reference->vertex_count == 3);
+    REQUIRE(reference->index_count == 3);
+    REQUIRE_FALSE(restored.mesh_store().contains("body"));
+    const auto meshes = restored.get_scene_meshes(
+        ORL::viewer_core::SceneQueryOptions{true});
+    REQUIRE(meshes.size() == 1);
+    REQUIRE_FALSE(meshes.front().data_included);
+    REQUIRE(meshes.front().geometry_unavailable);
+    REQUIRE(meshes.front().positions.empty());
+}
+
+TEST_CASE("legacy version 5 mesh arrays migrate into the headless store",
+    "[headless][mesh-pool][serialization][legacy]")
+{
+    Session source;
+    REQUIRE(source.add_mesh("body", make_triangle_mesh()));
+    const auto path =
+        std::filesystem::temp_directory_path()
+        / "orl_reference_mesh_pool_v5.json";
+    std::filesystem::remove(path);
+    std::string error;
+    REQUIRE(source.save(path, &error));
+    auto text = read_text_file(path);
+    const auto version = text.find("\"format_version\": 6");
+    REQUIRE(version != std::string::npos);
+    text.replace(version, std::string("\"format_version\": 6").size(),
+        "\"format_version\": 5");
+    const auto counts = text.find("\"index_count\": 3");
+    REQUIRE(counts != std::string::npos);
+    text.insert(counts + std::string("\"index_count\": 3").size(),
+        ",\n      \"positions\": [\n"
+        "        [0.0, 0.0, 0.0],\n"
+        "        [1.0, 0.0, 0.0],\n"
+        "        [0.0, 1.0, 0.0]\n"
+        "      ],\n"
+        "      \"indices\": [0, 1, 2]");
+    write_text_file(path, text);
+
+    Session restored;
+    REQUIRE(restored.load(path, &error));
+    std::filesystem::remove(path);
+    REQUIRE(restored.mesh_store().contains("body"));
+    const auto rest = restored.mesh_store().rest_geometry("body", true);
+    REQUIRE(rest.has_value());
+    REQUIRE(rest->positions.size() == 3);
+    REQUIRE(rest->positions[1].x == Catch::Approx(1.0f));
+    REQUIRE(rest->indices == std::vector<std::uint32_t>{0, 1, 2});
+    const auto meshes = restored.get_scene_meshes(
+        ORL::viewer_core::SceneQueryOptions{true});
+    REQUIRE(meshes.size() == 1);
+    REQUIRE(meshes.front().data_included);
+    REQUIRE_FALSE(meshes.front().geometry_unavailable);
+    REQUIRE(meshes.front().positions.size() == 3);
+}
+
+TEST_CASE("scene mesh queries request geometry only when include_data is set",
+    "[headless][mesh-pool][query]")
+{
+    Session session;
+    ORL::viewer_core::MeshReference reference;
+    reference.name = "body";
+    reference.vertex_count = 3;
+    reference.index_count = 3;
+    REQUIRE(session.document().scene().add_mesh(std::move(reference)));
+
+    FakeGeometryProvider fake;
+    session.set_geometry_provider(&fake);
+
+    const auto metadata = session.get_scene_meshes();
+    REQUIRE(metadata.size() == 1);
+    REQUIRE(metadata.front().vertex_count == 3);
+    REQUIRE_FALSE(metadata.front().data_included);
+    REQUIRE_FALSE(metadata.front().geometry_unavailable);
+    REQUIRE(fake.rest_calls == 0);
+
+    const auto from_fake = session.get_scene_meshes(
+        ORL::viewer_core::SceneQueryOptions{true});
+    REQUIRE(fake.rest_calls == 1);
+    REQUIRE(from_fake.front().data_included);
+    REQUIRE_FALSE(from_fake.front().geometry_unavailable);
+    REQUIRE(from_fake.front().positions.size() == 3);
+    REQUIRE(from_fake.front().indices.size() == 3);
+
+    session.set_geometry_provider(nullptr);
+    const auto unavailable = session.get_scene_meshes(
+        ORL::viewer_core::SceneQueryOptions{true});
+    REQUIRE_FALSE(unavailable.front().data_included);
+    REQUIRE(unavailable.front().geometry_unavailable);
+    REQUIRE(unavailable.front().positions.empty());
+
+    const auto no_provider = ORL::viewer_core::build_scene_snapshot(
+        session.document(), "cpu", session.epoch(), session.revision(),
+        ORL::viewer_core::SceneQueryOptions{true});
+    REQUIRE(no_provider.scene_meshes.size() == 1);
+    REQUIRE_FALSE(no_provider.scene_meshes.front().data_included);
+    REQUIRE(no_provider.scene_meshes.front().geometry_unavailable);
+
+    Session headless;
+    REQUIRE(headless.add_mesh("body", make_triangle_mesh()));
+    const auto from_store = headless.get_scene_meshes(
+        ORL::viewer_core::SceneQueryOptions{true});
+    REQUIRE(from_store.size() == 1);
+    REQUIRE(from_store.front().data_included);
+    REQUIRE_FALSE(from_store.front().geometry_unavailable);
+    REQUIRE(from_store.front().positions.size() == 3);
+    REQUIRE(from_store.front().positions[1].values[0]
+        == Catch::Approx(1.0));
 }

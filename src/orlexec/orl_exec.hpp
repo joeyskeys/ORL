@@ -102,6 +102,10 @@ public:
     bool reserve(std::size_t element_capacity);
     bool resize(std::size_t element_count);
     void clear();
+    // Drop host storage while leaving the buffer object alive. CUDA
+    // executions key device allocations by this object's address, so the
+    // object itself must not be replaced.
+    void release_storage();
 
     const void* data() const { return storage_.data(); }
     void* data();
@@ -227,6 +231,10 @@ public:
     // back to the host. Host-bound buffers are still uploaded when modified.
     bool evaluate_device(std::uint32_t element_count = 1);
     std::optional<DeviceBufferView> device_buffer_view(std::string_view parameter);
+    // Copy one bound CUDA buffer back into its host OrlBuffer without
+    // uploading host contents first. The host buffer must already have the
+    // logical element count of the device allocation.
+    bool download_buffer(std::string_view parameter);
     std::optional<std::uint64_t> device_buffer_pointer(std::string_view parameter);
     // Returns the complete persistent packed CUDA allocation.
     std::optional<DeviceBufferView> persistent_packed_device_view();

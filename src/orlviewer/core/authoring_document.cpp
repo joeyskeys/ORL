@@ -129,6 +129,7 @@ void AuthoringDocument::clear() {
     controller_attachments_.clear();
     target_controllers_.clear();
     scene_.clear();
+    pending_mesh_geometry_.clear();
     solver_graph_ = {};
     deformer_graph_ = {};
     staged_graphs_ = false;
@@ -1954,6 +1955,27 @@ bool AuthoringDocument::valid_controller_shape(
         || shape == "triangle" || shape == "diamond"
         || shape == "star" || shape == "cross"
         || shape == "arrow" || shape == "polygon";
+}
+
+void AuthoringDocument::set_pending_mesh_geometry(
+    std::string name, orlrig::MeshData mesh)
+{
+    pending_mesh_geometry_[std::move(name)] = std::move(mesh);
+}
+
+std::optional<orlrig::MeshData>
+AuthoringDocument::take_pending_mesh_geometry(std::string_view name) {
+    const auto found = pending_mesh_geometry_.find(std::string{name});
+    if (found == pending_mesh_geometry_.end()) {
+        return std::nullopt;
+    }
+    orlrig::MeshData mesh = std::move(found->second);
+    pending_mesh_geometry_.erase(found);
+    return mesh;
+}
+
+void AuthoringDocument::clear_pending_mesh_geometry() {
+    pending_mesh_geometry_.clear();
 }
 
 std::string AuthoringDocument::normalized_shape(std::string_view shape) {

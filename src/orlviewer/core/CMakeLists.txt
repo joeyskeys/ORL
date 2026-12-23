@@ -16,6 +16,7 @@ add_library(orlviewer_core STATIC
     scene_query.hpp
     mesh_pool.cpp
     mesh_pool.hpp
+    mesh_geometry_provider.hpp
     scene_model.cpp
     scene_model.hpp
 )
@@ -24,6 +25,7 @@ target_include_directories(orlviewer_core
     PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}"
         "${CMAKE_SOURCE_DIR}/src/include"
+        "${CMAKE_SOURCE_DIR}/src/orlexec"
 )
 
 target_compile_features(orlviewer_core PUBLIC cxx_std_20)

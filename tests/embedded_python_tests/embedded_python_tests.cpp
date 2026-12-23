@@ -12,7 +12,7 @@ TEST_CASE("embedded Python uses the shared semantic document",
 {
     ORL::viewer_headless::Session session;
     auto& document = session.document();
-    REQUIRE(document.scene().add_mesh({"body", {}, {}}));
+    REQUIRE(document.scene().add_mesh({"body", {}}));
     REQUIRE(document.scene().add_object(
         "body_object", "body",
         glm::translate(glm::mat4{1.0f}, glm::vec3{1.0f, 2.0f, 3.0f}))

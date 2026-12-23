@@ -644,7 +644,8 @@ SceneQuerySnapshot build_scene_snapshot(
     std::string backend,
     std::uint64_t epoch,
     std::uint64_t revision,
-    SceneQueryOptions options)
+    SceneQueryOptions options,
+    MeshGeometryProvider* geometry)
 {
     SceneQuerySnapshot result;
     result.backend = lowercase(std::move(backend));
@@ -899,16 +900,27 @@ SceneQuerySnapshot build_scene_snapshot(
         QuerySceneMesh value;
         value.name = mesh.name;
         value.source_path = mesh.source_path.generic_string();
-        value.model = query_matrix(mesh.data.model);
-        value.vertex_count = mesh.data.positions.size();
-        value.index_count = mesh.data.indices.size();
-        value.data_included = options.include_data;
+        value.model = query_matrix(mesh.model);
+        value.vertex_count = mesh.vertex_count;
+        value.index_count = mesh.index_count;
         if (options.include_data) {
-            value.positions.reserve(mesh.data.positions.size());
-            for (const auto& position : mesh.data.positions) {
-                value.positions.push_back(query_vec3(position));
+            std::string geometry_error;
+            const auto rest = geometry == nullptr
+                ? std::optional<orlrig::MeshData>{}
+                : geometry->rest_geometry(mesh.name, true, &geometry_error);
+            if (!rest.has_value()) {
+                value.data_included = false;
+                value.geometry_unavailable = true;
+            } else {
+                value.data_included = true;
+                value.positions.reserve(rest->positions.size());
+                for (const auto& position : rest->positions) {
+                    value.positions.push_back(query_vec3(position));
+                }
+                value.indices = rest->indices;
+                value.vertex_count = rest->positions.size();
+                value.index_count = rest->indices.size();
             }
-            value.indices = mesh.data.indices;
         }
         result.scene_meshes.push_back(std::move(value));
     }
@@ -1230,6 +1242,7 @@ QueryValue to_query_value(const QuerySceneMesh& mesh) {
     result.emplace("index_count",
         static_cast<std::uint64_t>(mesh.index_count));
     result.emplace("data_included", mesh.data_included);
+    result.emplace("geometry_unavailable", mesh.geometry_unavailable);
     QueryValue::Array positions;
     for (const auto& position : mesh.positions) {
         positions.emplace_back(vec3_value(position));

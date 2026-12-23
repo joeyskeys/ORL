@@ -97,6 +97,12 @@ NB_MODULE(_orlviewer, m) {
             "Create a renderer-independent batch session.")
         .def_prop_ro("backend",
             [](const OpsSession& self) { return self.backend(); })
+        .def_prop_rw("preserve_ram_mesh",
+            [](const OpsSession& self) { return self.preserve_ram_mesh(); },
+            [](OpsSession& self, bool preserve) {
+                self.set_preserve_ram_mesh(preserve);
+            },
+            "Keep the CUDA rest-mesh RAM copy after GPU upload. Default is false.")
         .def("new_project", &OpsSession::new_project,
             "Reset the headless session to an empty project.")
         .def("save", &OpsSession::save, nb::arg("path"),
@@ -331,14 +337,14 @@ NB_MODULE(_orlviewer, m) {
     // Python-native dictionaries/lists; the C++ DTOs and matrix convention
     // stay private to the binding/core boundary.
         .def("get_session_info",
-            [](const OpsSession& self) {
+            [](OpsSession& self) {
                 return query_value_to_python(
                     ORL::viewer_core::to_session_info_value(
                         self.scene_snapshot()));
             },
             "Return canonical session metadata, including epoch and revision.")
         .def("get_scene_snapshot",
-            [](const OpsSession& self, bool include_data) {
+            [](OpsSession& self, bool include_data) {
                 return query_value_to_python(
                     ORL::viewer_core::to_query_value(
                         self.scene_snapshot(include_data)));
@@ -346,7 +352,7 @@ NB_MODULE(_orlviewer, m) {
             nb::arg("include_data") = false,
             "Return the complete renderer-independent scene snapshot.")
         .def("list_components",
-            [](const OpsSession& self,
+            [](OpsSession& self,
                 const std::string& kind,
                 bool include_data) {
                 nb::list result;
@@ -362,7 +368,7 @@ NB_MODULE(_orlviewer, m) {
             nb::arg("include_data") = false,
             "List rich component payloads in deterministic name/ID order.")
         .def("get_component",
-            [](const OpsSession& self,
+            [](OpsSession& self,
                 const std::string& selector,
                 bool include_data) -> nb::object {
                 const auto component =
@@ -377,7 +383,7 @@ NB_MODULE(_orlviewer, m) {
             nb::arg("include_data") = false,
             "Get a rich component by name or stable numeric ID.")
         .def("get_selection",
-            [](const OpsSession& self) {
+            [](OpsSession& self) {
                 nb::list result;
                 for (const auto& ref : self.query_selection()) {
                     result.append(query_value_to_python(
@@ -387,7 +393,7 @@ NB_MODULE(_orlviewer, m) {
             },
             "Return the current selection as resolved component references.")
         .def("get_roles",
-            [](const OpsSession& self) {
+            [](OpsSession& self) {
                 nb::list result;
                 for (const auto& role : self.query_roles()) {
                     result.append(query_value_to_python(
@@ -397,7 +403,7 @@ NB_MODULE(_orlviewer, m) {
             },
             "Return named component roles in deterministic order.")
         .def("get_scene_meshes",
-            [](const OpsSession& self, bool include_data) {
+            [](OpsSession& self, bool include_data) {
                 nb::list result;
                 for (const auto& mesh :
                     self.query_scene_meshes(include_data))
@@ -409,8 +415,16 @@ NB_MODULE(_orlviewer, m) {
             },
             nb::arg("include_data") = false,
             "Return scene mesh metadata and optional mesh arrays.")
+        .def("add_mesh", &OpsSession::add_mesh,
+            nb::arg("name"), nb::arg("positions"), nb::arg("indices"),
+            "Add a mesh from rest positions and triangle indices.")
+        .def("evaluate", &OpsSession::evaluate,
+            "Evaluate solvers, weights, and deformers for this session.")
+        .def("get_mesh_positions", &OpsSession::mesh_positions,
+            nb::arg("mesh_id"), nb::arg("evaluated") = false,
+            "Return rest or evaluated mesh positions.")
         .def("get_scene_objects",
-            [](const OpsSession& self) {
+            [](OpsSession& self) {
                 nb::list result;
                 for (const auto& object : self.query_scene_objects()) {
                     result.append(query_value_to_python(

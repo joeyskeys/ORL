@@ -28,6 +28,7 @@
 #include "concepts/camera.h"
 #include "control_map.hpp"
 #include "headless/headless_session.hpp"
+#include "viewer_mesh_geometry_provider.hpp"
 #include "live/live_control.hpp"
 #include "selection.hpp"
 #include "scene_graph_context.hpp"
@@ -779,6 +780,12 @@ int main(int argc, char** argv) {
     ORL::LoadModelOp load_model(
         scene, context, &window_backend, world_frame, ORL::frame_gl,
         mesh_sources, &document.scene());
+    std::unique_ptr<ORL::ViewerMeshGeometryProvider> viewer_geometry;
+    if (scene.drawable_mgr != nullptr) {
+        viewer_geometry = std::make_unique<ORL::ViewerMeshGeometryProvider>(
+            *scene.drawable_mgr, document.scene(), &context);
+        session.set_geometry_provider(viewer_geometry.get());
+    }
     ORL::MeshPickingFeature* mesh_pick_feature = nullptr;
     ORL::RigPickingFeature* rig_pick_feature = nullptr;
     ORL::JointPickingFeature* joint_pick_feature = nullptr;
@@ -938,8 +945,14 @@ int main(int argc, char** argv) {
         [&document] {
                 ORL::ProjectSceneData data;
                 for (const auto& mesh : document.scene().meshes()) {
-                    data.meshes.push_back(
-                        {mesh.name, mesh.source_path, mesh.data});
+                    ORL::ProjectMeshReference reference;
+                    reference.name = mesh.name;
+                    reference.path = mesh.source_path;
+                    reference.source_submesh = mesh.source_submesh;
+                    reference.model = mesh.model;
+                    reference.vertex_count = mesh.vertex_count;
+                    reference.index_count = mesh.index_count;
+                    data.meshes.push_back(std::move(reference));
                 }
                 for (const auto& object : document.scene().objects()) {
                     data.objects.push_back({
@@ -979,6 +992,30 @@ int main(int argc, char** argv) {
                 for (const auto& [source_path, expected_meshes] :
                     source_paths)
                 {
+                    if (source_path.empty()) {
+                        for (const auto& expected_name : expected_meshes) {
+                            const auto source = std::find_if(
+                                data.meshes.begin(), data.meshes.end(),
+                                [&expected_name](
+                                    const ORL::ProjectMeshReference& mesh) {
+                                    return mesh.name == expected_name;
+                                });
+                            ORL::viewer_core::MeshReference reference;
+                            reference.name = expected_name;
+                            if (source != data.meshes.end()) {
+                                reference.source_submesh =
+                                    source->source_submesh;
+                                reference.model = source->model;
+                                reference.vertex_count = source->vertex_count;
+                                reference.index_count = source->index_count;
+                            }
+                            document.scene().add_mesh(std::move(reference));
+                            errors.push_back(
+                                "Project mesh '" + expected_name
+                                + "' has no source path; geometry was not restored");
+                        }
+                        continue;
+                    }
                     std::vector<std::string> added;
                     std::string error;
                     if (!load_model.load_file(
@@ -999,11 +1036,11 @@ int main(int argc, char** argv) {
                                 + "' was not produced by '"
                                 + source_path.string() + "'");
                         }
-                        if (auto* asset =
-                                document.scene().find_mesh(expected_name);
-                            asset != nullptr)
+                        if (document.scene().find_mesh(expected_name)
+                            != nullptr)
                         {
-                            asset->source_path = source_path;
+                            document.scene().set_mesh_source_path(
+                                expected_name, source_path);
                         } else {
                             const auto source = std::find_if(
                                 data.meshes.begin(), data.meshes.end(),
@@ -1011,10 +1048,17 @@ int main(int argc, char** argv) {
                                     const ORL::ProjectMeshReference& mesh) {
                                     return mesh.name == expected_name;
                                 });
-                            document.scene().add_mesh({
-                                expected_name, source_path,
-                                source == data.meshes.end()
-                                    ? orlrig::MeshData{} : source->data});
+                            ORL::viewer_core::MeshReference reference;
+                            reference.name = expected_name;
+                            reference.source_path = source_path;
+                            if (source != data.meshes.end()) {
+                                reference.source_submesh =
+                                    source->source_submesh;
+                                reference.model = source->model;
+                                reference.vertex_count = source->vertex_count;
+                                reference.index_count = source->index_count;
+                            }
+                            document.scene().add_mesh(std::move(reference));
                         }
                     }
                 }

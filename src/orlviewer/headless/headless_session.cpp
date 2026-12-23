@@ -7,6 +7,8 @@
 #include <string_view>
 #include <utility>
 
+#include "../headless_eval/headless_rig_runtime.hpp"
+
 #include "../core/project_serialization.hpp"
 #include "orlrig/graph_resources.hpp"
 #include "orlrig/joint.hpp"
@@ -65,9 +67,22 @@ Session::Session(std::string backend)
     if (backend_.empty()) {
         backend_ = "cpu";
     }
-    if (backend_ != "cpu") {
+    if (backend_ == "gpu") {
+        backend_ = "cuda";
+    }
+    if (backend_ != "cpu" && backend_ != "cuda") {
         throw std::invalid_argument(
-            "Headless sessions currently support only the 'cpu' backend");
+            "Headless sessions support the 'cpu' and 'cuda' backends");
+    }
+    if (backend_ == "cuda") {
+        std::string cuda_error;
+        if (!cuda_device_available(&cuda_error)) {
+            throw std::invalid_argument(
+                cuda_error.empty()
+                    ? "Headless CUDA backend is unavailable"
+                    : "Headless CUDA backend is unavailable: " + cuda_error);
+        }
+        mesh_store_ = HeadlessMeshStore(HeadlessMeshDevice::Cuda);
     }
     std::string registry_error;
     if (!orlrig::register_rig_node_definitions(
@@ -78,6 +93,42 @@ Session::Session(std::string backend)
                 ? "Unable to initialize rig graph definitions"
                 : registry_error);
     }
+}
+
+Session::~Session() = default;
+
+HeadlessRigRuntime& Session::runtime() {
+    if (runtime_ == nullptr) {
+        runtime_ = std::make_unique<HeadlessRigRuntime>(
+            document_, mesh_store_,
+            backend_ == "cuda" ? exec::Backend::Cuda : exec::Backend::Cpu);
+    }
+    return *runtime_;
+}
+
+void Session::set_preserve_ram_mesh(bool preserve) {
+    mesh_store_.set_preserve_ram_mesh(preserve);
+}
+
+bool Session::sync_mesh_store(std::string* error) {
+    for (const auto& mesh : document_.scene().meshes()) {
+        if (auto pending =
+                document_.take_pending_mesh_geometry(mesh.name);
+            pending.has_value())
+        {
+            if (!mesh_store_.set_mesh(mesh.name, std::move(*pending), error)) {
+                return false;
+            }
+            continue;
+        }
+    }
+    for (const auto& mesh_id : mesh_store_.mesh_ids()) {
+        if (document_.scene().find_mesh(mesh_id) == nullptr) {
+            mesh_store_.remove_mesh(mesh_id);
+        }
+    }
+    document_.clear_pending_mesh_geometry();
+    return true;
 }
 
 std::uint64_t Session::revision() const {
@@ -103,15 +154,16 @@ std::uint64_t Session::revision() const {
 }
 
 viewer_core::SceneQuerySnapshot Session::scene_snapshot(
-    viewer_core::SceneQueryOptions options) const
+    viewer_core::SceneQueryOptions options)
 {
     return viewer_core::build_scene_snapshot(
-        document_, backend_, epoch_, revision(), options);
+        document_, backend_, epoch_, revision(), options,
+        geometry_provider());
 }
 
 std::vector<viewer_core::QueryComponent> Session::list_components(
     std::string_view kind,
-    viewer_core::SceneQueryOptions options) const
+    viewer_core::SceneQueryOptions options)
 {
     auto snapshot = scene_snapshot(options);
     std::string filter{kind};
@@ -133,32 +185,32 @@ std::vector<viewer_core::QueryComponent> Session::list_components(
 
 std::optional<viewer_core::QueryComponent> Session::get_component(
     std::string_view selector,
-    viewer_core::SceneQueryOptions options) const
+    viewer_core::SceneQueryOptions options)
 {
     return viewer_core::find_component_query(
         scene_snapshot(options), selector);
 }
 
-std::vector<viewer_core::QueryRef> Session::get_selection() const {
+std::vector<viewer_core::QueryRef> Session::get_selection() {
     return scene_snapshot().selection;
 }
 
-std::vector<viewer_core::QueryRole> Session::get_roles() const {
+std::vector<viewer_core::QueryRole> Session::get_roles() {
     return scene_snapshot().roles;
 }
 
 std::vector<viewer_core::QuerySceneMesh> Session::get_scene_meshes(
-    viewer_core::SceneQueryOptions options) const
+    viewer_core::SceneQueryOptions options)
 {
     return scene_snapshot(options).scene_meshes;
 }
 
-std::vector<viewer_core::QuerySceneObject> Session::get_scene_objects() const {
+std::vector<viewer_core::QuerySceneObject> Session::get_scene_objects() {
     return scene_snapshot().scene_objects;
 }
 
 std::optional<viewer_core::QuerySceneObject> Session::get_scene_object(
-    viewer_core::SceneObjectId id) const
+    viewer_core::SceneObjectId id)
 {
     const auto objects = get_scene_objects();
     const auto found = std::find_if(
@@ -304,7 +356,8 @@ bool Session::clear_scene_object_parent(
 std::vector<viewer_core::QueryGraph> Session::get_graph(
     std::string_view stage) const
 {
-    auto graphs = scene_snapshot().graphs;
+    auto graphs = viewer_core::build_scene_snapshot(
+        document_, backend_, epoch_, revision()).graphs;
     if (stage.empty()) {
         return graphs;
     }
@@ -331,11 +384,14 @@ Session::get_graph_definitions(
 std::vector<viewer_core::QueryInputMapping>
 Session::get_input_mappings() const
 {
-    return scene_snapshot().input_mappings;
+    return viewer_core::build_scene_snapshot(
+        document_, backend_, epoch_, revision()).input_mappings;
 }
 
 void Session::new_project() {
     commands_.new_project();
+    mesh_store_.clear();
+    runtime_.reset();
     ++epoch_;
 }
 
@@ -343,7 +399,97 @@ bool Session::set_coordinate_frame(
     const Frame& frame,
     std::string* error)
 {
-    return document_.set_coordinate_frame(frame, error);
+    const Frame previous = document_.coordinate_frame();
+    if (!document_.set_coordinate_frame(frame, error)) {
+        return false;
+    }
+    if (!previous.same_basis(document_.coordinate_frame())
+        && !mesh_store_.convert_coordinate_frame(
+            previous, document_.coordinate_frame(), error))
+    {
+        return false;
+    }
+    runtime_.reset();
+    return true;
+}
+
+bool Session::add_mesh(
+    std::string name,
+    orlrig::MeshData mesh,
+    std::string* error)
+{
+    viewer_core::MeshReference reference;
+    reference.name = name;
+    reference.model = mesh.model;
+    reference.vertex_count = mesh.positions.size();
+    reference.index_count = mesh.indices.size();
+    if (!document_.scene().add_mesh(std::move(reference))) {
+        return set_error(error, "Unable to add headless mesh '" + name + "'");
+    }
+    if (!mesh_store_.set_mesh(std::move(name), std::move(mesh), error)) {
+        return false;
+    }
+    runtime_.reset();
+    return true;
+}
+
+bool Session::remove_mesh(std::string_view name, std::string* error) {
+    if (!document_.scene().remove_mesh(name)) {
+        return set_error(error, "Headless mesh was not found");
+    }
+    mesh_store_.remove_mesh(name);
+    runtime_.reset();
+    return true;
+}
+
+bool Session::evaluate(std::string* error) {
+    if (!sync_mesh_store(error)) {
+        return false;
+    }
+    return runtime().evaluate(error);
+}
+
+std::optional<std::vector<glm::vec3>> Session::get_mesh_positions(
+    std::string_view mesh_id,
+    bool evaluated,
+    std::string* error)
+{
+    if (!sync_mesh_store(error)) {
+        return std::nullopt;
+    }
+    if (evaluated) {
+        if (runtime_ == nullptr
+            || !runtime_->materialize_evaluated_positions(mesh_id, error))
+        {
+            if (runtime_ == nullptr) {
+                set_error(error, "Headless mesh has not been evaluated");
+            }
+            return std::nullopt;
+        }
+        const auto posed = mesh_store_.evaluated_geometry(mesh_id, error);
+        if (!posed.has_value()) {
+            return std::nullopt;
+        }
+        return posed->positions;
+    }
+    const auto rest = mesh_store_.rest_geometry(mesh_id, false, error);
+    if (!rest.has_value()) {
+        if (document_.scene().find_mesh(mesh_id) != nullptr) {
+            set_error(error,
+                "Headless mesh geometry is unavailable for '"
+                    + std::string{mesh_id} + "'");
+        }
+        return std::nullopt;
+    }
+    return rest->positions;
+}
+
+std::uint64_t Session::mesh_readback_count() const {
+    return mesh_store_.readback_count();
+}
+
+std::uint64_t Session::deformer_readback_count() const {
+    return runtime_ == nullptr ? 0 : runtime_->deformer_readback_count();
 }
 
 bool Session::save(
@@ -358,6 +504,11 @@ bool Session::load(
     std::string* error)
 {
     if (commands_.load(path, error)) {
+        mesh_store_.clear();
+        runtime_.reset();
+        if (!sync_mesh_store(error)) {
+            return false;
+        }
         ++epoch_;
         return true;
     }

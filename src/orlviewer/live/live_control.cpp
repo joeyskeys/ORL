@@ -566,14 +566,12 @@ std::string unique_name(
 }
 
 Json component_value(
-    const viewer_headless::Session& session,
+    viewer_headless::Session& session,
     const orlrig::Component& component,
     Allocator& allocator,
     viewer_core::SceneQueryOptions options = {})
 {
-    const auto snapshot = viewer_core::build_scene_snapshot(
-        session.document(), session.backend(), session.epoch(),
-        session.revision(), options);
+    const auto snapshot = session.scene_snapshot(options);
     for (const auto& value : snapshot.components) {
         if (value.id == component.id.value) {
             return query_value_json(
@@ -767,9 +765,7 @@ CommandResult execute_command(
     if (method == "get_session_info") {
         result = query_value_json(
             viewer_core::to_session_info_value(
-                viewer_core::build_scene_snapshot(
-                    session.document(), session.backend(),
-                    session.epoch(), session.revision())),
+                session.scene_snapshot()),
             allocator);
         return success();
     }
@@ -785,9 +781,7 @@ CommandResult execute_command(
             [](unsigned char character) {
                 return static_cast<char>(std::tolower(character));
             });
-        const auto snapshot = viewer_core::build_scene_snapshot(
-            session.document(), session.backend(), session.epoch(),
-            session.revision(),
+        const auto snapshot = session.scene_snapshot(
             viewer_core::SceneQueryOptions{include_data()});
         Json components(rapidjson::kArrayType);
         for (const auto& component : snapshot.components) {
@@ -826,18 +820,14 @@ CommandResult execute_command(
     if (method == "get_scene_snapshot") {
         result = query_value_json(
             viewer_core::to_query_value(
-                viewer_core::build_scene_snapshot(
-                    session.document(), session.backend(),
-                    session.epoch(), session.revision(),
+                session.scene_snapshot(
                     viewer_core::SceneQueryOptions{include_data()})),
             allocator);
         return success();
     }
 
     if (method == "get_selection") {
-        const auto snapshot = viewer_core::build_scene_snapshot(
-            session.document(), session.backend(), session.epoch(),
-            session.revision());
+        const auto snapshot = session.scene_snapshot();
         Json values(rapidjson::kArrayType);
         for (const auto& value : snapshot.selection) {
             values.PushBack(
@@ -850,9 +840,7 @@ CommandResult execute_command(
     }
 
     if (method == "get_roles") {
-        const auto snapshot = viewer_core::build_scene_snapshot(
-            session.document(), session.backend(), session.epoch(),
-            session.revision());
+        const auto snapshot = session.scene_snapshot();
         Json values(rapidjson::kArrayType);
         for (const auto& value : snapshot.roles) {
             values.PushBack(
@@ -865,9 +853,7 @@ CommandResult execute_command(
     }
 
     if (method == "get_scene_meshes") {
-        const auto snapshot = viewer_core::build_scene_snapshot(
-            session.document(), session.backend(), session.epoch(),
-            session.revision(),
+        const auto snapshot = session.scene_snapshot(
             viewer_core::SceneQueryOptions{include_data()});
         Json values(rapidjson::kArrayType);
         for (const auto& value : snapshot.scene_meshes) {
@@ -881,9 +867,7 @@ CommandResult execute_command(
     }
 
     if (method == "get_scene_objects") {
-        const auto snapshot = viewer_core::build_scene_snapshot(
-            session.document(), session.backend(), session.epoch(),
-            session.revision());
+        const auto snapshot = session.scene_snapshot();
         Json values(rapidjson::kArrayType);
         for (const auto& value : snapshot.scene_objects) {
             values.PushBack(
@@ -900,9 +884,7 @@ CommandResult execute_command(
         if (id == 0) {
             return failure("not_found", "Scene object was not found");
         }
-        const auto snapshot = viewer_core::build_scene_snapshot(
-            session.document(), session.backend(), session.epoch(),
-            session.revision());
+        const auto snapshot = session.scene_snapshot();
         const auto found = std::find_if(
             snapshot.scene_objects.begin(), snapshot.scene_objects.end(),
             [id](const viewer_core::QuerySceneObject& object) {
@@ -928,9 +910,7 @@ CommandResult execute_command(
                         std::tolower(character));
                 });
         }
-        const auto snapshot = viewer_core::build_scene_snapshot(
-            session.document(), session.backend(), session.epoch(),
-            session.revision());
+        const auto snapshot = session.scene_snapshot();
         Json values(rapidjson::kArrayType);
         for (const auto& value : snapshot.graphs) {
             if (!filter.empty() && value.stage != filter) {
@@ -972,9 +952,7 @@ CommandResult execute_command(
     }
 
     if (method == "get_input_mappings") {
-        const auto snapshot = viewer_core::build_scene_snapshot(
-            session.document(), session.backend(), session.epoch(),
-            session.revision());
+        const auto snapshot = session.scene_snapshot();
         Json values(rapidjson::kArrayType);
         for (const auto& value : snapshot.input_mappings) {
             values.PushBack(

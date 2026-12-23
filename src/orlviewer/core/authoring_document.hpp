@@ -14,6 +14,7 @@
 #include "ORL/frame.h"
 #include "orlgraph/graph_ir.hpp"
 #include "orlrig/component_store.hpp"
+#include "orlrig/mesh.hpp"
 #include "scene_model.hpp"
 
 namespace ORL::viewer_core
@@ -275,6 +276,14 @@ public:
     SceneModel& scene() { return scene_; }
     const SceneModel& scene() const { return scene_; }
 
+    // Legacy project files may still carry mesh arrays. Headless load
+    // migrates them into the geometry store; the pool itself never keeps
+    // this copy.
+    void set_pending_mesh_geometry(std::string name, orlrig::MeshData mesh);
+    std::optional<orlrig::MeshData> take_pending_mesh_geometry(
+        std::string_view name);
+    void clear_pending_mesh_geometry();
+
     void set_role(std::string role, ComponentId id);
     ComponentId role(std::string_view role) const;
     const std::unordered_map<std::string, ComponentId>& roles() const {
@@ -364,6 +373,7 @@ private:
     std::unordered_map<std::uint64_t, ComponentId> target_controllers_;
     Frame coordinate_frame_ = frame_gl;
     SceneModel scene_;
+    std::unordered_map<std::string, orlrig::MeshData> pending_mesh_geometry_;
     orlgraph::GraphModule solver_graph_;
     orlgraph::GraphModule deformer_graph_;
     bool staged_graphs_ = false;

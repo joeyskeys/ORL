@@ -7,6 +7,8 @@
 add_library(orlviewer_headless STATIC
     headless_session.cpp
     headless_session.hpp
+    headless_mesh_store.cpp
+    headless_mesh_store.hpp
 )
 
 target_include_directories(orlviewer_headless
@@ -16,4 +18,8 @@ target_include_directories(orlviewer_headless
 )
 
 target_compile_features(orlviewer_headless PUBLIC cxx_std_20)
-target_link_libraries(orlviewer_headless PUBLIC orlviewer_core)
+target_link_libraries(orlviewer_headless
+    PUBLIC
+        orlviewer_core
+        orlviewer_headless_eval
+)

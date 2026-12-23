@@ -34,7 +34,7 @@ using Json = rapidjson::Value;
 using Allocator = rapidjson::Document::AllocatorType;
 
 constexpr const char* kProjectMagic = "ORL_PROJECT";
-constexpr std::uint32_t kProjectFormatVersion = 5;
+constexpr std::uint32_t kProjectFormatVersion = 6;
 
 struct SavedJoint {
     std::uint64_t id = 0;
@@ -1680,21 +1680,12 @@ Json serialize_scene(const ProjectSceneData& scene,
         add(entry, "name", string_value(mesh.name, allocator), allocator);
         add(entry, "path",
             string_value(mesh.path.string(), allocator), allocator);
-        Json positions(rapidjson::kArrayType);
-        for (const auto& position : mesh.data.positions) {
-            Json value(rapidjson::kArrayType);
-            value.PushBack(position.x, allocator);
-            value.PushBack(position.y, allocator);
-            value.PushBack(position.z, allocator);
-            positions.PushBack(std::move(value), allocator);
-        }
-        add(entry, "positions", std::move(positions), allocator);
-        Json indices(rapidjson::kArrayType);
-        for (const auto index : mesh.data.indices) {
-            indices.PushBack(index, allocator);
-        }
-        add(entry, "indices", std::move(indices), allocator);
-        add_matrix(entry, "model", mesh.data.model, allocator);
+        add(entry, "source_submesh", Json{mesh.source_submesh}, allocator);
+        add(entry, "vertex_count",
+            Json{static_cast<std::uint64_t>(mesh.vertex_count)}, allocator);
+        add(entry, "index_count",
+            Json{static_cast<std::uint64_t>(mesh.index_count)}, allocator);
+        add_matrix(entry, "model", mesh.model, allocator);
         meshes.PushBack(std::move(entry), allocator);
     }
     add(result, "meshes", std::move(meshes), allocator);
@@ -1764,59 +1755,36 @@ void read_scene(const Json& document, ProjectSceneData& scene,
                 ProjectMeshReference mesh;
                 std::string path;
                 if (!read_string(entry, "name", mesh.name, errors)
-                    || !read_string(entry, "path", path, errors)
-                    || mesh.name.empty() || path.empty())
+                    || mesh.name.empty())
                 {
                     errors.emplace_back(
-                        "Project mesh entries require non-empty name and path");
+                        "Project mesh entries require a non-empty name");
                     continue;
                 }
+                read_string(entry, "path", path, errors, false);
                 mesh.path = std::move(path);
-                if (const auto* positions = member<void>(
-                        entry, "positions", errors, false);
-                    positions != nullptr)
+                if (entry.HasMember("source_submesh")
+                    && entry["source_submesh"].IsUint())
                 {
-                    if (!positions->IsArray()) {
-                        errors.emplace_back(
-                            "Project mesh positions must be an array");
-                        continue;
-                    }
-                    for (const auto& value : positions->GetArray()) {
-                        if (!value.IsArray() || value.Size() != 3
-                            || !value[0].IsNumber()
-                            || !value[1].IsNumber()
-                            || !value[2].IsNumber())
-                        {
-                            errors.emplace_back(
-                                "Project mesh position is invalid");
-                            continue;
-                        }
-                        mesh.data.positions.emplace_back(
-                            static_cast<float>(value[0].GetDouble()),
-                            static_cast<float>(value[1].GetDouble()),
-                            static_cast<float>(value[2].GetDouble()));
-                    }
+                    mesh.source_submesh = entry["source_submesh"].GetUint();
                 }
-                if (const auto* indices = member<void>(
-                        entry, "indices", errors, false);
-                    indices != nullptr)
+                if (entry.HasMember("vertex_count")
+                    && entry["vertex_count"].IsUint64())
                 {
-                    if (!indices->IsArray()) {
-                        errors.emplace_back(
-                            "Project mesh indices must be an array");
-                        continue;
-                    }
-                    for (const auto& value : indices->GetArray()) {
-                        if (!value.IsUint()) {
-                            errors.emplace_back(
-                                "Project mesh index is invalid");
-                            continue;
-                        }
-                        mesh.data.indices.push_back(value.GetUint());
-                    }
+                    mesh.vertex_count = static_cast<std::size_t>(
+                        entry["vertex_count"].GetUint64());
                 }
+                if (entry.HasMember("index_count")
+                    && entry["index_count"].IsUint64())
+                {
+                    mesh.index_count = static_cast<std::size_t>(
+                        entry["index_count"].GetUint64());
+                }
+                // Legacy version 5 files still carry positions and indices.
+                // Viewer load reloads geometry from the source file and
+                // ignores those arrays.
                 if (entry.HasMember("model")) {
-                    read_matrix(entry, "model", mesh.data.model, errors);
+                    read_matrix(entry, "model", mesh.model, errors);
                 }
                 scene.meshes.push_back(std::move(mesh));
             }

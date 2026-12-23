@@ -119,7 +119,9 @@ layout. `schema_version`, `epoch`, and `revision` identify the schema and
 logical session state.
 
 Large arrays are metadata-only by default. Request mesh, weight, or deformer
-contents explicitly with `include_data=True`:
+contents explicitly with `include_data=True`. Mesh arrays are materialized
+through the active geometry provider. If that geometry is unavailable,
+`data_included` is false and `geometry_unavailable` is true:
 
 ```python
 mesh_metadata = s.get_scene_meshes()

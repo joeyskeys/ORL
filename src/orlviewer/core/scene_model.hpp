@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -58,14 +59,19 @@ public:
 
     const MeshPool& mesh_pool() const { return mesh_pool_; }
 
-    bool add_mesh(MeshAsset mesh);
+    bool add_mesh(MeshReference mesh);
     bool remove_mesh(std::string_view name);
-    const MeshAsset* find_mesh(std::string_view name) const;
-    MeshAsset* find_mesh(std::string_view name);
-    const std::vector<MeshAsset>& meshes() const {
+    const MeshReference* find_mesh(std::string_view name) const;
+    const std::vector<MeshReference>& meshes() const {
         return mesh_pool_.meshes();
     }
-    std::vector<MeshAsset>& meshes() { return mesh_pool_.meshes(); }
+    bool set_mesh_source_path(
+        std::string_view name, std::filesystem::path source_path);
+    bool set_mesh_counts(
+        std::string_view name,
+        std::size_t vertex_count,
+        std::size_t index_count);
+    bool set_mesh_model(std::string_view name, const glm::mat4& model);
 
     SceneObjectId add_object(
         std::string name,

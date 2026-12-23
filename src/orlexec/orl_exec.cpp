@@ -9,6 +9,7 @@
 #include <limits>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "orl_codegen.h"
 #include "orl_analysis.h"
@@ -411,6 +412,15 @@ void OrlBuffer::clear() {
         count_ = 0;
         ++version_;
     }
+}
+
+void OrlBuffer::release_storage() {
+    if (count_ == 0 && storage_.empty()) {
+        return;
+    }
+    std::vector<std::byte>{}.swap(storage_);
+    count_ = 0;
+    ++version_;
 }
 
 void* OrlBuffer::data() {
@@ -3039,6 +3049,52 @@ std::optional<DeviceBufferView> OrlExecution::device_buffer_view(
         return std::nullopt;
     }
     return DeviceBufferView{view->device_ptr, view->bytes};
+}
+
+bool OrlExecution::download_buffer(std::string_view parameter) {
+    if (impl_ == nullptr || !impl_->initialized
+        || impl_->backend != Backend::Cuda || impl_->gpu == nullptr)
+    {
+        if (impl_ != nullptr) {
+            impl_->errors.clear();
+            impl_->errors.emplace_back(
+                "download_buffer requires initialized CUDA execution");
+        }
+        return false;
+    }
+
+    impl_->errors.clear();
+    const std::string name(parameter);
+    const auto host = impl_->buffers.find(name);
+    if (host == impl_->buffers.end() || host->second == nullptr) {
+        impl_->errors.emplace_back(
+            "No buffer binding for parameter '" + name + "'");
+        return false;
+    }
+    const auto device = impl_->device_buffers.find(host->second);
+    if (device == impl_->device_buffers.end() || device->second.handle == 0) {
+        impl_->errors.emplace_back(
+            "Device buffer for parameter '" + name + "' has not been allocated");
+        return false;
+    }
+    if (host->second->byte_size() > device->second.capacity_bytes)
+    {
+        impl_->errors.emplace_back(
+            "Host buffer for parameter '" + name
+            + "' cannot receive the CUDA allocation");
+        return false;
+    }
+    if (host->second->byte_size() == 0) {
+        return true;
+    }
+    if (!impl_->gpu->DownloadBuffer(
+            device->second.handle, host->second->data(),
+            host->second->byte_size()))
+    {
+        append_errors(impl_->errors, impl_->gpu->Errors());
+        return false;
+    }
+    return true;
 }
 
 std::optional<DeviceBufferView> OrlExecution::handle_joint_device_view()

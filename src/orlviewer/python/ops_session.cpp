@@ -25,6 +25,14 @@ OpsSession::OpsSession(std::string backend)
 {
 }
 
+void OpsSession::set_preserve_ram_mesh(bool preserve) {
+    session_.set_preserve_ram_mesh(preserve);
+}
+
+bool OpsSession::preserve_ram_mesh() const {
+    return session_.preserve_ram_mesh();
+}
+
 void OpsSession::new_project() {
     session_.new_project();
 }
@@ -392,7 +400,7 @@ std::array<double, 3> OpsSession::locator_translation(
 }
 
 viewer_core::SceneQuerySnapshot OpsSession::scene_snapshot(
-    bool include_data) const
+    bool include_data)
 {
     return session_.scene_snapshot(
         viewer_core::SceneQueryOptions{include_data});
@@ -400,7 +408,7 @@ viewer_core::SceneQuerySnapshot OpsSession::scene_snapshot(
 
 std::vector<viewer_core::QueryComponent> OpsSession::query_components(
     const std::string& kind,
-    bool include_data) const
+    bool include_data)
 {
     return session_.list_components(
         kind, viewer_core::SceneQueryOptions{include_data});
@@ -408,29 +416,71 @@ std::vector<viewer_core::QueryComponent> OpsSession::query_components(
 
 std::optional<viewer_core::QueryComponent> OpsSession::query_component(
     const std::string& selector,
-    bool include_data) const
+    bool include_data)
 {
     return session_.get_component(
         selector, viewer_core::SceneQueryOptions{include_data});
 }
 
-std::vector<viewer_core::QueryRef> OpsSession::query_selection() const {
+std::vector<viewer_core::QueryRef> OpsSession::query_selection() {
     return session_.get_selection();
 }
 
-std::vector<viewer_core::QueryRole> OpsSession::query_roles() const {
+std::vector<viewer_core::QueryRole> OpsSession::query_roles() {
     return session_.get_roles();
 }
 
 std::vector<viewer_core::QuerySceneMesh> OpsSession::query_scene_meshes(
-    bool include_data) const
+    bool include_data)
 {
     return session_.get_scene_meshes(
         viewer_core::SceneQueryOptions{include_data});
 }
 
+void OpsSession::add_mesh(
+    const std::string& name,
+    const std::vector<std::array<float, 3>>& positions,
+    const std::vector<std::uint32_t>& indices)
+{
+    orlrig::MeshData mesh;
+    mesh.positions.reserve(positions.size());
+    for (const auto& position : positions) {
+        mesh.positions.emplace_back(position[0], position[1], position[2]);
+    }
+    mesh.indices = indices;
+    std::string error;
+    if (!session_.add_mesh(name, std::move(mesh), &error)) {
+        fail(error.empty() ? "Failed to add mesh" : error);
+    }
+}
+
+void OpsSession::evaluate() {
+    std::string error;
+    if (!session_.evaluate(&error)) {
+        fail(error.empty() ? "Failed to evaluate the headless session" : error);
+    }
+}
+
+std::vector<std::array<double, 3>> OpsSession::mesh_positions(
+    const std::string& mesh_id,
+    bool evaluated)
+{
+    std::string error;
+    const auto positions = session_.get_mesh_positions(
+        mesh_id, evaluated, &error);
+    if (!positions.has_value()) {
+        fail(error.empty() ? "Failed to read mesh positions" : error);
+    }
+    std::vector<std::array<double, 3>> result;
+    result.reserve(positions->size());
+    for (const auto& position : *positions) {
+        result.push_back({position.x, position.y, position.z});
+    }
+    return result;
+}
+
 std::vector<viewer_core::QuerySceneObject>
-OpsSession::query_scene_objects() const
+OpsSession::query_scene_objects()
 {
     return session_.get_scene_objects();
 }

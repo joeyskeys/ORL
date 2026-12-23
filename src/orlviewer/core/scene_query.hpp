@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "authoring_document.hpp"
+#include "mesh_geometry_provider.hpp"
 
 namespace ORL::viewer_core
 {
@@ -207,6 +208,7 @@ struct QuerySceneMesh {
     std::size_t vertex_count = 0;
     std::size_t index_count = 0;
     bool data_included = false;
+    bool geometry_unavailable = false;
     std::vector<QueryVec3> positions;
     std::vector<std::uint32_t> indices;
 };
@@ -359,7 +361,8 @@ SceneQuerySnapshot build_scene_snapshot(
     std::string backend = "cpu",
     std::uint64_t epoch = 1,
     std::uint64_t revision = 1,
-    SceneQueryOptions options = {});
+    SceneQueryOptions options = {},
+    MeshGeometryProvider* geometry = nullptr);
 
 std::optional<QueryComponent> find_component_query(
     const SceneQuerySnapshot& snapshot,

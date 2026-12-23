@@ -475,7 +475,7 @@ TEST_CASE("solver graph copies transforms between mesh object handles",
     vkkk::Scene scene;
     ORL::ComponentManager components;
     auto& document = components.document();
-    REQUIRE(document.scene().add_mesh({"shared", {}, {}}));
+    REQUIRE(document.scene().add_mesh({"shared", {}}));
     const auto source = document.scene().add_object(
         "source", "shared",
         glm::translate(glm::mat4{1.0f}, glm::vec3{4.0f, 2.0f, 0.0f}));

@@ -179,7 +179,7 @@ TEST_CASE("live bridge dispatches on the owner thread and checks revisions",
     ORL::viewer_live::LiveControlOptions options;
     options.token = "test-token";
     options.max_pending_requests = 4;
-    REQUIRE(session.document().scene().add_mesh({"body", {}, {}}));
+    REQUIRE(session.document().scene().add_mesh({"body", {}}));
     REQUIRE(session.document().scene().add_object(
         "body_object", "body",
         glm::translate(glm::mat4{1.0f}, glm::vec3{1.0f, 2.0f, 3.0f}))

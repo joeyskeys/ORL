@@ -57,7 +57,7 @@ bool SceneModel::has_object_name(std::string_view name) const {
     return find_object(name) != nullptr;
 }
 
-bool SceneModel::add_mesh(MeshAsset mesh) {
+bool SceneModel::add_mesh(MeshReference mesh) {
     if (!mesh_pool_.add(std::move(mesh))) {
         return false;
     }
@@ -84,12 +84,40 @@ bool SceneModel::remove_mesh(std::string_view name) {
     return true;
 }
 
-const MeshAsset* SceneModel::find_mesh(std::string_view name) const {
+const MeshReference* SceneModel::find_mesh(std::string_view name) const {
     return mesh_pool_.find(name);
 }
 
-MeshAsset* SceneModel::find_mesh(std::string_view name) {
-    return mesh_pool_.find(name);
+bool SceneModel::set_mesh_source_path(
+    std::string_view name, std::filesystem::path source_path)
+{
+    if (!mesh_pool_.set_source_path(name, std::move(source_path))) {
+        return false;
+    }
+    ++revision_;
+    return true;
+}
+
+bool SceneModel::set_mesh_counts(
+    std::string_view name,
+    std::size_t vertex_count,
+    std::size_t index_count)
+{
+    if (!mesh_pool_.set_counts(name, vertex_count, index_count)) {
+        return false;
+    }
+    ++revision_;
+    return true;
+}
+
+bool SceneModel::set_mesh_model(
+    std::string_view name, const glm::mat4& model)
+{
+    if (!mesh_pool_.set_model(name, model)) {
+        return false;
+    }
+    ++revision_;
+    return true;
 }
 
 SceneObjectId SceneModel::add_object(
@@ -425,22 +453,12 @@ bool SceneModel::convert_coordinate_frame(
         return true;
     }
 
-    const glm::mat3 linear = frame_linear_matrix_glm(from, to);
-    const bool flip_winding = glm::determinant(linear) < 0.0f;
-    for (auto& mesh : mesh_pool_.meshes()) {
-        for (auto& position : mesh.data.positions) {
-            position = frame_convert_vector(from, to, position);
+    for (const auto& mesh : mesh_pool_.meshes()) {
+        if (!mesh_pool_.set_model(
+                mesh.name, frame_convert_matrix(from, to, mesh.model)))
+        {
+            return set_error(error, "Unable to convert mesh model");
         }
-        if (flip_winding) {
-            for (std::size_t index = 0;
-                index + 2 < mesh.data.indices.size(); index += 3)
-            {
-                std::swap(mesh.data.indices[index + 1],
-                    mesh.data.indices[index + 2]);
-            }
-        }
-        mesh.data.model = frame_convert_matrix(
-            from, to, mesh.data.model);
     }
     for (auto& object : objects_) {
         object.model = frame_convert_matrix(from, to, object.model);

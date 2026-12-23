@@ -11,7 +11,7 @@ void MeshPool::clear() {
     ++revision_;
 }
 
-bool MeshPool::add(MeshAsset mesh) {
+bool MeshPool::add(MeshReference mesh) {
     if (mesh.name.empty() || contains(mesh.name)) {
         return false;
     }
@@ -23,7 +23,7 @@ bool MeshPool::add(MeshAsset mesh) {
 bool MeshPool::remove(std::string_view name) {
     const auto found = std::find_if(
         meshes_.begin(), meshes_.end(),
-        [name](const MeshAsset& mesh) { return mesh.name == name; });
+        [name](const MeshReference& mesh) { return mesh.name == name; });
     if (found == meshes_.end()) {
         return false;
     }
@@ -32,18 +32,67 @@ bool MeshPool::remove(std::string_view name) {
     return true;
 }
 
-const MeshAsset* MeshPool::find(std::string_view name) const {
+const MeshReference* MeshPool::find(std::string_view name) const {
     const auto found = std::find_if(
         meshes_.begin(), meshes_.end(),
-        [name](const MeshAsset& mesh) { return mesh.name == name; });
+        [name](const MeshReference& mesh) { return mesh.name == name; });
     return found == meshes_.end() ? nullptr : &*found;
 }
 
-MeshAsset* MeshPool::find(std::string_view name) {
+MeshReference* MeshPool::find_mutable(std::string_view name) {
     const auto found = std::find_if(
         meshes_.begin(), meshes_.end(),
-        [name](const MeshAsset& mesh) { return mesh.name == name; });
+        [name](const MeshReference& mesh) { return mesh.name == name; });
     return found == meshes_.end() ? nullptr : &*found;
+}
+
+bool MeshPool::set_source_path(
+    std::string_view name, std::filesystem::path source_path)
+{
+    auto* mesh = find_mutable(name);
+    if (mesh == nullptr) {
+        return false;
+    }
+    mesh->source_path = std::move(source_path);
+    ++revision_;
+    return true;
+}
+
+bool MeshPool::set_source_submesh(
+    std::string_view name, std::uint32_t submesh)
+{
+    auto* mesh = find_mutable(name);
+    if (mesh == nullptr) {
+        return false;
+    }
+    mesh->source_submesh = submesh;
+    ++revision_;
+    return true;
+}
+
+bool MeshPool::set_model(std::string_view name, const glm::mat4& model) {
+    auto* mesh = find_mutable(name);
+    if (mesh == nullptr) {
+        return false;
+    }
+    mesh->model = model;
+    ++revision_;
+    return true;
+}
+
+bool MeshPool::set_counts(
+    std::string_view name,
+    std::size_t vertex_count,
+    std::size_t index_count)
+{
+    auto* mesh = find_mutable(name);
+    if (mesh == nullptr) {
+        return false;
+    }
+    mesh->vertex_count = vertex_count;
+    mesh->index_count = index_count;
+    ++revision_;
+    return true;
 }
 
 } // namespace ORL::viewer_core

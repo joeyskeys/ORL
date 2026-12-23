@@ -39,6 +39,8 @@ public:
     explicit OpsSession(std::string backend);
 
     const std::string& backend() const { return session_.backend(); }
+    void set_preserve_ram_mesh(bool preserve);
+    bool preserve_ram_mesh() const;
     void new_project();
     void save(const std::string& path) const;
     void load(const std::string& path);
@@ -84,18 +86,26 @@ public:
         const std::string& name) const;
 
     viewer_core::SceneQuerySnapshot scene_snapshot(
-        bool include_data = false) const;
+        bool include_data = false);
     std::vector<viewer_core::QueryComponent> query_components(
         const std::string& kind = {},
-        bool include_data = false) const;
+        bool include_data = false);
     std::optional<viewer_core::QueryComponent> query_component(
         const std::string& selector,
-        bool include_data = false) const;
-    std::vector<viewer_core::QueryRef> query_selection() const;
-    std::vector<viewer_core::QueryRole> query_roles() const;
+        bool include_data = false);
+    std::vector<viewer_core::QueryRef> query_selection();
+    std::vector<viewer_core::QueryRole> query_roles();
     std::vector<viewer_core::QuerySceneMesh> query_scene_meshes(
-        bool include_data = false) const;
-    std::vector<viewer_core::QuerySceneObject> query_scene_objects() const;
+        bool include_data = false);
+    void add_mesh(
+        const std::string& name,
+        const std::vector<std::array<float, 3>>& positions,
+        const std::vector<std::uint32_t>& indices);
+    void evaluate();
+    std::vector<std::array<double, 3>> mesh_positions(
+        const std::string& mesh_id,
+        bool evaluated = false);
+    std::vector<viewer_core::QuerySceneObject> query_scene_objects();
     std::vector<viewer_core::QueryGraph> query_graph(
         const std::string& stage = {}) const;
     std::vector<viewer_core::QueryGraphDefinition>

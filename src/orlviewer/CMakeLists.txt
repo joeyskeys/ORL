@@ -31,6 +31,8 @@ add_executable(orl_viewer
     vp/solver_feature.cpp
     vp/deformer_feature.cpp
     vp/locator_feature.hpp
+    viewer_mesh_geometry_provider.cpp
+    viewer_mesh_geometry_provider.hpp
 )
 set_source_files_properties(
     comps/joint.hpp

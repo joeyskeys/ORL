@@ -35,4 +35,8 @@ TEST_CASE("vkkk mesh CPU release preserves GPU upload metadata",
     REQUIRE(mesh.icnt == 1);
     REQUIRE(mesh.comp_size == 6);
     REQUIRE(mesh.comps.size() == 2);
+    // After the CPU copy is released, counts remain so a metadata-only
+    // mesh reference can still describe the mesh without vertex arrays.
+    REQUIRE(mesh.vcnt != 0);
+    REQUIRE(static_cast<std::size_t>(mesh.icnt) * 3u == 3);
 }

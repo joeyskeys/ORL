@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <cstddef>
 #include <map>
+#include <optional>
 #include <set>
 #include <string_view>
 #include <unordered_map>
@@ -30,7 +32,7 @@ using Allocator = rapidjson::Document::AllocatorType;
 using ComponentId = AuthoringDocument::ComponentId;
 
 constexpr const char* kMagic = "ORL_PROJECT";
-constexpr std::uint32_t kVersion = 5;
+constexpr std::uint32_t kVersion = 6;
 
 struct SavedJoint {
     std::uint64_t id = 0;
@@ -101,7 +103,11 @@ struct SavedDeformer {
 struct SavedMesh {
     std::string name;
     std::filesystem::path source_path;
-    orlrig::MeshData data;
+    std::uint32_t source_submesh = 0;
+    glm::mat4 model{1.0f};
+    std::size_t vertex_count = 0;
+    std::size_t index_count = 0;
+    std::optional<orlrig::MeshData> legacy_geometry;
 };
 
 struct SavedObject {
@@ -715,6 +721,18 @@ bool read_scene(
             std::string path;
             read_string(entry, "path", path, errors, false);
             mesh.source_path = path;
+            std::uint64_t submesh = 0;
+            if (read_u64(entry, "source_submesh", submesh, errors, false)) {
+                mesh.source_submesh = static_cast<std::uint32_t>(submesh);
+            }
+            std::uint64_t vertex_count = 0;
+            std::uint64_t index_count = 0;
+            read_u64(entry, "vertex_count", vertex_count, errors, false);
+            read_u64(entry, "index_count", index_count, errors, false);
+            mesh.vertex_count = static_cast<std::size_t>(vertex_count);
+            mesh.index_count = static_cast<std::size_t>(index_count);
+            orlrig::MeshData legacy;
+            bool has_legacy = false;
             if (const auto* positions = member<void>(
                     entry, "positions", errors, false))
             {
@@ -723,6 +741,7 @@ bool read_scene(
                         "Project mesh.positions must be an array");
                     return false;
                 }
+                has_legacy = true;
                 for (const auto& value : positions->GetArray()) {
                     if (!value.IsArray() || value.Size() != 3) {
                         errors.emplace_back("Project mesh position is invalid");
@@ -733,7 +752,7 @@ bool read_scene(
                         position[index] =
                             static_cast<float>(value[index].GetDouble());
                     }
-                    mesh.data.positions.push_back(position);
+                    legacy.positions.push_back(position);
                 }
             }
             if (const auto* indices = member<void>(
@@ -743,16 +762,23 @@ bool read_scene(
                     errors.emplace_back("Project mesh.indices must be an array");
                     return false;
                 }
+                has_legacy = true;
                 for (const auto& value : indices->GetArray()) {
                     if (!value.IsUint()) {
                         errors.emplace_back("Project mesh index is invalid");
                         return false;
                     }
-                    mesh.data.indices.push_back(value.GetUint());
+                    legacy.indices.push_back(value.GetUint());
                 }
             }
             if (entry.HasMember("model")) {
-                read_matrix(entry, "model", mesh.data.model, errors);
+                read_matrix(entry, "model", mesh.model, errors);
+            }
+            legacy.model = mesh.model;
+            if (has_legacy) {
+                mesh.vertex_count = legacy.positions.size();
+                mesh.index_count = legacy.indices.size();
+                mesh.legacy_geometry = std::move(legacy);
             }
             result.meshes.push_back(std::move(mesh));
         }
@@ -1102,21 +1128,12 @@ void serialize_scene(
         add(entry, "path",
             string_value(mesh.source_path.generic_string(), allocator),
             allocator);
-        Json positions(rapidjson::kArrayType);
-        for (const auto& position : mesh.data.positions) {
-            Json point(rapidjson::kArrayType);
-            point.PushBack(position.x, allocator);
-            point.PushBack(position.y, allocator);
-            point.PushBack(position.z, allocator);
-            positions.PushBack(std::move(point), allocator);
-        }
-        add(entry, "positions", std::move(positions), allocator);
-        Json indices(rapidjson::kArrayType);
-        for (const auto index : mesh.data.indices) {
-            indices.PushBack(index, allocator);
-        }
-        add(entry, "indices", std::move(indices), allocator);
-        add_matrix(entry, "model", mesh.data.model, allocator);
+        add(entry, "source_submesh", Json{mesh.source_submesh}, allocator);
+        add(entry, "vertex_count",
+            Json{static_cast<std::uint64_t>(mesh.vertex_count)}, allocator);
+        add(entry, "index_count",
+            Json{static_cast<std::uint64_t>(mesh.index_count)}, allocator);
+        add_matrix(entry, "model", mesh.model, allocator);
         meshes.PushBack(std::move(entry), allocator);
     }
     add(value, "meshes", std::move(meshes), allocator);
@@ -1814,12 +1831,28 @@ CoreProjectIoResult load_project_json(
         }
     }
     document.select_components(selection);
+    document.clear_pending_mesh_geometry();
     for (const auto& mesh : saved.meshes) {
-        if (!document.scene().add_mesh({
-                mesh.name, mesh.source_path, mesh.data}))
-        {
+        MeshReference reference;
+        reference.name = mesh.name;
+        reference.source_path = mesh.source_path;
+        reference.source_submesh = mesh.source_submesh;
+        reference.model = mesh.model;
+        reference.vertex_count = mesh.vertex_count;
+        reference.index_count = mesh.index_count;
+        if (!document.scene().add_mesh(std::move(reference))) {
             return failure(
                 "Unable to restore scene mesh '" + mesh.name + "'");
+        }
+        if (mesh.legacy_geometry.has_value()) {
+            document.set_pending_mesh_geometry(
+                mesh.name, *mesh.legacy_geometry);
+        } else if (mesh.vertex_count != 0
+            && mesh.source_path.empty())
+        {
+            result.warnings.push_back(
+                "Mesh '" + mesh.name
+                + "' has no source path and no legacy geometry arrays");
         }
     }
     for (const auto& object : saved.objects) {

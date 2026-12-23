@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -46,7 +47,10 @@ struct NodeGraphLayout {
 struct ProjectMeshReference {
     std::string name;
     std::filesystem::path path;
-    orlrig::MeshData data;
+    std::uint32_t source_submesh = 0;
+    glm::mat4 model{1.0f};
+    std::size_t vertex_count = 0;
+    std::size_t index_count = 0;
 };
 
 struct ProjectSceneObject {
