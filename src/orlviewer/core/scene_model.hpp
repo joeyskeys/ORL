@@ -72,6 +72,11 @@ public:
         std::size_t vertex_count,
         std::size_t index_count);
     bool set_mesh_model(std::string_view name, const glm::mat4& model);
+    bool set_mesh_source_prim(std::string_view name, std::string source_prim);
+    bool add_mesh_asset_tree(MeshPoolAssetTree tree);
+    const std::vector<MeshPoolAssetTree>& mesh_asset_trees() const {
+        return mesh_pool_.asset_trees();
+    }
 
     SceneObjectId add_object(
         std::string name,

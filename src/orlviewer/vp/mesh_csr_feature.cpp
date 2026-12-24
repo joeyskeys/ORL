@@ -21,21 +21,6 @@ MeshCsrFeature::MeshCsrFeature(vkkk::Scene& scene,
 {
 }
 
-void MeshCsrFeature::on_update(ViewerAdapter&, const Rhi::FrameState&) {
-    if (scene.drawable_mgr == nullptr) {
-        return;
-    }
-    for (const auto& name : scene.drawable_mgr->mesh_names()) {
-        if (csrs.contains(name) || failed.contains(name)) {
-            continue;
-        }
-        const auto* mesh = scene.drawable_mgr->find_mesh(name);
-        if (mesh == nullptr || !build(name, *mesh)) {
-            failed.insert(name);
-        }
-    }
-}
-
 MeshCsrBuffers MeshCsrFeature::find(const std::string& mesh_name) {
     const auto it = csrs.find(mesh_name);
     if (it == csrs.end()) {
@@ -58,7 +43,6 @@ MeshCsrBuffers MeshCsrFeature::find(const std::string& mesh_name) {
 
 void MeshCsrFeature::clear() {
     csrs.clear();
-    failed.clear();
     device_mesh.clear();
 }
 

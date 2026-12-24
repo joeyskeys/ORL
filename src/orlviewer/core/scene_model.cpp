@@ -98,6 +98,24 @@ bool SceneModel::set_mesh_source_path(
     return true;
 }
 
+bool SceneModel::set_mesh_source_prim(
+    std::string_view name, std::string source_prim)
+{
+    if (!mesh_pool_.set_source_prim(name, std::move(source_prim))) {
+        return false;
+    }
+    ++revision_;
+    return true;
+}
+
+bool SceneModel::add_mesh_asset_tree(MeshPoolAssetTree tree) {
+    if (!mesh_pool_.add_asset_tree(std::move(tree))) {
+        return false;
+    }
+    ++revision_;
+    return true;
+}
+
 bool SceneModel::set_mesh_counts(
     std::string_view name,
     std::size_t vertex_count,

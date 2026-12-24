@@ -48,6 +48,7 @@ struct ProjectMeshReference {
     std::string name;
     std::filesystem::path path;
     std::uint32_t source_submesh = 0;
+    std::string source_prim;
     glm::mat4 model{1.0f};
     std::size_t vertex_count = 0;
     std::size_t index_count = 0;

@@ -18,9 +18,33 @@ struct MeshReference {
     std::string name;
     std::filesystem::path source_path;
     std::uint32_t source_submesh = 0;
+    // USD prim path when this reference points at a native USD mesh.
+    std::string source_prim;
     glm::mat4 model{1.0f};
     std::size_t vertex_count = 0;
     std::size_t index_count = 0;
+};
+
+enum class MeshPoolNodeKind : std::uint8_t {
+    Asset,
+    Prim,
+    Mesh,
+};
+
+// Display tree for one imported asset. Non-mesh nodes preserve source
+// hierarchy and are not mesh-pool inventory entries.
+struct MeshPoolNode {
+    std::string name;
+    std::string prim_path;
+    std::string mesh_name;
+    MeshPoolNodeKind kind = MeshPoolNodeKind::Prim;
+    std::vector<MeshPoolNode> children;
+};
+
+struct MeshPoolAssetTree {
+    std::string name;
+    std::filesystem::path source_path;
+    MeshPoolNode root;
 };
 
 // Explicit mesh inventory for a scene. Meshes are assets, not hierarchy
@@ -46,6 +70,12 @@ public:
         std::string_view name,
         std::size_t vertex_count,
         std::size_t index_count);
+    bool set_source_prim(std::string_view name, std::string source_prim);
+
+    bool add_asset_tree(MeshPoolAssetTree tree);
+    const std::vector<MeshPoolAssetTree>& asset_trees() const {
+        return asset_trees_;
+    }
 
     const std::vector<MeshReference>& meshes() const { return meshes_; }
 
@@ -55,6 +85,7 @@ private:
     MeshReference* find_mutable(std::string_view name);
 
     std::vector<MeshReference> meshes_;
+    std::vector<MeshPoolAssetTree> asset_trees_;
     std::uint64_t revision_ = 1;
 };
 

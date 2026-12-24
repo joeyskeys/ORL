@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "ORL/frame.h"
@@ -26,6 +27,13 @@ public:
         std::vector<std::string>* added_meshes = nullptr,
         std::string* error = nullptr,
         bool create_scene_objects = false);
+    // Loads and uploads one imported mesh. Import itself only registers
+    // mesh-pool metadata; this runs when the mesh is placed in the scene.
+    bool ensure_mesh_geometry(
+        std::string_view mesh_name, std::string* error = nullptr);
+    bool ensure_meshes_geometry(
+        const std::vector<std::string>& mesh_names,
+        std::string* error = nullptr);
     void set_world_frame(Frame frame) { world_frame = frame; }
     const Frame& world_frame_value() const { return world_frame; }
 

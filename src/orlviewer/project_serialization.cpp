@@ -1681,6 +1681,8 @@ Json serialize_scene(const ProjectSceneData& scene,
         add(entry, "path",
             string_value(mesh.path.string(), allocator), allocator);
         add(entry, "source_submesh", Json{mesh.source_submesh}, allocator);
+        add(entry, "source_prim",
+            string_value(mesh.source_prim, allocator), allocator);
         add(entry, "vertex_count",
             Json{static_cast<std::uint64_t>(mesh.vertex_count)}, allocator);
         add(entry, "index_count",
@@ -1767,6 +1769,11 @@ void read_scene(const Json& document, ProjectSceneData& scene,
                     && entry["source_submesh"].IsUint())
                 {
                     mesh.source_submesh = entry["source_submesh"].GetUint();
+                }
+                if (entry.HasMember("source_prim")
+                    && entry["source_prim"].IsString())
+                {
+                    mesh.source_prim = entry["source_prim"].GetString();
                 }
                 if (entry.HasMember("vertex_count")
                     && entry["vertex_count"].IsUint64())

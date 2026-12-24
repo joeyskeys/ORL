@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -1263,6 +1264,8 @@ void HierarchyOutliner::finish_mesh_pool_drop(
         return;
     }
 
+    std::vector<std::string> unique_mesh_names;
+    unique_mesh_names.reserve(static_cast<std::size_t>(names.size()));
     std::unordered_set<std::string> unique_names;
     unique_names.reserve(static_cast<std::size_t>(names.size()));
     for (const auto& name : names) {
@@ -1270,6 +1273,18 @@ void HierarchyOutliner::finish_mesh_pool_drop(
         if (!unique_names.insert(mesh_name).second) {
             continue;
         }
+        unique_mesh_names.push_back(mesh_name);
+    }
+    if (mesh_geometry_prepare_handler_
+        && !mesh_geometry_prepare_handler_(unique_mesh_names))
+    {
+        report_drop_error(
+            QStringLiteral("Unable to upload the dropped mesh geometry."));
+        drag_mesh_names_.clear();
+        clear_drop_visuals();
+        return;
+    }
+    for (const auto& mesh_name : unique_mesh_names) {
         if (!add_mesh_object_instance(mesh_name, proposal)) {
             break;
         }

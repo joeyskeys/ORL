@@ -68,6 +68,55 @@ if(ORL_BUILD_EMBEDDED_PYTHON)
     target_link_libraries(orl_viewer PRIVATE orlviewer_embedded_python)
     target_compile_definitions(orl_viewer PRIVATE ORL_HAS_EMBEDDED_PYTHON=1)
 endif()
+if(ORL_USE_USD)
+    # Compile USD in its own library so E:/lib's older TBB headers cannot
+    # shadow vcpkg oneTBB. pxr uses __has_include(<tbb/tbb_stddef.h>) and
+    # would otherwise select the legacy TBB API.
+    set(_orl_usd_glm_root "${CMAKE_BINARY_DIR}/glm_includes")
+    if(NOT EXISTS "${_orl_usd_glm_root}/glm")
+        message(FATAL_ERROR "OpenUSD support needs isolated GLM headers")
+    endif()
+    add_library(orlviewer_usd STATIC
+        usd/usd_scene_loader.cpp
+        usd/usd_scene_loader.hpp
+        usd/usd_mesh_store.cpp
+        usd/usd_mesh_store.hpp
+        usd/usd_mesh_store_internal.hpp
+    )
+    target_include_directories(orlviewer_usd
+        PUBLIC
+            "${CMAKE_CURRENT_SOURCE_DIR}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/core"
+            "${CMAKE_SOURCE_DIR}/src/include"
+        PRIVATE
+            "${_orl_usd_glm_root}"
+            "${VKKK_VCPKG_INSTALLED_DIR}/include"
+            ${PXR_INCLUDE_DIRS}
+    )
+    target_compile_definitions(orlviewer_usd
+        PUBLIC
+            ORL_USE_USD=1
+        PRIVATE
+            ORL_USD_PLUGIN_DIR="${VKKK_VCPKG_INSTALLED_DIR}/plugin/usd"
+            NOMINMAX
+    )
+    target_compile_features(orlviewer_usd PUBLIC cxx_std_20)
+    target_link_libraries(orlviewer_usd PUBLIC usd usdGeom)
+    if(MSVC)
+        target_compile_options(orlviewer_usd PRIVATE /bigobj)
+    endif()
+    target_link_libraries(orl_viewer PRIVATE orlviewer_usd)
+    target_compile_definitions(orl_viewer PRIVATE ORL_USE_USD=1)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/usd_runtime_env.cmake")
+    orl_apply_usd_runtime_environment(orl_viewer)
+    unset(_orl_usd_glm_root)
+else()
+    target_sources(orl_viewer PRIVATE
+        usd/usd_scene_loader.cpp
+        usd/usd_mesh_store.cpp
+    )
+    target_compile_definitions(orl_viewer PRIVATE ORL_USE_USD=0)
+endif()
 if(WIN32 AND NOT ORL_USE_QT6)
     target_link_libraries(orl_viewer PRIVATE comdlg32)
 endif()

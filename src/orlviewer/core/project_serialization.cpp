@@ -104,6 +104,7 @@ struct SavedMesh {
     std::string name;
     std::filesystem::path source_path;
     std::uint32_t source_submesh = 0;
+    std::string source_prim;
     glm::mat4 model{1.0f};
     std::size_t vertex_count = 0;
     std::size_t index_count = 0;
@@ -725,6 +726,7 @@ bool read_scene(
             if (read_u64(entry, "source_submesh", submesh, errors, false)) {
                 mesh.source_submesh = static_cast<std::uint32_t>(submesh);
             }
+            read_string(entry, "source_prim", mesh.source_prim, errors, false);
             std::uint64_t vertex_count = 0;
             std::uint64_t index_count = 0;
             read_u64(entry, "vertex_count", vertex_count, errors, false);
@@ -1129,6 +1131,8 @@ void serialize_scene(
             string_value(mesh.source_path.generic_string(), allocator),
             allocator);
         add(entry, "source_submesh", Json{mesh.source_submesh}, allocator);
+        add(entry, "source_prim",
+            string_value(mesh.source_prim, allocator), allocator);
         add(entry, "vertex_count",
             Json{static_cast<std::uint64_t>(mesh.vertex_count)}, allocator);
         add(entry, "index_count",
@@ -1837,6 +1841,7 @@ CoreProjectIoResult load_project_json(
         reference.name = mesh.name;
         reference.source_path = mesh.source_path;
         reference.source_submesh = mesh.source_submesh;
+        reference.source_prim = mesh.source_prim;
         reference.model = mesh.model;
         reference.vertex_count = mesh.vertex_count;
         reference.index_count = mesh.index_count;

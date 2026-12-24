@@ -25,6 +25,7 @@ TEST_CASE("vkkk mesh CPU release preserves GPU upload metadata",
     REQUIRE(mesh.vcnt == 3);
     REQUIRE(mesh.icnt == 1);
     REQUIRE(mesh.comp_size == 6);
+    REQUIRE(mesh.strides == std::vector<std::uint32_t>{0, 3});
 
     mesh.release_cpu_data();
 

@@ -8,6 +8,7 @@ namespace ORL::viewer_core
 
 void MeshPool::clear() {
     meshes_.clear();
+    asset_trees_.clear();
     ++revision_;
 }
 
@@ -91,6 +92,36 @@ bool MeshPool::set_counts(
     }
     mesh->vertex_count = vertex_count;
     mesh->index_count = index_count;
+    ++revision_;
+    return true;
+}
+
+bool MeshPool::set_source_prim(
+    std::string_view name, std::string source_prim)
+{
+    auto* mesh = find_mutable(name);
+    if (mesh == nullptr) {
+        return false;
+    }
+    mesh->source_prim = std::move(source_prim);
+    ++revision_;
+    return true;
+}
+
+bool MeshPool::add_asset_tree(MeshPoolAssetTree tree) {
+    if (tree.name.empty() || tree.source_path.empty()) {
+        return false;
+    }
+    const auto found = std::find_if(
+        asset_trees_.begin(), asset_trees_.end(),
+        [&tree](const MeshPoolAssetTree& existing) {
+            return existing.source_path == tree.source_path;
+        });
+    if (found != asset_trees_.end()) {
+        *found = std::move(tree);
+    } else {
+        asset_trees_.push_back(std::move(tree));
+    }
     ++revision_;
     return true;
 }

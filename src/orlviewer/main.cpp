@@ -62,6 +62,7 @@
 #include "ops/delete_op.hpp"
 #include "ops/display_mode_switch.hpp"
 #include "ops/load_model_op.hpp"
+#include "usd/usd_mesh_store.hpp"
 #include "ops/mirror_op.hpp"
 #include "ops/move_op.hpp"
 #include "ops/rotate_op.hpp"
@@ -699,18 +700,6 @@ int main(int argc, char** argv) {
     }
     auto* hierarchy_outliner = new ORL::HierarchyOutliner(
         selection, components, document.scene());
-    if (hierarchy_outliner != nullptr) {
-        hierarchy_outliner->set_mesh_object_create_handler(
-            [&scene](
-                std::string_view object_name,
-                std::string_view mesh_name,
-                const glm::mat4& model) {
-                return scene.add_object(
-                    std::string{object_name},
-                    std::string{mesh_name},
-                    model);
-            });
-    }
     if (window_backend.add_dock_panel(
             hierarchy_outliner, "Hierarchy",
             Qt::LeftDockWidgetArea) < 0)
@@ -780,6 +769,38 @@ int main(int argc, char** argv) {
     ORL::LoadModelOp load_model(
         scene, context, &window_backend, world_frame, ORL::frame_gl,
         mesh_sources, &document.scene());
+#if ORL_USE_QT6
+    if (hierarchy_outliner != nullptr) {
+        hierarchy_outliner->set_mesh_geometry_prepare_handler(
+            [&load_model](const std::vector<std::string>& mesh_names) {
+                std::string error;
+                if (!load_model.ensure_meshes_geometry(mesh_names, &error)) {
+                    if (!error.empty()) {
+                        std::cerr << "LoadModelOp: " << error << '\n';
+                    }
+                    return false;
+                }
+                return true;
+            });
+        hierarchy_outliner->set_mesh_object_create_handler(
+            [&scene, &load_model](
+                std::string_view object_name,
+                std::string_view mesh_name,
+                const glm::mat4& model) {
+                std::string error;
+                if (!load_model.ensure_mesh_geometry(mesh_name, &error)) {
+                    if (!error.empty()) {
+                        std::cerr << "LoadModelOp: " << error << '\n';
+                    }
+                    return false;
+                }
+                return scene.add_object(
+                    std::string{object_name},
+                    std::string{mesh_name},
+                    model);
+            });
+    }
+#endif
     std::unique_ptr<ORL::ViewerMeshGeometryProvider> viewer_geometry;
     if (scene.drawable_mgr != nullptr) {
         viewer_geometry = std::make_unique<ORL::ViewerMeshGeometryProvider>(
@@ -903,7 +924,11 @@ int main(int argc, char** argv) {
                     scene.drawable_mgr->sync_to_gpu(&context);
                     if (ORL::runtime_config.device
                         == ORL::ComputeDevice::Gpu) {
-                        scene.drawable_mgr->release_cpu_meshes();
+                        for (const auto& mesh_name :
+                            scene.drawable_mgr->mesh_names())
+                        {
+                            scene.drawable_mgr->release_cpu_mesh(mesh_name);
+                        }
                     }
                 }
                 (void)error;
@@ -949,6 +974,7 @@ int main(int argc, char** argv) {
                     reference.name = mesh.name;
                     reference.path = mesh.source_path;
                     reference.source_submesh = mesh.source_submesh;
+                    reference.source_prim = mesh.source_prim;
                     reference.model = mesh.model;
                     reference.vertex_count = mesh.vertex_count;
                     reference.index_count = mesh.index_count;
@@ -980,6 +1006,7 @@ int main(int argc, char** argv) {
                     }
                     scene.drawable_mgr->clear_meshes();
                 }
+                ORL::UsdMeshStore::instance().forget_all();
                 mesh_sources.clear();
                 document.scene().clear();
 
@@ -1005,6 +1032,7 @@ int main(int argc, char** argv) {
                             if (source != data.meshes.end()) {
                                 reference.source_submesh =
                                     source->source_submesh;
+                                reference.source_prim = source->source_prim;
                                 reference.model = source->model;
                                 reference.vertex_count = source->vertex_count;
                                 reference.index_count = source->index_count;
@@ -1027,9 +1055,8 @@ int main(int argc, char** argv) {
                         continue;
                     }
                     for (const auto& expected_name : expected_meshes) {
-                        if (scene.drawable_mgr == nullptr
-                            || scene.drawable_mgr->find_mesh(expected_name)
-                                == nullptr)
+                        if (document.scene().find_mesh(expected_name)
+                            == nullptr)
                         {
                             errors.push_back(
                                 "Project mesh '" + expected_name
@@ -1054,6 +1081,7 @@ int main(int argc, char** argv) {
                             if (source != data.meshes.end()) {
                                 reference.source_submesh =
                                     source->source_submesh;
+                                reference.source_prim = source->source_prim;
                                 reference.model = source->model;
                                 reference.vertex_count = source->vertex_count;
                                 reference.index_count = source->index_count;
@@ -1066,32 +1094,72 @@ int main(int argc, char** argv) {
                 if (scene.drawable_mgr == nullptr) {
                     return errors.empty();
                 }
+                std::vector<std::string> restore_mesh_names;
+                if (!data.objects_present) {
+                    restore_mesh_names.reserve(data.meshes.size());
+                    for (const auto& mesh : data.meshes) {
+                        restore_mesh_names.push_back(mesh.name);
+                    }
+                } else {
+                    restore_mesh_names.reserve(data.objects.size());
+                    for (const auto& object : data.objects) {
+                        if (document.scene().find_mesh(object.mesh_name)
+                            != nullptr)
+                        {
+                            restore_mesh_names.push_back(object.mesh_name);
+                        }
+                    }
+                }
+                std::string restore_geometry_error;
+                if (!restore_mesh_names.empty()
+                    && !load_model.ensure_meshes_geometry(
+                        restore_mesh_names, &restore_geometry_error))
+                {
+                    errors.push_back(
+                        restore_geometry_error.empty()
+                            ? "Unable to upload restored mesh geometry"
+                            : restore_geometry_error);
+                }
                 if (!data.objects_present) {
                     // Legacy projects did not serialize scene-object
                     // instances. Preserve their old behavior by creating
                     // one instance per imported mesh; current projects
                     // serialize an explicit (possibly empty) objects array.
                     for (const auto& mesh : data.meshes) {
-                        if (!scene.add_object(mesh.name, mesh.name)) {
+                        std::string geometry_error;
+                        if (!load_model.ensure_mesh_geometry(
+                                mesh.name, &geometry_error)
+                            || !scene.add_object(mesh.name, mesh.name))
+                        {
                             errors.push_back(
-                                "Unable to create scene object for mesh '"
-                                + mesh.name + "'");
+                                geometry_error.empty()
+                                    ? "Unable to create scene object for mesh '"
+                                        + mesh.name + "'"
+                                    : geometry_error);
+                            continue;
                         }
                         document.scene().add_object(
                             mesh.name, mesh.name);
                     }
                 } else {
                     for (const auto& object : data.objects) {
-                        if (scene.drawable_mgr->find_mesh(object.mesh_name)
+                        std::string geometry_error;
+                        if (document.scene().find_mesh(object.mesh_name)
                                 == nullptr
+                            || !load_model.ensure_mesh_geometry(
+                                object.mesh_name, &geometry_error)
                             || !scene.add_object(
                                 object.name, object.mesh_name, object.model))
                         {
                             errors.push_back(
-                                "Unable to restore scene object '"
-                                + object.name + "'");
+                                geometry_error.empty()
+                                    ? "Unable to restore scene object '"
+                                        + object.name + "'"
+                                    : geometry_error);
                         }
-                        if (scene.drawable_mgr->find_mesh(object.mesh_name)
+                        if (document.scene().find_mesh(object.mesh_name)
+                                != nullptr
+                            && scene.drawable_mgr->find_mesh(object.mesh_name)
                                 != nullptr)
                         {
                             document.scene().add_object(

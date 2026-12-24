@@ -3,7 +3,6 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 
 #include "asset_mgr/scene.h"
 #include "concepts/mesh.h"
@@ -23,13 +22,12 @@ struct MeshCsrBuffers {
     std::optional<exec::DeviceBufferView> neighbors_device;
 };
 
-// Standalone ORL compute adjacency. The rig pipeline does not run this.
+// Mesh adjacency for auto-weight. Built on demand by AutoWeightFeature,
+// not when a mesh is uploaded.
 class MeshCsrFeature final : public RhiFeature {
 public:
     explicit MeshCsrFeature(vkkk::Scene& scene,
         vkkk::Context* context = nullptr);
-
-    void on_update(ViewerAdapter& adapter, const Rhi::FrameState&);
 
     MeshCsrBuffers find(const std::string& mesh_name);
     bool build(const std::string& mesh_name, const vkkk::Mesh& mesh);
@@ -51,7 +49,6 @@ private:
     exec::Backend backend;
     exec::MeshCsrCompute compute;
     std::unordered_map<std::string, std::unique_ptr<Cached>> csrs;
-    std::unordered_set<std::string> failed;
     std::string device_mesh;
 };
 

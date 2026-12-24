@@ -42,6 +42,8 @@ public:
         std::string_view object_name,
         std::string_view mesh_name,
         const glm::mat4& model)>;
+    using MeshGeometryPrepareHandler = std::function<bool(
+        const std::vector<std::string>& mesh_names)>;
 
     HierarchyOutliner(Selection& selection,
         ComponentManager& components, viewer_core::SceneModel& scene_model,
@@ -51,6 +53,11 @@ public:
         MeshObjectCreateHandler handler)
     {
         mesh_object_create_handler_ = std::move(handler);
+    }
+    void set_mesh_geometry_prepare_handler(
+        MeshGeometryPrepareHandler handler)
+    {
+        mesh_geometry_prepare_handler_ = std::move(handler);
     }
 
     void refresh();
@@ -124,6 +131,7 @@ private:
     std::uint64_t relation_revision_ = 0;
     std::uint64_t scene_revision_ = 0;
     MeshObjectCreateHandler mesh_object_create_handler_;
+    MeshGeometryPrepareHandler mesh_geometry_prepare_handler_;
     QStringList drag_mesh_names_;
     bool syncing_ = false;
     bool dragging_ = false;

@@ -24,6 +24,33 @@ option(ORL_BUILD_EMBEDDED_PYTHON
     "Build the optional trusted CPython host for the GUI" OFF)
 option(advanced_gui "Use Qt6 instead of GLFW for the viewer GUI when Qt6 is available" OFF)
 
+if(NOT DEFINED VKKK_VCPKG_INSTALLED_DIR)
+    set(VKKK_VCPKG_INSTALLED_DIR
+        "${CMAKE_SOURCE_DIR}/../vcpkg/installed/x64-windows"
+        CACHE PATH "Path to vcpkg installed triplet directory")
+endif()
+if(EXISTS "${VKKK_VCPKG_INSTALLED_DIR}")
+    list(PREPEND CMAKE_PREFIX_PATH "${VKKK_VCPKG_INSTALLED_DIR}")
+endif()
+
+find_package(pxr CONFIG QUIET)
+set(_orl_use_usd_default OFF)
+if(pxr_FOUND)
+    set(_orl_use_usd_default ON)
+endif()
+option(ORL_USE_USD
+    "Enable native OpenUSD mesh loading in the viewer"
+    ${_orl_use_usd_default})
+unset(_orl_use_usd_default)
+if(ORL_USE_USD)
+    if(NOT pxr_FOUND)
+        find_package(pxr CONFIG REQUIRED)
+    endif()
+    message(STATUS "ORL OpenUSD: enabled (${PXR_VERSION})")
+else()
+    message(STATUS "ORL OpenUSD: disabled")
+endif()
+
 # The GUI and Python are clients of the same renderer-independent session
 # layer. Neither product should create a second logical data implementation.
 if(ORL_BUILD_VIEWER OR ORL_BUILD_PYTHON_BINDINGS
@@ -150,15 +177,21 @@ if(ORL_BUILD_RHI_ADAPTERS
     endif()
     if(_orl_glm_includes
         AND NOT _orl_glm_includes STREQUAL "_orl_glm_includes-NOTFOUND")
-        include_directories(${_orl_glm_includes})
+        # Expose only glm/ from that prefix. The same directory also contains
+        # older TBB and USD headers that must not shadow the vcpkg packages.
+        set(_orl_glm_root "${CMAKE_BINARY_DIR}/glm_includes")
+        file(MAKE_DIRECTORY "${_orl_glm_root}")
+        if(NOT EXISTS "${_orl_glm_root}/glm")
+            file(CREATE_LINK
+                "${_orl_glm_includes}/glm"
+                "${_orl_glm_root}/glm"
+                SYMBOLIC COPY_ON_ERROR)
+        endif()
+        include_directories("${_orl_glm_root}")
+        unset(_orl_glm_root)
     endif()
     unset(_orl_glm_includes)
     set(VKKK_BUILD_PYTHON_BINDINGS OFF CACHE BOOL "Build vkkk Python bindings" FORCE)
-    if(NOT DEFINED VKKK_VCPKG_INSTALLED_DIR)
-        set(VKKK_VCPKG_INSTALLED_DIR
-            "${CMAKE_SOURCE_DIR}/../vcpkg/installed/x64-windows"
-            CACHE PATH "Path to vcpkg installed triplet directory")
-    endif()
     add_subdirectory(thirdparty/vkkk EXCLUDE_FROM_ALL)
 
     get_directory_property(_vkkk_has_qt6 DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/vkkk"

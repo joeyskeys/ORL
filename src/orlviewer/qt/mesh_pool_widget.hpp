@@ -8,7 +8,7 @@
 
 #include "../core/mesh_pool.hpp"
 
-class QListWidget;
+class QTreeWidget;
 
 namespace ORL
 {
@@ -16,9 +16,9 @@ namespace ORL
 inline constexpr char kMeshPoolMimeType[] =
     "application/x-orl-mesh-pool";
 
-// GUI view of the shared mesh inventory.  It deliberately has no hierarchy
-// editing behavior: meshes are assets in MeshPool and become hierarchy
-// members only through explicit authoring operations added elsewhere.
+// GUI view of the shared mesh inventory. Ordinary meshes are top-level
+// draggable items. USD files appear as a hierarchy tree; only mesh nodes
+// can be dragged into the outliner.
 class MeshPoolWidget final : public QWidget {
 public:
     explicit MeshPoolWidget(
@@ -28,7 +28,7 @@ public:
 
 private:
     const viewer_core::MeshPool& mesh_pool_;
-    QListWidget* list_ = nullptr;
+    QTreeWidget* tree_ = nullptr;
     std::uint64_t revision_ = 0;
 };
 

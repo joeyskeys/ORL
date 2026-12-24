@@ -3,6 +3,7 @@
 #include <iostream>
 
 #include "asset_mgr/drawable_mgr.h"
+#include "../usd/usd_mesh_store.hpp"
 #include "asset_mgr/scene.h"
 #include "ops/create_joint_op.hpp"
 #include "ops/create_locator_op.hpp"
@@ -81,6 +82,7 @@ void ClearSceneOp::on_eval(const InputEvent&) {
         }
         scene.drawable_mgr->clear_meshes();
     }
+    UsdMeshStore::instance().forget_all();
     if (csr != nullptr) {
         csr->clear();
     }
