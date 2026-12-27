@@ -9,22 +9,27 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFontMetrics>
+#include <QGuiApplication>
 #include <QHash>
 #include <QAction>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMouseEvent>
 #include <QMessageBox>
 #include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPaintEvent>
+#include <QScreen>
 #include <QScopedValueRollback>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QStringList>
+#include <QStyle>
 #include <QWheelEvent>
+#include <QWidgetAction>
 
 #include <algorithm>
 #include <cmath>
@@ -1993,27 +1998,129 @@ void NodeGraphEditor::show_find_control_popup(
         return;
     }
 
-    QMenu menu(this);
-    QVector<QAction*> actions;
-    actions.reserve(combo->count());
-    QAction* current_action = nullptr;
-    for (int index = 0; index < combo->count(); ++index) {
-        auto* action = menu.addAction(combo->itemText(index));
-        actions.push_back(action);
-        if (index == combo->currentIndex()) {
-            current_action = action;
-        }
-    }
-    if (actions.isEmpty()) {
+    if (combo->count() <= 0) {
         return;
     }
 
-    QAction* chosen = menu.exec(mapToGlobal(anchor), current_action);
-    if (chosen != nullptr) {
-        const int index = actions.indexOf(chosen);
-        if (index >= 0) {
-            combo->setCurrentIndex(index);
+    QRect control_rect{anchor, QSize{180, 22}};
+    const QString node_id = find_controls_[control_index].node_id;
+    for (const auto& node : nodes_) {
+        if (node.id != node_id) {
+            continue;
         }
+        const QRectF scene_rect = find_control_rect(node);
+        control_rect = QRect{
+            QPoint{
+                static_cast<int>(std::lround(
+                    pan_.x() + scene_rect.left() * zoom_)),
+                static_cast<int>(std::lround(
+                    pan_.y() + scene_rect.top() * zoom_))},
+            QSize{
+                std::max(1, static_cast<int>(std::lround(
+                    scene_rect.width() * zoom_))),
+                std::max(1, static_cast<int>(std::lround(
+                    scene_rect.height() * zoom_)))}};
+        break;
+    }
+
+    QMenu menu(this);
+    menu.setStyleSheet(QStringLiteral(
+        "QMenu { background: #171d25; border: 1px solid #3c4a5c; padding: 0px; }"));
+
+    auto* list = new QListWidget(&menu);
+    list->setUniformItemSizes(true);
+    list->setSelectionMode(QAbstractItemView::SingleSelection);
+    list->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    list->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    list->setTextElideMode(Qt::ElideNone);
+    list->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    list->setStyleSheet(QStringLiteral(
+        "QListWidget {"
+        "  background: #171d25;"
+        "  color: #d7e0ea;"
+        "  border: none;"
+        "  outline: none;"
+        "}"
+        "QListWidget::item { padding: 3px 8px; }"
+        "QListWidget::item:selected {"
+        "  background: #2b3b4d;"
+        "  color: #f3f7fb;"
+        "}"
+        "QListWidget::item:hover { background: #243140; }"));
+
+    const QFontMetrics metrics{list->font()};
+    int content_width = control_rect.width();
+    for (int index = 0; index < combo->count(); ++index) {
+        const QString text = combo->itemText(index);
+        auto* item = new QListWidgetItem(text, list);
+        item->setToolTip(text);
+        content_width = std::max(
+            content_width, metrics.horizontalAdvance(text) + 28);
+        if (index == combo->currentIndex()) {
+            list->setCurrentItem(item);
+        }
+    }
+
+    constexpr int kMaxVisibleItems = 12;
+    constexpr int kMaxPopupWidth = 520;
+    const int row_height = std::max(22, list->sizeHintForRow(0));
+    const int visible_rows = std::min(combo->count(), kMaxVisibleItems);
+    const int frame = 2 * list->frameWidth();
+    const bool needs_vertical_scroll = combo->count() > kMaxVisibleItems;
+    const int scroll_extent = needs_vertical_scroll
+        ? list->style()->pixelMetric(QStyle::PM_ScrollBarExtent)
+        : 0;
+    int popup_width = std::min(
+        std::max(control_rect.width(), content_width + scroll_extent),
+        kMaxPopupWidth);
+    const int popup_height = visible_rows * row_height + frame + 2;
+    popup_width = std::max(popup_width, control_rect.width());
+
+    QPoint global_pos = mapToGlobal(control_rect.bottomLeft());
+    if (QScreen* screen = QGuiApplication::screenAt(global_pos);
+        screen != nullptr)
+    {
+        const QRect available = screen->availableGeometry();
+        popup_width = std::min(popup_width, available.width() - 16);
+        if (global_pos.x() + popup_width > available.right()) {
+            global_pos.setX(available.right() - popup_width);
+        }
+        if (global_pos.x() < available.left()) {
+            global_pos.setX(available.left());
+        }
+        if (global_pos.y() + popup_height > available.bottom()) {
+            global_pos.setY(
+                mapToGlobal(control_rect.topLeft()).y() - popup_height);
+        }
+        if (global_pos.y() < available.top()) {
+            global_pos.setY(available.top());
+        }
+    }
+
+    list->setFixedSize(popup_width, popup_height);
+    if (list->currentItem() != nullptr) {
+        list->scrollToItem(list->currentItem());
+    }
+
+    auto* host = new QWidgetAction(&menu);
+    host->setDefaultWidget(list);
+    menu.addAction(host);
+
+    int chosen = -1;
+    QObject::connect(list, &QListWidget::itemClicked, &menu,
+        [&](QListWidgetItem* item) {
+            chosen = list->row(item);
+            menu.close();
+        });
+    QObject::connect(list, &QListWidget::itemActivated, &menu,
+        [&](QListWidgetItem* item) {
+            chosen = list->row(item);
+            menu.close();
+        });
+    menu.exec(global_pos);
+    if (chosen >= 0) {
+        combo->setCurrentIndex(chosen);
     }
     update();
 }

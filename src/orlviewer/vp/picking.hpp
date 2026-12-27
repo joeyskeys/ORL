@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "vp/pick_timing.hpp"
 #include "vp/rhi_feature.hpp"
 
 namespace ORL
@@ -50,6 +51,7 @@ public:
     void update(ViewerAdapter& adapter, const Rhi::FrameState& frame) {
         if (pick_pending) {
             Rhi::PickReadback readback;
+            PickTimingScope read_scope{std::string{owner} + ".read_pick"};
             const auto status = adapter.read_pick(
                 layer, pending_serial, pending_x, pending_y, readback);
             if (!status) {
@@ -59,13 +61,21 @@ public:
             }
             else if (readback.rendered) {
                 pick_pending = false;
+                PickTiming::instance().add(
+                    std::string{owner} + ".hit_count",
+                    static_cast<double>(readback.hits.size()));
                 report(pending_request_id, readback.hits, readback.overflow);
+            }
+            else {
+                PickTiming::instance().note(
+                    std::string{owner} + ".read_pick_not_ready");
             }
         }
 
         if (!want_pick) {
             return;
         }
+        PickTimingScope map_scope{std::string{owner} + ".map_cursor"};
         if (adapter.map_cursor(cursor_x, cursor_y, pending_x, pending_y)) {
             pending_serial = frame.serial;
             pending_request_id = requested_request_id;

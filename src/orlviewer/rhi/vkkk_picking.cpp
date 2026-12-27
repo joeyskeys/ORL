@@ -1,13 +1,16 @@
 #include "vkkk_adapter.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "vkkk_adapter_impl.hpp"
 #include "vp/object_picking.hpp"
+#include "orlviewer/vp/pick_timing.hpp"
 
 namespace ORL::Rhi {
 namespace {
@@ -168,22 +171,64 @@ Status require_layer(const VkkkAdapter::Impl& impl, PickLayer layer, std::string
 
 // Every layer renders into its A-buffer inside its own depth-only pass, then
 // makes the A-buffer visible to the host for read_pick.
+const char* pick_layer_name(PickLayer layer) {
+    switch (layer) {
+    case PickLayer::mesh: return "mesh";
+    case PickLayer::joint: return "joint";
+    case PickLayer::rig: return "rig";
+    default: return "unknown";
+    }
+}
+
 template <typename DrawFn>
 void queue_pick_pass(VkkkAdapter::Impl& impl, PickLayer layer, DrawFn draw) {
     impl.queue(Pass::picking,
         [impl = &impl, layer, serial = impl.active_frame->serial, draw = std::move(draw)](
             vk::raii::CommandBuffer& cmd, std::uint32_t image_index) {
             auto& context = *impl->context;
-            if (!context.clear_abuffer(abuffer_for(layer), image_index)) {
+            const std::string prefix = std::string{"pick_pass."} + pick_layer_name(layer);
+            vkkk::Context::ABufferClearTiming clear_timing{};
+            const auto clear_start = std::chrono::steady_clock::now();
+            if (!context.clear_abuffer(abuffer_for(layer), image_index, &clear_timing)) {
                 return;
             }
+            ORL::PickTiming::instance().add(prefix + ".clear", clear_timing.total_ms);
+            ORL::PickTiming::instance().add(
+                prefix + ".clear_fill_heads", clear_timing.fill_heads_ms);
+            ORL::PickTiming::instance().add(
+                prefix + ".abuffer_head_mb",
+                static_cast<double>(clear_timing.head_bytes) / (1024.0 * 1024.0));
+            ORL::PickTiming::instance().add(
+                prefix + ".abuffer_node_mb",
+                static_cast<double>(clear_timing.node_bytes) / (1024.0 * 1024.0));
             vkkk::PassDesc pass{};
             pass.colors.clear();
             pass.present = false;
             context.begin_pass(cmd, image_index, pass);
+            if (impl->pick_pixel_valid) {
+                cmd.setScissor(0, vk::Rect2D{
+                    {static_cast<std::int32_t>(impl->pick_pixel_x),
+                        static_cast<std::int32_t>(impl->pick_pixel_y)},
+                    {1, 1}});
+                ORL::PickTiming::instance().add(
+                    prefix + ".scissor_x",
+                    static_cast<double>(impl->pick_pixel_x));
+                ORL::PickTiming::instance().add(
+                    prefix + ".scissor_y",
+                    static_cast<double>(impl->pick_pixel_y));
+            }
+            const auto draw_start = std::chrono::steady_clock::now();
             draw(context, cmd, image_index);
+            const auto draw_end = std::chrono::steady_clock::now();
             context.end_pass(cmd, image_index, pass);
             context.barrier_abuffer_for_host(*cmd);
+            ORL::PickTiming::instance().add(
+                prefix + ".record_draw",
+                std::chrono::duration<double, std::milli>(draw_end - draw_start).count());
+            ORL::PickTiming::instance().add(
+                prefix + ".record_total",
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - clear_start).count());
             auto& state = impl->pick_layers[index_of(layer)];
             state.rendered_serial = serial;
             state.rendered_image_index = image_index;
@@ -245,7 +290,14 @@ bool VkkkAdapter::map_cursor(double x, double y, std::uint32_t& px, std::uint32_
     if (!impl_->initialized || impl_->context == nullptr || impl_->window == nullptr) {
         return false;
     }
-    return impl_->window->map_cursor(x, y, impl_->context->extent(), px, py);
+    const bool mapped = impl_->window->map_cursor(
+        x, y, impl_->context->extent(), px, py);
+    if (mapped) {
+        impl_->pick_pixel_x = px;
+        impl_->pick_pixel_y = py;
+        impl_->pick_pixel_valid = true;
+    }
+    return mapped;
 }
 
 Status VkkkAdapter::draw_mesh_pick(std::span<const MeshPickInstance> instances) {
@@ -277,25 +329,37 @@ Status VkkkAdapter::draw_mesh_pick(std::span<const MeshPickInstance> instances) 
         state.instance_capacity = records.size();
     }
 
+    ORL::PickTiming::instance().add(
+        "mesh_pick_draw_instances", static_cast<double>(records.size()));
     queue_pick_pass(*impl_, PickLayer::mesh,
         [impl = impl_.get(), meshes = std::move(meshes), records = std::move(records)](
             vkkk::Context& context, vk::raii::CommandBuffer& cmd, std::uint32_t image_index) {
             if (records.empty()) {
                 return;
             }
+            const auto sync_start = std::chrono::steady_clock::now();
             context.sync_ubo(kMeshPickPipeline, vkkk::buf::CameraUBO,
                 &impl->camera_ubo, image_index);
             context.sync_ssbo(kMeshPickPipeline, vkkk::buf::ObjectPickingInstances,
                 records.data(), image_index, static_cast<std::uint32_t>(
                     records.size() * sizeof(vkkk::vp::ObjectPickingInstance)));
+            const auto bind_start = std::chrono::steady_clock::now();
             if (!context.bind(*cmd, kMeshPickPipeline, image_index)) {
                 return;
             }
+            const auto draw_start = std::chrono::steady_clock::now();
             for (std::uint32_t index = 0; index < static_cast<std::uint32_t>(records.size());
                 ++index)
             {
                 context.draw(*cmd, kMeshPickPipeline, meshes[index], 1, index);
             }
+            const auto draw_end = std::chrono::steady_clock::now();
+            ORL::PickTiming::instance().add(
+                "mesh_pick_sync",
+                std::chrono::duration<double, std::milli>(bind_start - sync_start).count());
+            ORL::PickTiming::instance().add(
+                "mesh_pick_draw_loop",
+                std::chrono::duration<double, std::milli>(draw_end - draw_start).count());
         });
     return Status::success();
 }
@@ -556,9 +620,22 @@ Status VkkkAdapter::read_pick(PickLayer layer, std::uint64_t min_serial,
     }
 
     std::vector<vkkk::ABufferHit> raw_hits;
+    vkkk::Context::ABufferReadTiming read_timing{};
     try {
         impl_->context->read_abuffer_pixel(abuffer_for(layer), state.rendered_image_index,
-            x, y, raw_hits, readback.overflow);
+            x, y, raw_hits, readback.overflow, &read_timing);
+        const std::string prefix = std::string{"pick_read."} + pick_layer_name(layer);
+        ORL::PickTiming::instance().add(prefix + ".wait_idle", read_timing.wait_idle_ms);
+        ORL::PickTiming::instance().add(prefix + ".map_heads", read_timing.map_heads_ms);
+        ORL::PickTiming::instance().add(prefix + ".map_nodes", read_timing.map_nodes_ms);
+        ORL::PickTiming::instance().add(prefix + ".walk", read_timing.walk_ms);
+        ORL::PickTiming::instance().add(prefix + ".total", read_timing.total_ms);
+        ORL::PickTiming::instance().add(
+            prefix + ".head_mb",
+            static_cast<double>(read_timing.head_bytes) / (1024.0 * 1024.0));
+        ORL::PickTiming::instance().add(
+            prefix + ".node_mb",
+            static_cast<double>(read_timing.node_bytes) / (1024.0 * 1024.0));
     }
     catch (const std::exception& error) {
         return exception_status(StatusCode::device_failure, error);

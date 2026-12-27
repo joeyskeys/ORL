@@ -22,6 +22,7 @@
 #include "selection.hpp"
 #include "vp/joint_picking_feature.hpp"
 #include "vp/mesh_picking_feature.hpp"
+#include "vp/pick_timing.hpp"
 #include "vp/rig_picking_feature.hpp"
 #include "vp_operation.hpp"
 
@@ -92,6 +93,8 @@ public:
 
         fallback_x = event.x;
         fallback_y = event.y;
+        PickTiming::instance().begin_click(
+            event.x, event.y, scene.object_count());
         pending_action = (event.mods & vkkk::input_mod::shift) != 0
             ? SelectionAction::Add : SelectionAction::Replace;
         click_x_ = pixel_coordinate(event.x);
@@ -114,6 +117,7 @@ public:
         awaiting_mesh = expected_mesh_request != 0;
         awaiting_rig = expected_rig_request != 0;
         if (awaiting_joint || awaiting_mesh || awaiting_rig) {
+            PickTiming::instance().note("gpu_pick_requested");
             return;
         }
         pick_cpu(event.x, event.y);
@@ -134,6 +138,8 @@ private:
         }
         awaiting_joint = false;
         expected_joint_request = 0;
+        PickTiming::instance().add(
+            "joint_hits", static_cast<double>(hits.size()));
         pending_overflow = pending_overflow || overflow;
         for (const auto& hit : hits) {
             if (gpu_picking == nullptr) {
@@ -155,6 +161,8 @@ private:
         }
         awaiting_mesh = false;
         expected_mesh_request = 0;
+        PickTiming::instance().add(
+            "mesh_hits", static_cast<double>(hits.size()));
         pending_overflow = pending_overflow || overflow;
         if (mesh_picking != nullptr) {
             for (const auto& hit : hits) {
@@ -175,6 +183,8 @@ private:
         }
         awaiting_rig = false;
         expected_rig_request = 0;
+        PickTiming::instance().add(
+            "rig_hits", static_cast<double>(hits.size()));
         pending_overflow = pending_overflow || overflow;
         if (rig_picking != nullptr) {
             for (const auto& hit : hits) {
@@ -194,6 +204,7 @@ private:
         if (selection.mask_revision() != pending_mask_revision) {
             pending_hits.clear();
             cycle_valid_ = false;
+            PickTiming::instance().abort("mask_changed");
             return;
         }
         if (!matrix_equal(camera.ubo_data.view, pending_view_)
@@ -201,6 +212,7 @@ private:
         {
             pending_hits.clear();
             cycle_valid_ = false;
+            PickTiming::instance().abort("camera_changed");
             return;
         }
         if (pending_overflow) {
@@ -208,11 +220,15 @@ private:
             std::cerr << "Selection GPU A-buffer overflow; click ignored\n";
             pending_hits.clear();
             cycle_valid_ = false;
+            PickTiming::instance().abort("abuffer_overflow");
             return;
         }
         if (!pending_hits.empty()) {
+            PickTimingScope apply_scope{"apply_gpu_hits"};
             apply_hits(pending_hits);
+            PickTiming::instance().selection_applied("gpu_hits");
         } else {
+            PickTiming::instance().note("gpu_miss_cpu_fallback");
             pick_cpu(fallback_x, fallback_y);
         }
     }
@@ -359,23 +375,29 @@ private:
     }
 
     void pick_cpu(double cursor_x, double cursor_y) {
+        PickTimingScope cpu_scope{"cpu_pick"};
         if (window == nullptr) {
             if (pending_action == SelectionAction::Replace) {
                 selection.clear(SelectionChangeReason::Pick);
             }
             cycle_valid_ = false;
+            PickTiming::instance().selection_applied("cpu_no_window");
             return;
         }
         std::vector<Hit> hits;
         collect_cpu_hits(cursor_x, cursor_y, hits);
+        PickTiming::instance().add(
+            "cpu_hit_count", static_cast<double>(hits.size()));
         if (hits.empty()) {
             if (pending_action == SelectionAction::Replace) {
                 selection.clear(SelectionChangeReason::Pick);
             }
             cycle_valid_ = false;
+            PickTiming::instance().selection_applied("cpu_miss");
             return;
         }
         apply_hits(std::move(hits));
+        PickTiming::instance().selection_applied("cpu_hits");
     }
 
     void collect_cpu_hits(double cursor_x, double cursor_y,

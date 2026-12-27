@@ -82,6 +82,7 @@
 #include "vp/joint_picking_feature.hpp"
 #include "vp/mesh_csr_feature.hpp"
 #include "vp/mesh_picking_feature.hpp"
+#include "vp/pick_timing.hpp"
 #include "vp/ortho_grid_feature.hpp"
 #include "vp/reference_features.hpp"
 #include "vp/rig_picking_feature.hpp"
@@ -1919,6 +1920,9 @@ int main(int argc, char** argv) {
         frame_requested = false;
         const auto whole_frame_start = std::chrono::steady_clock::now();
         FrameTimingSample timing_sample;
+        if (ORL::PickTiming::instance().active()) {
+            ORL::PickTiming::instance().begin_pick_frame();
+        }
 
 #if ORL_USE_QT6
         const auto scene_input_refresh_start = std::chrono::steady_clock::now();
@@ -1979,6 +1983,27 @@ int main(int argc, char** argv) {
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now()
                     - property_refresh_start).count();
+        if (ORL::PickTiming::instance().active()) {
+            ORL::PickTiming::instance().note_frame_ui(
+                timing_sample.scene_input_refresh_ms,
+                timing_sample.node_graph_refresh_ms,
+                timing_sample.hierarchy_refresh_ms,
+                timing_sample.property_refresh_ms);
+        }
+        if (ORL::PickTiming::instance().awaiting_ui()) {
+            ORL::PickTiming::instance().note_ui_refresh(
+                timing_sample.scene_input_refresh_ms,
+                timing_sample.node_graph_refresh_ms,
+                timing_sample.hierarchy_refresh_ms,
+                timing_sample.property_refresh_ms);
+        }
+#else
+        if (ORL::PickTiming::instance().active()) {
+            ORL::PickTiming::instance().note_frame_ui(0.0, 0.0, 0.0, 0.0);
+        }
+        if (ORL::PickTiming::instance().awaiting_ui()) {
+            ORL::PickTiming::instance().note_ui_refresh(0.0, 0.0, 0.0, 0.0);
+        }
 #endif
         ORL::Rhi::FrameState frame;
         const auto rhi_phase_start = std::chrono::steady_clock::now();
@@ -1995,6 +2020,14 @@ int main(int argc, char** argv) {
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now()
                     - begin_frame_start).count();
+        if (ORL::PickTiming::instance().active()) {
+            const auto begin_diagnostics = adapter.last_frame_diagnostics();
+            ORL::PickTiming::instance().note_begin_frame(
+                timing_sample.begin_frame_ms,
+                begin_diagnostics.fence_wait_ms,
+                begin_diagnostics.acquire_ms,
+                begin_diagnostics.image_fence_wait_ms);
+        }
         timing_sample.frame_interval_ms =
             static_cast<double>(frame.dt) * 1000.0;
 
@@ -2051,7 +2084,15 @@ int main(int argc, char** argv) {
             std::chrono::duration<double, std::milli>(
                 frame_end - rhi_phase_start).count();
         frame_timing.record(timing_sample);
-        if (always_hot || active_input) {
+        if (ORL::PickTiming::instance().active()) {
+            ORL::PickTiming::instance().note_frame(
+                timing_sample.viewport_update_ms,
+                timing_sample.end_frame_ms,
+                timing_sample.whole_frame_ms);
+        }
+        if (always_hot || active_input
+            || ORL::PickTiming::instance().active())
+        {
             frame_requested = true;
         }
     }

@@ -7,6 +7,7 @@
 
 #include "component_manager.hpp"
 #include "../scene_graph_context.hpp"
+#include "vp/pick_timing.hpp"
 #include "vp/picking.hpp"
 #include "vp/rhi_feature.hpp"
 
@@ -53,6 +54,7 @@ public:
             return;
         }
 
+        PickTimingScope submit_scope{"joint_pick_submit"};
         bool gpu_joints = false;
         std::uint32_t joint_count = 0;
         const auto device_joints = graph_context.computed_joints_device();

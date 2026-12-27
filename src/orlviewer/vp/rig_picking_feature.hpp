@@ -9,6 +9,7 @@
 
 #include "component_manager.hpp"
 #include "selection.hpp"
+#include "vp/pick_timing.hpp"
 #include "vp/picking.hpp"
 #include "vp/rhi_feature.hpp"
 #include "vp/rig_shapes.hpp"
@@ -58,6 +59,7 @@ public:
             return;
         }
 
+        PickTimingScope submit_scope{"rig_pick_submit"};
         controllers.clear();
         components.for_each([&](const Component& meta) {
             if (meta.kind == ComponentKind::Controller

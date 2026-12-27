@@ -253,6 +253,11 @@ struct VkkkAdapter::Impl {
     vkkk_detail::ControllerState controllers;
     FrameDiagnostics frame_diagnostics;
     std::array<vkkk_detail::PickLayerState, 3> pick_layers{};
+    // Last mapped pick pixel. Pick passes scissor to this 1x1 region because
+    // read_pick only walks the clicked pixel.
+    mutable std::uint32_t pick_pixel_x = 0;
+    mutable std::uint32_t pick_pixel_y = 0;
+    mutable bool pick_pixel_valid = false;
     vkkk_detail::LocatorState locators;
     bool ortho_grid_prepared = false;
     bool ortho_grid_ready = false;

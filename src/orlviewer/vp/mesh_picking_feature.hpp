@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "asset_mgr/scene.h"
+#include "vp/pick_timing.hpp"
 #include "vp/picking.hpp"
 #include "vp/rhi_feature.hpp"
 
@@ -49,10 +50,13 @@ public:
         if (!ready || !enabled || !pick.pending()) {
             return;
         }
+        PickTimingScope submit_scope{"mesh_pick_submit"};
         instances.clear();
         scene.for_each_object([&](const std::string& name, const vkkk::SceneObject& object) {
             instances.push_back({object.mesh_name, to_rhi(object.model), id_for(name)});
         });
+        PickTiming::instance().add(
+            "mesh_pick_instances", static_cast<double>(instances.size()));
         const auto status = adapter.draw_mesh_pick(instances);
         if (!status) {
             std::cerr << "MeshPickingFeature: " << status.message << '\n';
