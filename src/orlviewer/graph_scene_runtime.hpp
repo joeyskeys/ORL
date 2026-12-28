@@ -14,6 +14,7 @@
 #include "../orlexec/orlrig/deformer_execution_plan.hpp"
 #include "../orlexec/orl_graph_exec.hpp"
 #include "../orlexec/orlrig/runners.hpp"
+#include "scene_mesh_batches.hpp"
 
 namespace vkkk
 {
@@ -39,6 +40,9 @@ public:
 
     bool set_type(std::string_view name);
     void set_mesh(std::string name);
+    void set_mesh_batches(SceneMeshBatches& batches) {
+        mesh_batches_ = &batches;
+    }
     // Project loads can replace role components while preserving the runtime
     // object. Rebind the runtime to the newly loaded shared data.
     void set_component_ids(ComponentId deformer_id, ComponentId weight_id);
@@ -256,6 +260,7 @@ private:
     bool owns_device_views_ = true;
     bool device_state_materialized_ = false;
     Diagnostics diagnostics_{};
+    SceneMeshBatches* mesh_batches_ = nullptr;
 };
 
 } // namespace ORL

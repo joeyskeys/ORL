@@ -947,19 +947,26 @@ int constraint_aim(
     source_xform_handle target,
     destination_xform_handle subject,
     vector axes[],
+    vector local_up,
+    vector world_up,
+    source_xform_handle up_object,
+    int use_up_object,
+    matrix offset
 )
 ```
 
 Behavior:
 
-- reads the target translation at `targets[target_index]`;
+- reads the target origin from the target handle;
 - uses `axes[0]` as the subject's local aim axis;
-- rotates `subjects[subject_index]` so that axis points toward the target;
+- when `world_up` is non-zero, aligns `local_up` with that world-up vector;
+- when `use_up_object != 0`, uses the up-object origin as the world-up target;
+- applies `offset` after the aim rotation;
 - preserves subject translation and axis scales.
 
-The axis buffer is currently a one-element input. The target and subject
-handle kinds are specialized at graph compile time. The return value is `1`
-on success.
+The axis buffer is currently a one-element input. The target, subject, and
+up-object handle kinds are specialized at graph compile time. The return
+value is `1` on success.
 
 ### 7.2 `constraint_copy_xform`
 
@@ -986,12 +993,17 @@ Signature:
 ```orl
 int constraint_copy_translation(
     source_xform_handle source,
-    destination_xform_handle destination
+    source_xform_handle sources[],
+    float weights[],
+    int source_count,
+    destination_xform_handle destination,
+    vector offset
 )
 ```
 
-Copies only matrix entries `[3]`, `[7]`, and `[11]`. Destination orientation
-and scale are preserved.
+Copies source translation plus `offset`. Destination orientation and scale
+are preserved. When `source_count > 1`, the translation is the weighted
+blend of `sources[]`.
 
 ### 7.4 `constraint_copy_rotation`
 
@@ -1002,13 +1014,19 @@ Signature:
 ```orl
 int constraint_copy_rotation(
     source_xform_handle source,
-    destination_xform_handle destination
+    source_xform_handle sources[],
+    float weights[],
+    int source_count,
+    destination_xform_handle destination,
+    quat offset,
+    int shortest
 )
 ```
 
-Copies the source orientation while preserving destination translation and
-axis magnitudes. The source basis axes are normalized before being scaled by
-the destination axis lengths.
+Copies the source orientation multiplied by `offset` while preserving
+destination translation and axis magnitudes. When `source_count > 1`, the
+orientation is the weighted blend of `sources[]`. `shortest != 0` uses
+shortest-path rotation interpolation.
 
 ### 7.5 `constraint_copy_scale`
 
@@ -1019,33 +1037,55 @@ Signature:
 ```orl
 int constraint_copy_scale(
     source_xform_handle source,
-    destination_xform_handle destination
+    destination_xform_handle destination,
+    vector offset
 )
 ```
 
-Copies the magnitudes of the source basis axes while preserving destination
-orientation and translation.
+Copies the magnitudes of the source basis axes multiplied by `offset` while
+preserving destination orientation and translation.
 
-### 7.6 Constraint helpers
+### 7.6 `constraint_parent`
+
+Source: `resource/stdlib/constraint/parent.orl`
+
+Signature:
+
+```orl
+int constraint_parent(
+    source_xform_handle source,
+    source_xform_handle sources[],
+    float weights[],
+    int source_count,
+    destination_xform_handle destination,
+    matrix offset,
+    int shortest
+)
+```
+
+Writes `source * offset` to the destination. When `source_count > 1`, the
+source transform is the weighted blend of `sources[]`. `shortest != 0` uses
+shortest-path rotation interpolation.
+
+### 7.7 Constraint helpers
 
 `resource/stdlib/constraint/common.orl` provides:
 
 - basis-column extraction;
 - safe vector normalization;
-- quaternion-from-vector rotation;
-- translation copying;
-- scale copying;
-- rotation copying;
-- aim rotation.
+- quaternion-from-vector and quaternion-from-matrix conversion;
+- weighted transform blending and shortest-path rotation interpolation;
+- translation, scale, and rotation copying with maintained offsets;
+- aim rotation with optional up-axis alignment and aim offset.
 
 These helper procedures are implementation details and should not be
 registered separately.
 
-### 7.7 Current registration status
+### 7.8 Current registration status
 
-There is currently no `ConstraintRunner` and no constraint registration call
-in `orlrig::register_rig_node_definitions`. The five constraint procedures
-are therefore source-level node candidates only.
+`src/orlexec/orlrig/graph_resources.cpp` registers the public constraint
+stdlib definitions as `orlrig.constraint.*`. Each registered constraint
+returns a `status` output.
 
 ## 8. Core data modules
 

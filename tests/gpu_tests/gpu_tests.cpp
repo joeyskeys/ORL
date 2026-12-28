@@ -246,13 +246,15 @@ TEST_CASE("cuda driver accepts WorldTransform handle helper calls",
 
     Parser parser(R"(
         use constraint/parent;
-        int compute(joint_handle source, joint_handle destination) {
+        int compute(joint_handle source, joint_handle sources[],
+            float weights[], int source_count, joint_handle destination) {
             matrix offset(
                 1.0, 0.0, 0.0, 0.0,
                 0.0, 1.0, 0.0, 0.0,
                 0.0, 0.0, 1.0, 0.0,
                 0.0, 0.0, 0.0, 1.0);
-            return constraint_parent(source, destination, offset);
+            return constraint_parent(
+                source, sources, weights, source_count, destination, offset, 0);
         }
     )");
     REQUIRE(parser.Parse());

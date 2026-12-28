@@ -6,6 +6,7 @@
 #include "component_manager.hpp"
 #include "../core/scene_model.hpp"
 #include "vp_operation.hpp"
+#include "../scene_mesh_batches.hpp"
 
 namespace vkkk
 {
@@ -50,6 +51,7 @@ public:
     void set_new_project_reset(std::function<void()> callback) {
         new_project_reset = std::move(callback);
     }
+    void set_mesh_batches(SceneMeshBatches& batches) { mesh_batches = &batches; }
 
     void on_eval(const InputEvent& event);
 
@@ -70,6 +72,7 @@ private:
     RotateOp* rotate = nullptr;
     ScaleOp* scale = nullptr;
     std::function<void()> new_project_reset;
+    SceneMeshBatches* mesh_batches = nullptr;
 };
 
 } // namespace ORL

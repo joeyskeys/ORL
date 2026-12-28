@@ -2,17 +2,44 @@
 //   use constraint/parent;
 //
 // Keeps the destination's distance and orientation relative to the source.
-// The source and destination are exact-specialized transform handles.
+// source_count <= 1 uses the scalar source handle. source_count > 1 blends
+// sources[] with weights[]. shortest != 0 uses shortest-path rotation.
 
+use constraint/common;
 use constraint/handles;
 
 export int constraint_parent [[
     string stage = "solver",
-    string partial_propagation = "none"
+    string partial_propagation = "none",
+    string port_shape_sources = "source_count",
+    string port_shape_weights = "source_count"
 ]]
     (source_xform_handle source,
+     source_xform_handle sources[],
+     float weights[],
+     int source_count,
      destination_xform_handle destination,
-     matrix offset) {
-    matrix result = mat_mul(constraint_handle_read(source), offset);
+     matrix offset,
+     int shortest) {
+    matrix blended = constraint_handle_read(source);
+    if (source_count > 1) {
+        blended = constraint_handle_read(sources[0]);
+        float total = weights[0];
+        int index = 1;
+        while (index < source_count) {
+            float weight = weights[index];
+            float next_total = total + weight;
+            if (next_total > 0.000001) {
+                blended = constraint_common_blend_pair(
+                    blended,
+                    constraint_handle_read(sources[index]),
+                    weight / next_total,
+                    shortest);
+            }
+            total = next_total;
+            index = index + 1;
+        }
+    }
+    matrix result = constraint_common_apply_offset(blended, offset);
     return constraint_handle_write(destination, result);
 }

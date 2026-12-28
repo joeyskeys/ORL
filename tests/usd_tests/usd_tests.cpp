@@ -66,10 +66,16 @@ TEST_CASE("usd loader keeps direct meshes and hierarchy",
     const auto* world = find_node(loaded.tree.root, "World");
     REQUIRE(world != nullptr);
     REQUIRE(world->kind == ORL::viewer_core::MeshPoolNodeKind::Prim);
+    REQUIRE(world->world_model[3][0] == 0.0f);
+    REQUIRE(world->world_model[3][1] == 0.0f);
+    REQUIRE(world->world_model[3][2] == 0.0f);
     const auto* triangle = find_node(loaded.tree.root, "Triangle");
     REQUIRE(triangle != nullptr);
     REQUIRE(triangle->kind == ORL::viewer_core::MeshPoolNodeKind::Mesh);
     REQUIRE_FALSE(triangle->mesh_name.empty());
+    REQUIRE(triangle->prim_path == "/World/Triangle");
+    REQUIRE(ORL::viewer_core::find_mesh_pool_node(
+        loaded.tree.root, "/World/Triangle") == triangle);
     const auto* instancer = find_node(loaded.tree.root, "Instances");
     REQUIRE(instancer != nullptr);
     REQUIRE(instancer->kind == ORL::viewer_core::MeshPoolNodeKind::Prim);

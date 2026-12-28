@@ -108,6 +108,20 @@ bool MeshPool::set_source_prim(
     return true;
 }
 
+const MeshPoolNode* find_mesh_pool_node(
+    const MeshPoolNode& node, std::string_view prim_path)
+{
+    if (!prim_path.empty() && node.prim_path == prim_path) {
+        return &node;
+    }
+    for (const auto& child : node.children) {
+        if (const auto* found = find_mesh_pool_node(child, prim_path)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
 bool MeshPool::add_asset_tree(MeshPoolAssetTree tree) {
     if (tree.name.empty() || tree.source_path.empty()) {
         return false;

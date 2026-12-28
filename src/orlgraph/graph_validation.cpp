@@ -250,11 +250,11 @@ ValidationResult validate(const GraphModule& module,
                         + " port must be scalar: " + port.name,
                     node_id, port.id);
             }
-            if (is_exact_handle_buffer(port.type)
+            if (is_handle_buffer(port.type)
                 && port.cardinality != PortCardinality::Buffer)
             {
                 result.error("ORLGRAPH_HANDLE_CARDINALITY",
-                    "Exact handle buffers must use buffer cardinality: "
+                    "Handle buffers must use buffer cardinality: "
                         + port.name,
                     node_id, port.id);
             }
@@ -270,10 +270,10 @@ ValidationResult validate(const GraphModule& module,
             }
             if (contains_handle(port.type)
                 && !port.type.is_handle()
-                && !is_exact_handle_buffer(port.type))
+                && !is_handle_buffer(port.type))
             {
                 result.error("ORLGRAPH_HANDLE_CARDINALITY",
-                    "Only buffers of exact nominal handles are supported: "
+                    "Only buffers of exact nominal or union handles are supported: "
                         + port.name,
                     node_id, port.id);
             }
@@ -538,10 +538,10 @@ ValidationResult validate(const GraphModule& module,
                 "Graph input has invalid direction", {}, id);
         }
         if (contains_handle(input.type) && !input.type.is_handle()
-            && !is_exact_handle_buffer(input.type))
+            && !is_handle_buffer(input.type))
         {
             result.error("ORLGRAPH_HANDLE_CARDINALITY",
-                "Only buffers of exact nominal handles are supported",
+                "Only buffers of exact nominal or union handles are supported",
                 {}, id);
         }
         if (input.type.is_handle()
@@ -569,10 +569,10 @@ ValidationResult validate(const GraphModule& module,
                 "Graph output has invalid direction", {}, id);
         }
         if (contains_handle(output.type) && !output.type.is_handle()
-            && !is_exact_handle_buffer(output.type))
+            && !is_handle_buffer(output.type))
         {
             result.error("ORLGRAPH_HANDLE_CARDINALITY",
-                "Only buffers of exact nominal handles are supported",
+                "Only buffers of exact nominal or union handles are supported",
                 {}, id);
         }
         if (output.type.is_handle()

@@ -4,6 +4,9 @@
 // Rotates a subject transform so its local aim axis points at the origin of
 // a target transform. The subject translation and axis scales are preserved.
 // axes[] is a one-element vector buffer containing the local aim axis.
+// world_up aligns local_up when the world-up vector is non-zero.
+// use_up_object != 0 uses the up-object origin instead of world_up.
+// offset is applied after the aim rotation.
 
 use constraint/common;
 use constraint/handles;
@@ -14,10 +17,24 @@ export int constraint_aim [[
 ]]
     (source_xform_handle target,
      destination_xform_handle subject,
-     vector axes[]) {
+     vector axes[],
+     vector local_up,
+     vector world_up,
+     source_xform_handle up_object,
+     int use_up_object,
+     matrix offset) {
     matrix target_data = constraint_handle_read(target);
     point target_position(target_data[3], target_data[7], target_data[11]);
+    matrix subject_data = constraint_handle_read(subject);
+    vector up = world_up;
+    if (use_up_object != 0) {
+        matrix up_data = constraint_handle_read(up_object);
+        up = vector(
+            up_data[3] - subject_data[3],
+            up_data[7] - subject_data[7],
+            up_data[11] - subject_data[11]);
+    }
     matrix result = constraint_common_aim_value(
-        constraint_handle_read(subject), target_position, axes[0]);
+        subject_data, target_position, axes[0], local_up, up, offset);
     return constraint_handle_write(subject, result);
 }

@@ -48,7 +48,7 @@ TEST_CASE("syntax accepts handle topology helpers",
     )");
 }
 
-TEST_CASE("syntax rejects handle arrays and non-nominal handle buffers",
+TEST_CASE("syntax rejects handle arrays and universal handle buffers",
     "[orl][syntax][handle][error]")
 {
     RequireRejects(R"(
@@ -59,11 +59,21 @@ TEST_CASE("syntax rejects handle arrays and non-nominal handle buffers",
         handle joint_handle;
         int invalid(handle values[]) { return 0; }
     )");
-    RequireRejects(R"(
+}
+
+TEST_CASE("syntax accepts union handle buffers",
+    "[orl][syntax][handle][buffer][union]")
+{
+    RequireParses(R"(
         handle joint_handle;
         handle locator_handle;
         handle any_handle = joint_handle | locator_handle;
-        int invalid(any_handle values[]) { return 0; }
+        int inspect(any_handle values[], int count) {
+            if (count > 0 && values[0] == values[0]) {
+                return 1;
+            }
+            return 0;
+        }
     )");
 }
 
@@ -379,23 +389,23 @@ TEST_CASE("syntax includes stdlib transform constraints", "[orl][syntax][stdlib]
         "use constraint/copy_rotation;\n"
         "use constraint/copy_scale;\n"
         "use constraint/parent;\n"
-        "int aim(source_xform_handle target, destination_xform_handle subject, vector axes[]) {\n"
-        "    return constraint_aim(target, subject, axes);\n"
+        "int aim(source_xform_handle target, destination_xform_handle subject, vector axes[], vector local_up, vector world_up, source_xform_handle up_object, int use_up_object, matrix offset) {\n"
+        "    return constraint_aim(target, subject, axes, local_up, world_up, up_object, use_up_object, offset);\n"
         "}\n"
         "int copy_xform(source_xform_handle source, destination_xform_handle destination) {\n"
         "    return constraint_copy_xform(source, destination);\n"
         "}\n"
-        "int copy_translation(source_xform_handle source, destination_xform_handle destination) {\n"
-        "    return constraint_copy_translation(source, destination);\n"
+        "int copy_translation(source_xform_handle source, source_xform_handle sources[], float weights[], int source_count, destination_xform_handle destination, vector offset) {\n"
+        "    return constraint_copy_translation(source, sources, weights, source_count, destination, offset);\n"
         "}\n"
-        "int copy_rotation(source_xform_handle source, destination_xform_handle destination) {\n"
-        "    return constraint_copy_rotation(source, destination);\n"
+        "int copy_rotation(source_xform_handle source, source_xform_handle sources[], float weights[], int source_count, destination_xform_handle destination, quat offset, int shortest) {\n"
+        "    return constraint_copy_rotation(source, sources, weights, source_count, destination, offset, shortest);\n"
         "}\n"
-        "int copy_scale(source_xform_handle source, destination_xform_handle destination) {\n"
-        "    return constraint_copy_scale(source, destination);\n"
+        "int copy_scale(source_xform_handle source, destination_xform_handle destination, vector offset) {\n"
+        "    return constraint_copy_scale(source, destination, offset);\n"
         "}\n"
-        "int parent(source_xform_handle source, destination_xform_handle destination, matrix offset) {\n"
-        "    return constraint_parent(source, destination, offset);\n"
+        "int parent(source_xform_handle source, source_xform_handle sources[], float weights[], int source_count, destination_xform_handle destination, matrix offset, int shortest) {\n"
+        "    return constraint_parent(source, sources, weights, source_count, destination, offset, shortest);\n"
         "}\n";
 
     RequireParses(src);

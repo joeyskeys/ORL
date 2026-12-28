@@ -32,6 +32,7 @@
 #include "live/live_control.hpp"
 #include "selection.hpp"
 #include "scene_graph_context.hpp"
+#include "scene_mesh_batches.hpp"
 #include "orlrig/graph_resources.hpp"
 #include "orlviewer/rhi/selected_adapter.hpp"
 #include "orlviewer/rhi/vkkk_native.hpp"
@@ -40,11 +41,13 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFile>
+#include <QFileInfo>
 #include <QLabel>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QStyleFactory>
 #include <QVBoxLayout>
+#include <QWidget>
 #include "qt/node_color_theme.hpp"
 #include "qt/hierarchy_outliner.hpp"
 #include "qt/node_graph_editor.hpp"
@@ -611,7 +614,7 @@ int main(int argc, char** argv) {
     adapter_config.validation = true;
     adapter_config.force_shader_recompile = startup.force_recompile;
     adapter_config.application_name = "ORL";
-    adapter_config.window_title = "ORL Viewport";
+    adapter_config.window_title = "ORL Viewport - untitled";
     adapter_config.shader_directory =
         (std::filesystem::path{ORL_RESOURCE_DIR} / "shaders").string();
     adapter_config.shader_cache_directory = spirv_cache_directory.string();
@@ -629,6 +632,20 @@ int main(int argc, char** argv) {
     // native window and context until they move onto adapter calls.
     auto& window_backend = ORL::Rhi::VkkkNative::window(adapter);
     auto& context = ORL::Rhi::VkkkNative::context(adapter);
+    ORL::SceneMeshBatches scene_mesh_batches(context);
+    scene_mesh_batches.set_enabled(viewer_config.mesh_batching);
+#if ORL_USE_QT6
+    const auto refresh_window_title = [&window_backend](const QString& project_path) {
+        const QString file_info = project_path.isEmpty()
+            ? QStringLiteral("untitled")
+            : QFileInfo(project_path).fileName();
+        if (QWidget* window = window_backend.main_window(); window != nullptr) {
+            window->setWindowTitle(
+                QStringLiteral("ORL Viewport - ") + file_info);
+        }
+    };
+    refresh_window_title(QString());
+#endif
 
     // Viewport world follows the provided ORL Frame. frame_dx is left-handed:
     // +X right, +Y up, +Z out (DirectX-style).
@@ -678,6 +695,11 @@ int main(int argc, char** argv) {
     node_graph_editor->set_scene_graph_context(&scene_graph);
     node_graph_editor->set_project_context(
         &components, weight_id, deformer_id);
+    node_graph_editor->set_project_file_changed_callback(
+        [node_graph_editor, &refresh_window_title] {
+            refresh_window_title(
+                node_graph_editor->project_file_path().value_or(QString()));
+        });
     if (window_backend.add_dock_panel(node_graph_editor, "Node Graph") < 0) {
         delete node_graph_editor;
         node_graph_editor = nullptr;
@@ -755,6 +777,9 @@ int main(int argc, char** argv) {
         scene_graph, components, selection);
     const auto deformer_handle = viewport.add_feature<ORL::DeformerFeature>(
         scene_graph, deformer_id, weight_id, selection);
+    if (auto* deformer = viewport.find_feature(deformer_handle)) {
+        deformer->set_mesh_batches(scene_mesh_batches);
+    }
     const auto joint_feature_handle = viewport.add_feature<ORL::JointFeature>(
         scene_graph, components);
     viewport.add_feature<ORL::ControllerFeature>(components, selection);
@@ -770,6 +795,7 @@ int main(int argc, char** argv) {
     ORL::LoadModelOp load_model(
         scene, context, &window_backend, world_frame, ORL::frame_gl,
         mesh_sources, &document.scene());
+    load_model.set_mesh_batches(scene_mesh_batches);
 #if ORL_USE_QT6
     if (hierarchy_outliner != nullptr) {
         hierarchy_outliner->set_mesh_geometry_prepare_handler(
@@ -861,7 +887,8 @@ int main(int argc, char** argv) {
         scene_graph.set_frame_switch_refresh_callback(
             [&adapter, &context, &scene, &navigator, &load_model,
                 scene_mesh, world_grid, frame_axis, &font_path,
-                &mesh_pick_feature, &rig_pick_feature, &joint_pick_feature](
+                &mesh_pick_feature, &rig_pick_feature, &joint_pick_feature,
+                &scene_mesh_batches](
                 const ORL::Frame& from, const ORL::Frame& to,
                 std::string* error) {
                 navigator.convert_coordinate_frame(from, to);
@@ -931,6 +958,7 @@ int main(int argc, char** argv) {
                             scene.drawable_mgr->release_cpu_mesh(mesh_name);
                         }
                     }
+                    scene_mesh_batches.rebuild(*scene.drawable_mgr);
                 }
                 (void)error;
                 return true;
@@ -992,12 +1020,13 @@ int main(int argc, char** argv) {
             });
         node_graph_editor->set_project_scene_loader(
             [&scene, &context, &scene_graph, &load_model,
-                &mesh_sources, &document](
+                &mesh_sources, &document, &scene_mesh_batches](
                 const ORL::ProjectSceneData& data,
                 std::vector<std::string>& errors,
                 std::vector<std::string>&) {
                 load_model.set_world_frame(scene_graph.coordinate_frame());
                 scene.clear_objects();
+                scene_mesh_batches.clear();
                 if (scene.drawable_mgr != nullptr) {
                     context.wait_idle();
                     for (const auto& mesh_name :
@@ -1182,6 +1211,9 @@ int main(int argc, char** argv) {
                             "Unable to restore mesh-object parent relation");
                     }
                 }
+                if (scene.drawable_mgr != nullptr) {
+                    scene_mesh_batches.rebuild(*scene.drawable_mgr);
+                }
                 return errors.empty();
             });
     }
@@ -1241,6 +1273,7 @@ int main(int argc, char** argv) {
     clear_scene.set_move(move_op);
     clear_scene.set_rotate(rotate_op);
     clear_scene.set_scale(scale_op);
+    clear_scene.set_mesh_batches(scene_mesh_batches);
 #if ORL_USE_QT6
     clear_scene.set_new_project_reset(
         [node_graph_editor, &scene_graph, &mesh_sources] {
@@ -1343,6 +1376,11 @@ int main(int argc, char** argv) {
                 return std::string{"node_graph"};
             }
             if (panel_has_focus(hierarchy_outliner)) {
+                if (hierarchy_outliner != nullptr
+                    && hierarchy_outliner->mesh_pool_has_focus())
+                {
+                    return std::string{"mesh_pool"};
+                }
                 return std::string{"hierarchy"};
             }
             if (panel_has_focus(property_editor)) {
@@ -1670,6 +1708,44 @@ int main(int argc, char** argv) {
         // session or renderer from the transport thread.
         window_backend.wake_events();
     });
+    live_control.set_mesh_batch_callbacks({
+        .break_mesh = [&scene_mesh_batches](
+            std::string_view mesh_name, std::string* error) {
+            if (!scene_mesh_batches.break_mesh(mesh_name)) {
+                if (error != nullptr) {
+                    *error = "Unable to break mesh batch for '"
+                        + std::string{mesh_name} + "'";
+                }
+                return false;
+            }
+            return true;
+        },
+        .allow_mesh = [&scene, &scene_mesh_batches](
+            std::string_view mesh_name, std::string* error) {
+            if (scene.drawable_mgr == nullptr
+                || !scene_mesh_batches.allow_mesh(
+                    mesh_name, *scene.drawable_mgr))
+            {
+                if (error != nullptr) {
+                    *error = "Unable to restore mesh batching for '"
+                        + std::string{mesh_name} + "'";
+                }
+                return false;
+            }
+            return true;
+        },
+        .rebuild = [&scene, &scene_mesh_batches](std::string* error) {
+            if (scene.drawable_mgr == nullptr
+                || !scene_mesh_batches.rebuild(*scene.drawable_mgr))
+            {
+                if (error != nullptr) {
+                    *error = "Unable to rebuild scene mesh batches";
+                }
+                return false;
+            }
+            return true;
+        },
+    });
     live_control.set_changed_callback(
         [&scene_graph, &selection, &components,
             &refresh_gui_roles, &live_wake_requested] {
@@ -1771,6 +1847,47 @@ int main(int argc, char** argv) {
             };
         embedded_python->set_viewport_capture_callbacks(
             std::move(capture_callbacks));
+
+        ORL::python::EmbeddedMeshBatchCallbacks batch_callbacks;
+        batch_callbacks.break_mesh =
+            [&scene_mesh_batches](std::string_view mesh_name, std::string* error) {
+                if (!scene_mesh_batches.break_mesh(mesh_name)) {
+                    if (error != nullptr) {
+                        *error = "Unable to break mesh batch for '"
+                            + std::string{mesh_name} + "'";
+                    }
+                    return false;
+                }
+                return true;
+            };
+        batch_callbacks.allow_mesh =
+            [&scene, &scene_mesh_batches](
+                std::string_view mesh_name, std::string* error) {
+                if (scene.drawable_mgr == nullptr
+                    || !scene_mesh_batches.allow_mesh(
+                        mesh_name, *scene.drawable_mgr))
+                {
+                    if (error != nullptr) {
+                        *error = "Unable to restore mesh batching for '"
+                            + std::string{mesh_name} + "'";
+                    }
+                    return false;
+                }
+                return true;
+            };
+        batch_callbacks.rebuild =
+            [&scene, &scene_mesh_batches](std::string* error) {
+                if (scene.drawable_mgr == nullptr
+                    || !scene_mesh_batches.rebuild(*scene.drawable_mgr))
+                {
+                    if (error != nullptr) {
+                        *error = "Unable to rebuild scene mesh batches";
+                    }
+                    return false;
+                }
+                return true;
+            };
+        embedded_python->set_mesh_batch_callbacks(std::move(batch_callbacks));
     };
     if (startup.embedded_python) {
         embedded_python = std::make_unique<ORL::python::EmbeddedPythonHost>(
@@ -1927,9 +2044,10 @@ int main(int argc, char** argv) {
 #if ORL_USE_QT6
         const auto scene_input_refresh_start = std::chrono::steady_clock::now();
         // The active graph runtime synchronizes after controller inputs are
-        // applied. Authoring mode still owns the catalog refresh here.
+        // applied. Authoring mode keeps the catalog current from scene
+        // revisions, and rebuilds it only after a structural scene update.
         if (!ORL::runtime_config.evaluate_orl) {
-            scene_graph.refresh_scene_inputs();
+            scene_graph.synchronize_scene_inputs();
         }
         timing_sample.scene_input_refresh_ms =
             std::chrono::duration<double, std::milli>(

@@ -120,6 +120,26 @@
       }
     },
     {
+      "op": "delete_selection",
+      "scope": "panel",
+      "panel": "hierarchy",
+      "input": {
+        "type": "key",
+        "key": "delete",
+        "action": "press"
+      }
+    },
+    {
+      "op": "delete_selection",
+      "scope": "panel",
+      "panel": "hierarchy",
+      "input": {
+        "type": "key",
+        "key": "backspace",
+        "action": "press"
+      }
+    },
+    {
       "op": "mirror",
       "scope": "panel",
       "panel": "viewport",

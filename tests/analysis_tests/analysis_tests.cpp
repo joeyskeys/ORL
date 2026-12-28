@@ -72,6 +72,34 @@ TEST_CASE("semantic analysis imports exact handle buffer parameters",
     REQUIRE(values->shape == orlgraph::Shape::one("values_count"));
 }
 
+TEST_CASE("semantic analysis imports union handle buffer parameters",
+    "[orl][analysis][handle][buffer][union]")
+{
+    const auto imported = import_node_definitions(R"(
+        handle joint_handle;
+        handle locator_handle;
+        handle any_handle = joint_handle | locator_handle;
+        export int inspect(any_handle values[], int count) {
+            if (count > 0 && values[0] == values[0]) {
+                return 1;
+            }
+            return 0;
+        }
+    )", NodeImportOptions{.module_name = "union_handle_buffers"});
+
+    REQUIRE(imported.ok());
+    const auto* definition =
+        imported.registry.find("union_handle_buffers.inspect");
+    REQUIRE(definition != nullptr);
+    const auto* values = definition->input("values");
+    REQUIRE(values != nullptr);
+    REQUIRE(values->cardinality == orlgraph::PortCardinality::Buffer);
+    REQUIRE(values->type.kind == orlgraph::LogicalTypeKind::Buffer);
+    REQUIRE(values->type.element != nullptr);
+    REQUIRE(values->type.element->is_handle());
+    REQUIRE_FALSE(values->type.element->accepted_handles.empty());
+}
+
 TEST_CASE("semantic analysis classifies dispatch-sized local arrays",
     "[orl][analysis][array][dispatch]")
 {

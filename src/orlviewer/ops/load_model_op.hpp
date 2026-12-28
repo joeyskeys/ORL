@@ -12,6 +12,7 @@
 #include "../mesh_source_registry.hpp"
 #include "vk_ins/context.hpp"
 #include "vp_operation.hpp"
+#include "../scene_mesh_batches.hpp"
 
 namespace ORL
 {
@@ -35,6 +36,7 @@ public:
         const std::vector<std::string>& mesh_names,
         std::string* error = nullptr);
     void set_world_frame(Frame frame) { world_frame = frame; }
+    void set_mesh_batches(SceneMeshBatches& batches) { mesh_batches = &batches; }
     const Frame& world_frame_value() const { return world_frame; }
 
 private:
@@ -48,6 +50,7 @@ private:
     Frame file_frame = frame_gl;
     MeshSourceMap& mesh_sources;
     viewer_core::SceneModel* scene_model = nullptr;
+    SceneMeshBatches* mesh_batches = nullptr;
     bool busy = false;
 };
 

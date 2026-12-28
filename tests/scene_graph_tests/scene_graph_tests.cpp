@@ -1097,6 +1097,28 @@ TEST_CASE("control map preserves contextual attachment and curve controls",
     REQUIRE(backspace != controls.bindings().end());
     REQUIRE(std::find(backspace->ops.begin(), backspace->ops.end(),
         "delete_selection") != backspace->ops.end());
+    const auto hierarchy_delete = std::find_if(
+        controls.bindings().begin(), controls.bindings().end(),
+        [](const ORL::ControlBinding& binding) {
+            return binding.input.type == ORL::InputSpec::Type::Key
+                && binding.input.code
+                    == static_cast<int>(vkkk::Key::Delete)
+                && binding.panel == "hierarchy"
+                && std::find(binding.ops.begin(), binding.ops.end(),
+                    "delete_selection") != binding.ops.end();
+        });
+    REQUIRE(hierarchy_delete != controls.bindings().end());
+    const auto hierarchy_backspace = std::find_if(
+        controls.bindings().begin(), controls.bindings().end(),
+        [](const ORL::ControlBinding& binding) {
+            return binding.input.type == ORL::InputSpec::Type::Key
+                && binding.input.code
+                    == static_cast<int>(vkkk::Key::Backspace)
+                && binding.panel == "hierarchy"
+                && std::find(binding.ops.begin(), binding.ops.end(),
+                    "delete_selection") != binding.ops.end();
+        });
+    REQUIRE(hierarchy_backspace != controls.bindings().end());
     const auto m = find_key(vkkk::Key::M, 0);
     REQUIRE(m != controls.bindings().end());
     REQUIRE(std::find(m->ops.begin(), m->ops.end(), "mirror")
@@ -1659,6 +1681,64 @@ TEST_CASE("eval value sync updates packed pose without rebuilding catalog",
     REQUIRE(context.scene_input_revision() == catalog_revision);
 }
 
+TEST_CASE("edit-mode scene input sync rebuilds only after scene updates",
+    "[scene-graph][edit][scene-inputs]")
+{
+    vkkk::Scene scene;
+    ORL::ComponentManager components;
+    const auto locator = components.create_locator("target");
+    REQUIRE(locator);
+
+    ORL::SceneGraphContext context(scene, components);
+    context.refresh_scene_inputs();
+    (void)context.take_change_set();
+
+    const auto catalog_revision = context.scene_input_revision();
+    context.synchronize_scene_inputs();
+    REQUIRE(context.scene_input_revision() == catalog_revision);
+    REQUIRE(context.take_change_set().empty());
+
+    glm::mat4 moved{1.0f};
+    moved[3].x = 4.0f;
+    REQUIRE(components.set_locator_world_xform(locator, moved));
+    context.synchronize_scene_inputs();
+    REQUIRE(context.scene_input_revision() == catalog_revision);
+
+    std::string error;
+    ORL::exec::GraphInputBinding locator_binding;
+    REQUIRE(context.scene_inputs().resolve_binding(
+        orlrig::kSceneLocatorsBinding, locator_binding, &error));
+    REQUIRE(locator_binding.buffer != nullptr);
+    const auto* packed_locator =
+        static_cast<const double*>(locator_binding.buffer->data());
+    REQUIRE(packed_locator != nullptr);
+    REQUIRE(packed_locator[3] == Catch::Approx(4.0));
+
+    const auto added = components.create_locator("added");
+    REQUIRE(added);
+    REQUIRE(context.scene_input_revision() == catalog_revision);
+    context.synchronize_scene_inputs();
+    REQUIRE(context.scene_input_revision() > catalog_revision);
+    REQUIRE(context.scene_inputs().resolve_binding(
+        orlrig::kSceneLocatorsBinding, locator_binding, &error));
+    REQUIRE(locator_binding.element_count == 2);
+
+    auto& document = components.document();
+    REQUIRE(document.scene().add_mesh({"body_mesh", {}}));
+    REQUIRE(scene.add_object("body", "body_mesh"));
+    REQUIRE(document.scene().add_object("body", "body_mesh") != 0);
+    REQUIRE(context.scene_inputs().find(orlgraph::StableId{
+        ORL::scene_mesh_handle_binding("body")}) == nullptr);
+    context.synchronize_scene_inputs();
+    REQUIRE(context.scene_inputs().find(orlgraph::StableId{
+        ORL::scene_mesh_handle_binding("body")}) != nullptr);
+    const auto after_mesh_revision = context.scene_input_revision();
+    context.synchronize_scene_inputs();
+    REQUIRE(context.scene_input_revision() == after_mesh_revision);
+    REQUIRE(context.scene_inputs().find(orlgraph::StableId{
+        ORL::scene_mesh_handle_binding("body")}) != nullptr);
+}
+
 TEST_CASE("stable scene handles survive packed index changes",
     "[scene-graph][handles]")
 {
@@ -2101,6 +2181,72 @@ TEST_CASE("project persistence restores the active coordinate frame",
     REQUIRE(loaded.coordinate_frame_present);
     REQUIRE(loaded.coordinate_frame.same_basis(ORL::frame_dx));
     REQUIRE(loaded_context.coordinate_frame().same_basis(ORL::frame_dx));
+
+    std::error_code remove_error;
+    std::filesystem::remove(path, remove_error);
+    REQUIRE_FALSE(remove_error);
+}
+
+TEST_CASE("locators can be created without a default controller",
+    "[scene-graph][locators][controllers]")
+{
+    ORL::ComponentManager components;
+    const auto locator = components.create_locator_without_default_controller(
+        "hierarchy_root",
+        orlrig::make_locator(glm::vec3{1.0f, 2.0f, 3.0f}));
+    REQUIRE(locator);
+    REQUIRE_FALSE(components.attached_controller(locator));
+    REQUIRE_FALSE(components.default_controller(locator));
+    REQUIRE(components.size(ORL::ComponentKind::Controller) == 0);
+    REQUIRE(components.locator(locator) != nullptr);
+    REQUIRE(components.locator(locator)->xform[3].x == Catch::Approx(1.0f));
+}
+
+TEST_CASE("project persistence keeps locators without default controllers",
+    "[scene-graph][project][locators]")
+{
+    const auto path = std::filesystem::temp_directory_path()
+        / "orl_locator_without_default_project_test.json";
+
+    vkkk::Scene source_scene;
+    ORL::ComponentManager source_components;
+    const auto source_locator =
+        source_components.create_locator_without_default_controller(
+            "hierarchy_root",
+            orlrig::make_locator(glm::vec3{1.0f, 2.0f, 3.0f}));
+    REQUIRE(source_locator);
+    REQUIRE_FALSE(source_components.attached_controller(source_locator));
+    const auto source_weight = source_components.create_weight("weights");
+    const auto source_deformer =
+        source_components.create_deformer("deformer");
+    ORL::SceneGraphContext source_context(
+        source_scene, source_components, ORL::frame_gl);
+    source_context.set_stage_graphs(
+        orlgraph::GraphModule{}, orlgraph::GraphModule{},
+        orlgraph::NodeRegistry{});
+
+    const auto saved = ORL::save_project_json(
+        path.string(), source_context, source_components,
+        source_weight, source_deformer);
+    REQUIRE(saved.ok);
+
+    vkkk::Scene loaded_scene;
+    ORL::ComponentManager loaded_components;
+    const auto loaded_weight = loaded_components.create_weight("weights");
+    const auto loaded_deformer =
+        loaded_components.create_deformer("deformer");
+    ORL::SceneGraphContext loaded_context(
+        loaded_scene, loaded_components, ORL::frame_gl);
+    const auto loaded = ORL::load_project_json(
+        path.string(), loaded_context, loaded_components,
+        loaded_weight, loaded_deformer);
+    REQUIRE(loaded.ok);
+
+    const auto* locator = loaded_components.find("hierarchy_root");
+    REQUIRE(locator != nullptr);
+    REQUIRE_FALSE(loaded_components.attached_controller(locator->id));
+    REQUIRE_FALSE(loaded_components.default_controller(locator->id));
+    REQUIRE(loaded_components.size(ORL::ComponentKind::Controller) == 0);
 
     std::error_code remove_error;
     std::filesystem::remove(path, remove_error);

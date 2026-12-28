@@ -108,6 +108,10 @@ public:
         orlviewer::ControllerShape shape = orlviewer::ControllerShape::Curve);
     ComponentId create_locator(std::string name,
         orlrig::Locator locator = orlrig::Locator{});
+    // Hierarchy import and other structural locators can omit the automatic
+    // cross controller that ordinary locator creation attaches.
+    ComponentId create_locator_without_default_controller(std::string name,
+        orlrig::Locator locator = orlrig::Locator{});
     ComponentId create_curve(std::string name, CurveLink curve = {});
     ComponentId create_weight(std::string name, WeightData weight = {});
     ComponentId create_constraint(std::string name, ConstraintData constraint = {});

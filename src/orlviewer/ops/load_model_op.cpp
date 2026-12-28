@@ -551,6 +551,14 @@ bool LoadModelOp::ensure_meshes_geometry(
             scene.drawable_mgr->release_cpu_mesh(name);
         }
     }
+    // Rebuild once after this upload group. Callers that restore many
+    // objects one by one must not pay a full batch rebuild per object.
+    if (!uploads.empty()
+        && mesh_batches != nullptr
+        && scene.drawable_mgr != nullptr)
+    {
+        mesh_batches->rebuild(*scene.drawable_mgr);
+    }
     return true;
 }
 

@@ -5,6 +5,7 @@
 
 #include "component_manager.hpp"
 #include "../graph_scene_runtime.hpp"
+#include "../scene_mesh_batches.hpp"
 #include "selection.hpp"
 #include "vp/feature.hpp"
 
@@ -22,6 +23,9 @@ public:
     bool set_type(std::string_view name);
     std::string_view type() const { return type_name; }
     void set_mesh(std::string name);
+    void set_mesh_batches(SceneMeshBatches& batches) {
+        runtime.set_mesh_batches(batches);
+    }
 
     void request();
     void unbind();

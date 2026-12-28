@@ -404,6 +404,15 @@ class LiveSession:
         values = [names] if isinstance(names, str) else names
         self._mutate("delete", {"names": values})
 
+    def break_mesh_batch(self, mesh: str) -> None:
+        self._mutate("break_mesh_batch", {"mesh": mesh})
+
+    def allow_mesh_batch(self, mesh: str) -> None:
+        self._mutate("allow_mesh_batch", {"mesh": mesh})
+
+    def rebuild_mesh_batches(self) -> None:
+        self._mutate("rebuild_mesh_batches")
+
     def reset_graph(self, stage: str, *, module_id: str | None = None) -> None:
         params: dict[str, Any] = {"stage": stage}
         if module_id is not None:

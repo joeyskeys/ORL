@@ -405,6 +405,7 @@ void NodeGraphEditor::set_graph(const orlgraph::GraphModule& module,
     attached_graph_revision_ = 0;
     attached_scene_input_revision_ = 0;
     graph_file_path_.reset();
+    notify_project_file_changed();
     clear_stage_layouts();
     nodes_.clear();
     rebuild_view();
@@ -423,6 +424,7 @@ void NodeGraphEditor::set_graph(orlgraph::GraphModule& module,
     attached_graph_revision_ = 0;
     attached_scene_input_revision_ = 0;
     graph_file_path_.reset();
+    notify_project_file_changed();
     clear_stage_layouts();
     nodes_.clear();
     rebuild_view();
@@ -450,6 +452,7 @@ void NodeGraphEditor::set_scene_graph_context(SceneGraphContext* context)
             scene_graph_context_->scene_input_revision();
     }
     graph_file_path_.reset();
+    notify_project_file_changed();
     clear_stage_layouts();
     nodes_.clear();
     rebuild_view();
@@ -497,6 +500,7 @@ void NodeGraphEditor::new_project()
     }
 
     graph_file_path_.reset();
+    notify_project_file_changed();
     clear_stage_layouts();
     nodes_.clear();
     links_.clear();
@@ -755,6 +759,7 @@ bool NodeGraphEditor::load_project_file()
     attached_scene_input_revision_ =
         scene_graph_context_->scene_input_revision();
     graph_file_path_ = path;
+    notify_project_file_changed();
     import_node_graph_layout(loaded.node_graph_layout);
     nodes_.clear();
     apply_stage_view();
@@ -1675,7 +1680,15 @@ bool NodeGraphEditor::save_project_file(bool save_as)
     }
 
     graph_file_path_ = path;
+    notify_project_file_changed();
     return true;
+}
+
+void NodeGraphEditor::notify_project_file_changed()
+{
+    if (project_file_changed_) {
+        project_file_changed_();
+    }
 }
 
 void NodeGraphEditor::create_node(const orlgraph::StableId& definition_id,

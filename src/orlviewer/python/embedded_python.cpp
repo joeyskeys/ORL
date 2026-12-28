@@ -3,9 +3,11 @@
 #include <array>
 #include <cctype>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -39,6 +41,7 @@ viewer_headless::Session* g_session = nullptr;
 bool g_module_registered = false;
 EmbeddedLiveControlCallbacks* g_live_control_callbacks = nullptr;
 EmbeddedViewportCaptureCallbacks* g_viewport_capture_callbacks = nullptr;
+EmbeddedMeshBatchCallbacks* g_mesh_batch_callbacks = nullptr;
 
 struct ModuleState {
     Commands* commands = nullptr;
@@ -2134,6 +2137,60 @@ PyObject* py_live_control_status(PyObject*, PyObject*) {
     return live_endpoint_dict(endpoint, available, running);
 }
 
+PyObject* py_mesh_batch_name_call(
+    PyObject* args,
+    const std::function<bool(std::string_view, std::string*)>& callback,
+    const char* missing)
+{
+    const char* mesh_name = nullptr;
+    if (!PyArg_ParseTuple(args, "s", &mesh_name) || mesh_name == nullptr) {
+        return nullptr;
+    }
+    if (!callback) {
+        return runtime_error(missing);
+    }
+    std::string error;
+    if (!callback(mesh_name, &error)) {
+        return runtime_error(
+            error.empty() ? "Unable to update mesh batching" : error);
+    }
+    Py_RETURN_NONE;
+}
+
+PyObject* py_break_mesh_batch(PyObject*, PyObject* args) {
+    auto* callbacks = g_mesh_batch_callbacks;
+    return py_mesh_batch_name_call(
+        args,
+        callbacks == nullptr
+            ? std::function<bool(std::string_view, std::string*)>{}
+            : callbacks->break_mesh,
+        "Mesh batching is not connected to the current viewer");
+}
+
+PyObject* py_allow_mesh_batch(PyObject*, PyObject* args) {
+    auto* callbacks = g_mesh_batch_callbacks;
+    return py_mesh_batch_name_call(
+        args,
+        callbacks == nullptr
+            ? std::function<bool(std::string_view, std::string*)>{}
+            : callbacks->allow_mesh,
+        "Mesh batching is not connected to the current viewer");
+}
+
+PyObject* py_rebuild_mesh_batches(PyObject*, PyObject*) {
+    auto* callbacks = g_mesh_batch_callbacks;
+    if (callbacks == nullptr || !callbacks->rebuild) {
+        return runtime_error(
+            "Mesh batching is not connected to the current viewer");
+    }
+    std::string error;
+    if (!callbacks->rebuild(&error)) {
+        return runtime_error(
+            error.empty() ? "Unable to rebuild mesh batches" : error);
+    }
+    Py_RETURN_NONE;
+}
+
 PyObject* py_capture_viewport(PyObject*, PyObject*) {
     auto* callbacks = g_viewport_capture_callbacks;
     if (callbacks == nullptr || !callbacks->capture) {
@@ -2196,6 +2253,12 @@ PyMethodDef module_methods[] = {
         "Return local live-control availability and endpoint metadata."},
     {"capture_viewport", py_capture_viewport, METH_NOARGS,
         "Return raw pixels from the most recently completed viewport frame."},
+    {"break_mesh_batch", py_break_mesh_batch, METH_VARARGS,
+        "Remove one mesh from load-time draw batching."},
+    {"allow_mesh_batch", py_allow_mesh_batch, METH_VARARGS,
+        "Allow one mesh to rejoin load-time draw batching."},
+    {"rebuild_mesh_batches", py_rebuild_mesh_batches, METH_NOARGS,
+        "Rebuild same-shader scene mesh batches."},
     {"new_project", py_new_project, METH_NOARGS,
         "Reset the shared GUI document."},
     {"save", py_save, METH_VARARGS, "Save the shared project."},
@@ -2555,6 +2618,7 @@ bool EmbeddedPythonHost::initialize(std::string* error) {
     g_session = session_;
     g_live_control_callbacks = &live_control_callbacks_;
     g_viewport_capture_callbacks = &viewport_capture_callbacks_;
+    g_mesh_batch_callbacks = &mesh_batch_callbacks_;
     if (!g_module_registered) {
         if (PyImport_AppendInittab(
                 "orlviewer_live", &PyInit_orlviewer_live) == -1)
@@ -2563,6 +2627,7 @@ bool EmbeddedPythonHost::initialize(std::string* error) {
             g_session = nullptr;
             g_live_control_callbacks = nullptr;
             g_viewport_capture_callbacks = nullptr;
+            g_mesh_batch_callbacks = nullptr;
             if (error != nullptr) {
                 *error = "Unable to register the embedded ORL Python module";
             }
@@ -2576,6 +2641,7 @@ bool EmbeddedPythonHost::initialize(std::string* error) {
         g_session = nullptr;
         g_live_control_callbacks = nullptr;
         g_viewport_capture_callbacks = nullptr;
+        g_mesh_batch_callbacks = nullptr;
         if (error != nullptr) {
             *error = "Unable to initialize CPython";
         }
@@ -2676,6 +2742,15 @@ void EmbeddedPythonHost::set_viewport_capture_callbacks(
     }
 }
 
+void EmbeddedPythonHost::set_mesh_batch_callbacks(
+    EmbeddedMeshBatchCallbacks callbacks)
+{
+    mesh_batch_callbacks_ = std::move(callbacks);
+    if (initialized_) {
+        g_mesh_batch_callbacks = &mesh_batch_callbacks_;
+    }
+}
+
 void EmbeddedPythonHost::shutdown() {
     if (!initialized_) {
         return;
@@ -2698,6 +2773,9 @@ void EmbeddedPythonHost::shutdown() {
     }
     if (g_viewport_capture_callbacks == &viewport_capture_callbacks_) {
         g_viewport_capture_callbacks = nullptr;
+    }
+    if (g_mesh_batch_callbacks == &mesh_batch_callbacks_) {
+        g_mesh_batch_callbacks = nullptr;
     }
     Py_FinalizeEx();
 }

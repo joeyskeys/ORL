@@ -96,6 +96,13 @@ ComponentId ComponentManager::create_locator(std::string name,
     return document_->create_locator(std::move(name), locator);
 }
 
+ComponentId ComponentManager::create_locator_without_default_controller(
+    std::string name, orlrig::Locator locator)
+{
+    return document_->create_locator_without_default_controller(
+        std::move(name), locator);
+}
+
 ComponentId ComponentManager::create_curve(std::string name, CurveLink curve) {
     const auto id = document_->create_curve(name);
     if (id) {

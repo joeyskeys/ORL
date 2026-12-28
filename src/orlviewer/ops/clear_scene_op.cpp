@@ -76,6 +76,9 @@ void ClearSceneOp::on_eval(const InputEvent&) {
     if (scene_model != nullptr) {
         scene_model->clear();
     }
+    if (mesh_batches != nullptr) {
+        mesh_batches->clear();
+    }
     if (scene.drawable_mgr != nullptr) {
         for (const auto& name : scene.drawable_mgr->mesh_names()) {
             context.remove_mesh(name);

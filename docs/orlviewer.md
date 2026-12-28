@@ -166,6 +166,9 @@ set update_mode event_driven
 
 # Restore the previous continuously rendering behavior.
 # set update_mode always_hot
+
+# Scene mesh draw batching is off by default.
+# set mesh_batching on
 ```
 
 Unknown or malformed options are reported and ignored so a bad personal

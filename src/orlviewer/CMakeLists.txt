@@ -20,6 +20,8 @@ add_executable(orl_viewer
     graph_scene_inputs.hpp
     ops/load_model_op.cpp
     ops/clear_scene_op.cpp
+    scene_mesh_batches.cpp
+    scene_mesh_batches.hpp
     ops/create_joint_op.cpp
     ops/scriptable_ops.cpp
     ops/mirror_op.cpp

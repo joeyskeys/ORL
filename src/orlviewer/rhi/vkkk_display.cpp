@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -81,6 +82,33 @@ std::vector<SceneMeshRecord> scene_records(std::span<const SceneMeshInstance> in
         records.push_back({instance.mesh, to_glm(instance.model)});
     }
     return records;
+}
+
+void draw_scene_records(
+    vkkk::Context& context,
+    vk::CommandBuffer cmd,
+    const char* pipeline,
+    std::uint32_t image_index,
+    const std::vector<SceneMeshRecord>& records)
+{
+    std::unordered_map<std::string, std::vector<vkkk::MeshBatchDraw>> batches;
+    std::vector<std::pair<std::string, std::uint32_t>> singles;
+    for (std::uint32_t index = 0;
+        index < static_cast<std::uint32_t>(records.size()); ++index)
+    {
+        if (const auto batch = context.mesh_batch_name(records[index].mesh)) {
+            batches[*batch].push_back({records[index].mesh, 1, index});
+        }
+        else {
+            singles.push_back({records[index].mesh, index});
+        }
+    }
+    for (const auto& [batch, draws] : batches) {
+        context.draw_mesh_batch(cmd, pipeline, batch, image_index, draws);
+    }
+    for (const auto& [mesh, index] : singles) {
+        context.draw(cmd, pipeline, mesh, 1, index);
+    }
 }
 
 // --- Joints -----------------------------------------------------------------
@@ -363,13 +391,8 @@ Status VkkkAdapter::draw_scene_meshes(const SceneMeshDraw& draw) {
                 if (!attrs.empty()
                     && context.bind(*cmd, kXRayPipeline, image_index))
                 {
-                    for (std::size_t index = 0;
-                        index < instances.size(); ++index)
-                    {
-                        context.draw(
-                            *cmd, kXRayPipeline, instances[index].mesh, 1,
-                            static_cast<std::uint32_t>(index));
-                    }
+                    draw_scene_records(
+                        context, *cmd, kXRayPipeline, image_index, instances);
                 }
             }
             else if (state.phong_ready) {
@@ -392,13 +415,8 @@ Status VkkkAdapter::draw_scene_meshes(const SceneMeshDraw& draw) {
                 if (!attrs.empty()
                     && context.bind(*cmd, kPhongPipeline, image_index))
                 {
-                    for (std::size_t index = 0;
-                        index < instances.size(); ++index)
-                    {
-                        context.draw(
-                            *cmd, kPhongPipeline, instances[index].mesh, 1,
-                            static_cast<std::uint32_t>(index));
-                    }
+                    draw_scene_records(
+                        context, *cmd, kPhongPipeline, image_index, instances);
                 }
             }
 

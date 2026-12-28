@@ -681,7 +681,8 @@ Json graph_node_value(
 CommandResult execute_command(
     viewer_headless::Session& session,
     std::string_view expected_token,
-    std::string_view payload)
+    std::string_view payload,
+    const LiveControlBridge::MeshBatchCallbacks* mesh_batches)
 {
     JsonDocument request;
     request.Parse(payload.data(), payload.size());
@@ -1923,6 +1924,41 @@ CommandResult execute_command(
         return success();
     }
 
+    if (method == "break_mesh_batch"
+        || method == "allow_mesh_batch"
+        || method == "rebuild_mesh_batches")
+    {
+        if (mesh_batches == nullptr) {
+            return failure(
+                "unsupported",
+                "Mesh batching is not connected to this viewer");
+        }
+        std::string error;
+        if (method == "rebuild_mesh_batches") {
+            if (!mesh_batches->rebuild
+                || !mesh_batches->rebuild(&error))
+            {
+                return failure(
+                    "operation_failed",
+                    error.empty()
+                        ? "Unable to rebuild mesh batches" : error);
+            }
+            return success();
+        }
+        std::string mesh_name;
+        if (!string_member(arguments, "mesh", mesh_name) || mesh_name.empty()) {
+            return failure("invalid_argument", "Mesh name is required");
+        }
+        const auto& callback = method == "break_mesh_batch"
+            ? mesh_batches->break_mesh : mesh_batches->allow_mesh;
+        if (!callback || !callback(mesh_name, &error)) {
+            return failure(
+                "operation_failed",
+                error.empty() ? "Unable to update mesh batching" : error);
+        }
+        return success();
+    }
+
     if (method == "delete") {
         const auto* values = member(arguments, "names");
         if (values == nullptr) {
@@ -2012,6 +2048,7 @@ struct LiveControlBridge::Impl {
     std::filesystem::path endpoint_file;
     Callback wake_callback;
     Callback changed_callback;
+    LiveControlBridge::MeshBatchCallbacks mesh_batch_callbacks;
     mutable std::mutex callback_mutex;
     mutable std::mutex queue_mutex;
     std::deque<Pending> queue;
@@ -2088,7 +2125,8 @@ struct LiveControlBridge::Impl {
             pending.pop_front();
             auto transaction = session.commands().begin_transaction();
             auto command = execute_command(
-                session, endpoint.token, item.payload);
+                session, endpoint.token, item.payload,
+                &mesh_batch_callbacks);
             transaction.commit();
             if (command.changed) {
                 Callback callback;
@@ -2361,6 +2399,10 @@ void LiveControlBridge::set_wake_callback(Callback callback) {
 void LiveControlBridge::set_changed_callback(Callback callback) {
     std::scoped_lock lock(impl_->callback_mutex);
     impl_->changed_callback = std::move(callback);
+}
+
+void LiveControlBridge::set_mesh_batch_callbacks(MeshBatchCallbacks callbacks) {
+    impl_->mesh_batch_callbacks = std::move(callbacks);
 }
 
 std::size_t LiveControlBridge::process_pending() {

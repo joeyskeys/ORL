@@ -2,7 +2,8 @@
 //   use constraint/aim_locator;
 //
 // Rotates each subject so its local aim axis points at the selected Locator.
-// The subject translation and scale are preserved.
+// The subject translation and scale are preserved. Up-axis, up-object, and
+// aim-offset controls match constraint_aim.
 
 use locator;
 use constraint/common;
@@ -14,11 +15,25 @@ export int constraint_aim_locator [[
 ]]
     (locator_handle target,
      destination_xform_handle subject,
-     vector axes[]) {
+     vector axes[],
+     vector local_up,
+     vector world_up,
+     source_xform_handle up_object,
+     int use_up_object,
+     matrix offset) {
     Locator target_data = Locator(target);
     point target_position = target_data.xform
         * point(0.0, 0.0, 0.0);
+    matrix subject_data = constraint_handle_read(subject);
+    vector up = world_up;
+    if (use_up_object != 0) {
+        matrix up_data = constraint_handle_read(up_object);
+        up = vector(
+            up_data[3] - subject_data[3],
+            up_data[7] - subject_data[7],
+            up_data[11] - subject_data[11]);
+    }
     matrix result = constraint_common_aim_value(
-        constraint_handle_read(subject), target_position, axes[0]);
+        subject_data, target_position, axes[0], local_up, up, offset);
     return constraint_handle_write(subject, result);
 }

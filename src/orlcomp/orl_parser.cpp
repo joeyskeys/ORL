@@ -389,12 +389,10 @@ bool Parser::ParseFunctionDefinition(bool exported) {
             }
             const bool universal_handle =
                 parameter_type.kind == TokenKind::KwHandle;
-            const bool handle_union =
-                handle_type_leaves_.contains(parameter_type.lexeme);
-            if (is_buffer && (universal_handle || handle_union))
+            if (is_buffer && universal_handle)
             {
                 AddError(parameter_type,
-                    "Only exact nominal handle parameters can be buffers");
+                    "Only exact nominal or union handle parameters can be buffers");
                 return false;
             }
             parameters.push_back(Parameter{parameter_type.lexeme, parameter_name.lexeme, is_buffer});

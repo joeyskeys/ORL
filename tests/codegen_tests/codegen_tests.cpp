@@ -624,23 +624,23 @@ TEST_CASE("llvm codegen lowers transform constraints", "[orl][codegen][stdlib][c
         "use constraint/copy_rotation;\n"
         "use constraint/copy_scale;\n"
         "use constraint/parent;\n"
-        "int aim(source_xform_handle target, destination_xform_handle subject, vector axes[]) {\n"
-        "    return constraint_aim(target, subject, axes);\n"
+        "int aim(source_xform_handle target, destination_xform_handle subject, vector axes[], vector local_up, vector world_up, source_xform_handle up_object, int use_up_object, matrix offset) {\n"
+        "    return constraint_aim(target, subject, axes, local_up, world_up, up_object, use_up_object, offset);\n"
         "}\n"
         "int copy_xform(source_xform_handle source, destination_xform_handle destination) {\n"
         "    return constraint_copy_xform(source, destination);\n"
         "}\n"
-        "int copy_translation(source_xform_handle source, destination_xform_handle destination) {\n"
-        "    return constraint_copy_translation(source, destination);\n"
+        "int copy_translation(source_xform_handle source, source_xform_handle sources[], float weights[], int source_count, destination_xform_handle destination, vector offset) {\n"
+        "    return constraint_copy_translation(source, sources, weights, source_count, destination, offset);\n"
         "}\n"
-        "int copy_rotation(source_xform_handle source, destination_xform_handle destination) {\n"
-        "    return constraint_copy_rotation(source, destination);\n"
+        "int copy_rotation(source_xform_handle source, source_xform_handle sources[], float weights[], int source_count, destination_xform_handle destination, quat offset, int shortest) {\n"
+        "    return constraint_copy_rotation(source, sources, weights, source_count, destination, offset, shortest);\n"
         "}\n"
-        "int copy_scale(source_xform_handle source, destination_xform_handle destination) {\n"
-        "    return constraint_copy_scale(source, destination);\n"
+        "int copy_scale(source_xform_handle source, destination_xform_handle destination, vector offset) {\n"
+        "    return constraint_copy_scale(source, destination, offset);\n"
         "}\n"
-        "int parent(source_xform_handle source, destination_xform_handle destination, matrix offset) {\n"
-        "    return constraint_parent(source, destination, offset);\n"
+        "int parent(source_xform_handle source, source_xform_handle sources[], float weights[], int source_count, destination_xform_handle destination, matrix offset, int shortest) {\n"
+        "    return constraint_parent(source, sources, weights, source_count, destination, offset, shortest);\n"
         "}\n";
 
     Parser parser(src);
@@ -682,8 +682,10 @@ TEST_CASE("llvm CUDA codegen uses the WorldTransform helper ABI",
     const std::string src =
         "use constraint/parent;\n"
         "int parent(source_xform_handle source, "
-        "destination_xform_handle destination, matrix offset) {\n"
-        "    return constraint_parent(source, destination, offset);\n"
+        "source_xform_handle sources[], float weights[], int source_count, "
+        "destination_xform_handle destination, matrix offset, int shortest) {\n"
+        "    return constraint_parent(source, sources, weights, source_count, "
+        "destination, offset, shortest);\n"
         "}\n";
 
     Parser parser(src);

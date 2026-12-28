@@ -16,6 +16,14 @@ float constraint_common_axis_scale(vector axis) {
     return length(axis);
 }
 
+float constraint_common_quat_dot(quat left, quat right) {
+    return left.x * right.x + left.y * right.y + left.z * right.z + left.w * right.w;
+}
+
+quat constraint_common_quat_neg(quat value) {
+    return quat(-value.x, -value.y, -value.z, -value.w);
+}
+
 quat constraint_common_quat_from_to(vector from, vector to) {
     if (length(from) < 0.000001 || length(to) < 0.000001) {
         quat identity(0.0, 0.0, 0.0, 1.0);
@@ -46,14 +54,107 @@ quat constraint_common_quat_from_to(vector from, vector to) {
     return quat_normalize(result);
 }
 
-matrix constraint_common_copy_translation_value(matrix source, matrix destination) {
-    destination[3] = source[3];
-    destination[7] = source[7];
-    destination[11] = source[11];
+quat constraint_common_quat_from_axes(vector x, vector y, vector z) {
+    quat first = constraint_common_quat_from_to(
+        vector(1.0, 0.0, 0.0), x);
+    vector rotated_y = quat_rotate(first, vector(0.0, 1.0, 0.0));
+    quat second = constraint_common_quat_from_to(rotated_y, y);
+    return quat_normalize(quat_mul(second, first));
+}
+
+quat constraint_common_quat_from_matrix(matrix value) {
+    vector x = constraint_common_unit_or(
+        constraint_common_column(value, 0), vector(1.0, 0.0, 0.0));
+    vector y = constraint_common_unit_or(
+        constraint_common_column(value, 1), vector(0.0, 1.0, 0.0));
+    vector z = constraint_common_unit_or(
+        constraint_common_column(value, 2), vector(0.0, 0.0, 1.0));
+    return constraint_common_quat_from_axes(x, y, z);
+}
+
+quat constraint_common_nlerp(quat start, quat end, float factor, int shortest) {
+    quat target = end;
+    if (shortest != 0 && constraint_common_quat_dot(start, end) < 0.0) {
+        target = constraint_common_quat_neg(end);
+    }
+    float inverse = 1.0 - factor;
+    quat blended(
+        start.x * inverse + target.x * factor,
+        start.y * inverse + target.y * factor,
+        start.z * inverse + target.z * factor,
+        start.w * inverse + target.w * factor);
+    return quat_normalize(blended);
+}
+
+matrix constraint_common_matrix_from_trs(vector translation, quat rotation, vector scale) {
+    quat q = quat_normalize(rotation);
+    float x = q.x;
+    float y = q.y;
+    float z = q.z;
+    float w = q.w;
+    float xx = x * x;
+    float yy = y * y;
+    float zz = z * z;
+    float xy = x * y;
+    float xz = x * z;
+    float yz = y * z;
+    float wx = w * x;
+    float wy = w * y;
+    float wz = w * z;
+    matrix local(
+        scale.x * (1.0 - 2.0 * (yy + zz)), scale.y * (2.0 * (xy - wz)), scale.z * (2.0 * (xz + wy)), translation.x,
+        scale.x * (2.0 * (xy + wz)), scale.y * (1.0 - 2.0 * (xx + zz)), scale.z * (2.0 * (yz - wx)), translation.y,
+        scale.x * (2.0 * (xz - wy)), scale.y * (2.0 * (yz + wx)), scale.z * (1.0 - 2.0 * (xx + yy)), translation.z,
+        0.0, 0.0, 0.0, 1.0);
+    return local;
+}
+
+vector constraint_common_matrix_translation(matrix value) {
+    return vector(value[3], value[7], value[11]);
+}
+
+vector constraint_common_matrix_scale(matrix value) {
+    return vector(
+        constraint_common_axis_scale(constraint_common_column(value, 0)),
+        constraint_common_axis_scale(constraint_common_column(value, 1)),
+        constraint_common_axis_scale(constraint_common_column(value, 2)));
+}
+
+matrix constraint_common_blend_pair(
+    matrix start, matrix end, float factor, int shortest)
+{
+    vector translation = lerp(
+        constraint_common_matrix_translation(start),
+        constraint_common_matrix_translation(end),
+        factor);
+    vector scale = lerp(
+        constraint_common_matrix_scale(start),
+        constraint_common_matrix_scale(end),
+        factor);
+    quat rotation = constraint_common_nlerp(
+        constraint_common_quat_from_matrix(start),
+        constraint_common_quat_from_matrix(end),
+        factor,
+        shortest);
+    return constraint_common_matrix_from_trs(translation, rotation, scale);
+}
+
+matrix constraint_common_apply_offset(matrix source, matrix offset) {
+    return mat_mul(source, offset);
+}
+
+matrix constraint_common_copy_translation_value(
+    matrix source, matrix destination, vector offset)
+{
+    destination[3] = source[3] + offset.x;
+    destination[7] = source[7] + offset.y;
+    destination[11] = source[11] + offset.z;
     return destination;
 }
 
-matrix constraint_common_copy_scale_value(matrix source, matrix destination) {
+matrix constraint_common_copy_scale_value(
+    matrix source, matrix destination, vector offset)
+{
     vector source_x = constraint_common_column(source, 0);
     vector source_y = constraint_common_column(source, 1);
     vector source_z = constraint_common_column(source, 2);
@@ -61,9 +162,9 @@ matrix constraint_common_copy_scale_value(matrix source, matrix destination) {
     vector destination_y = constraint_common_column(destination, 1);
     vector destination_z = constraint_common_column(destination, 2);
 
-    float scale_x = constraint_common_axis_scale(source_x);
-    float scale_y = constraint_common_axis_scale(source_y);
-    float scale_z = constraint_common_axis_scale(source_z);
+    float scale_x = constraint_common_axis_scale(source_x) * offset.x;
+    float scale_y = constraint_common_axis_scale(source_y) * offset.y;
+    float scale_z = constraint_common_axis_scale(source_z) * offset.z;
     vector x = constraint_common_unit_or(destination_x, vector(1.0, 0.0, 0.0));
     vector y = constraint_common_unit_or(destination_y, vector(0.0, 1.0, 0.0));
     vector z = constraint_common_unit_or(destination_z, vector(0.0, 0.0, 1.0));
@@ -83,37 +184,39 @@ matrix constraint_common_copy_scale_value(matrix source, matrix destination) {
     return destination;
 }
 
-matrix constraint_common_copy_rotation_value(matrix source, matrix destination) {
-    vector source_x = constraint_common_column(source, 0);
-    vector source_y = constraint_common_column(source, 1);
-    vector source_z = constraint_common_column(source, 2);
-    vector destination_x = constraint_common_column(destination, 0);
-    vector destination_y = constraint_common_column(destination, 1);
-    vector destination_z = constraint_common_column(destination, 2);
-
-    float scale_x = constraint_common_axis_scale(destination_x);
-    float scale_y = constraint_common_axis_scale(destination_y);
-    float scale_z = constraint_common_axis_scale(destination_z);
-    vector x = constraint_common_unit_or(source_x, vector(1.0, 0.0, 0.0));
-    vector y = constraint_common_unit_or(source_y, vector(0.0, 1.0, 0.0));
-    vector z = constraint_common_unit_or(source_z, vector(0.0, 0.0, 1.0));
-
-    x = x * scale_x;
-    y = y * scale_y;
-    z = z * scale_z;
-    destination[0] = x.x;
-    destination[4] = x.y;
-    destination[8] = x.z;
-    destination[1] = y.x;
-    destination[5] = y.y;
-    destination[9] = y.z;
-    destination[2] = z.x;
-    destination[6] = z.y;
-    destination[10] = z.z;
-    return destination;
+matrix constraint_common_copy_rotation_value(
+    matrix source, matrix destination, quat offset)
+{
+    quat rotation = quat_normalize(
+        quat_mul(constraint_common_quat_from_matrix(source), offset));
+    vector scale = constraint_common_matrix_scale(destination);
+    vector translation = constraint_common_matrix_translation(destination);
+    return constraint_common_matrix_from_trs(translation, rotation, scale);
 }
 
-matrix constraint_common_aim_value(matrix subject, point target, vector aim_axis) {
+matrix constraint_common_write_axes(
+    matrix subject, vector result_x, vector result_y, vector result_z)
+{
+    subject[0] = result_x.x;
+    subject[4] = result_x.y;
+    subject[8] = result_x.z;
+    subject[1] = result_y.x;
+    subject[5] = result_y.y;
+    subject[9] = result_y.z;
+    subject[2] = result_z.x;
+    subject[6] = result_z.y;
+    subject[10] = result_z.z;
+    return subject;
+}
+
+matrix constraint_common_aim_value(
+    matrix subject,
+    point target,
+    vector aim_axis,
+    vector local_up,
+    vector world_up,
+    matrix offset)
+{
     point origin(subject[3], subject[7], subject[11]);
     vector desired = target - origin;
     if (length(desired) < 0.000001) {
@@ -131,19 +234,39 @@ matrix constraint_common_aim_value(matrix subject, point target, vector aim_axis
     vector current = basis_x * local_axis.x
         + basis_y * local_axis.y
         + basis_z * local_axis.z;
-    quat delta = constraint_common_quat_from_to(current, desired);
 
-    vector result_x = quat_rotate(delta, source_x);
-    vector result_y = quat_rotate(delta, source_y);
-    vector result_z = quat_rotate(delta, source_z);
-    subject[0] = result_x.x;
-    subject[4] = result_x.y;
-    subject[8] = result_x.z;
-    subject[1] = result_y.x;
-    subject[5] = result_y.y;
-    subject[9] = result_y.z;
-    subject[2] = result_z.x;
-    subject[6] = result_z.y;
-    subject[10] = result_z.z;
-    return subject;
+    quat delta(0.0, 0.0, 0.0, 1.0);
+    if (length(world_up) < 0.000001) {
+        delta = constraint_common_quat_from_to(current, desired);
+    } else {
+        vector aim = normalize(desired);
+        vector up = world_up - aim * dot(world_up, aim);
+        if (length(up) < 0.000001) {
+            delta = constraint_common_quat_from_to(current, desired);
+        } else {
+            up = normalize(up);
+            vector local_up_axis = constraint_common_unit_or(
+                local_up, vector(0.0, 1.0, 0.0));
+            vector current_up = basis_x * local_up_axis.x
+                + basis_y * local_up_axis.y
+                + basis_z * local_up_axis.z;
+            quat aim_delta = constraint_common_quat_from_to(current, aim);
+            vector aimed_up = quat_rotate(aim_delta, current_up);
+            vector aimed_up_flat = aimed_up - aim * dot(aimed_up, aim);
+            if (length(aimed_up_flat) < 0.000001) {
+                delta = aim_delta;
+            } else {
+                quat twist = constraint_common_quat_from_to(
+                    aimed_up_flat, up);
+                delta = quat_normalize(quat_mul(twist, aim_delta));
+            }
+        }
+    }
+
+    quat offset_rotation = constraint_common_quat_from_matrix(offset);
+    quat combined = quat_normalize(quat_mul(delta, offset_rotation));
+    vector result_x = quat_rotate(combined, source_x);
+    vector result_y = quat_rotate(combined, source_y);
+    vector result_z = quat_rotate(combined, source_z);
+    return constraint_common_write_axes(subject, result_x, result_y, result_z);
 }

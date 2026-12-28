@@ -6,6 +6,7 @@
 
 #include <QAbstractItemView>
 #include <QLabel>
+#include <QMenu>
 #include <QMimeData>
 #include <QStyle>
 #include <QTreeWidget>
@@ -19,6 +20,8 @@ namespace
 
 constexpr int kMeshNameRole = Qt::UserRole;
 constexpr int kMeshNodeRole = Qt::UserRole + 1;
+constexpr int kPrimPathRole = Qt::UserRole + 2;
+constexpr int kSourcePathRole = Qt::UserRole + 3;
 
 QIcon mesh_icon(const QWidget* widget) {
     return widget->style()->standardIcon(QStyle::SP_FileIcon);
@@ -75,36 +78,52 @@ protected:
     }
 };
 
+void set_item_identity(
+    QTreeWidgetItem* item,
+    const QString& source_path,
+    const QString& prim_path,
+    const QString& mesh_name)
+{
+    item->setData(0, kSourcePathRole, source_path);
+    item->setData(0, kPrimPathRole, prim_path);
+    item->setData(0, kMeshNameRole, mesh_name);
+}
+
 void set_mesh_item(
     QTreeWidgetItem* item,
     const QString& label,
     const QString& mesh_name,
-    const QString& tooltip,
+    const QString& source_path,
+    const QString& prim_path,
     const QIcon& icon)
 {
     item->setText(0, label);
     item->setIcon(0, icon);
-    item->setData(0, kMeshNameRole, mesh_name);
     item->setData(0, kMeshNodeRole, true);
+    set_item_identity(item, source_path, prim_path, mesh_name);
     item->setFlags(
         Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
-    if (!tooltip.isEmpty()) {
-        item->setToolTip(0, tooltip);
+    if (!source_path.isEmpty()) {
+        item->setToolTip(0, source_path);
     }
 }
 
 void set_structure_item(
     QTreeWidgetItem* item,
     const QString& label,
-    const QString& tooltip,
+    const QString& source_path,
+    const QString& prim_path,
     const QIcon& icon)
 {
     item->setText(0, label);
     item->setIcon(0, icon);
     item->setData(0, kMeshNodeRole, false);
+    set_item_identity(item, source_path, prim_path, {});
     item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-    if (!tooltip.isEmpty()) {
-        item->setToolTip(0, tooltip);
+    if (!prim_path.isEmpty()) {
+        item->setToolTip(0, prim_path);
+    } else if (!source_path.isEmpty()) {
+        item->setToolTip(0, source_path);
     }
 }
 
@@ -124,11 +143,13 @@ void add_tree_node(
             QString::fromStdString(node.name),
             QString::fromStdString(node.mesh_name),
             source,
+            QString::fromStdString(node.prim_path),
             mesh_icon(widget));
     } else {
         set_structure_item(
             item,
             QString::fromStdString(node.name),
+            source,
             QString::fromStdString(node.prim_path),
             node.kind == viewer_core::MeshPoolNodeKind::Asset
                 ? asset_icon(widget) : prim_icon(widget));
@@ -159,9 +180,77 @@ MeshPoolWidget::MeshPoolWidget(
     tree_ = new MeshPoolTreeWidget(this);
     tree_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     tree_->setAlternatingRowColors(true);
+    tree_->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(
+        tree_, &QTreeWidget::customContextMenuRequested,
+        this, [this](const QPoint& pos) { show_context_menu(pos); });
     layout->addWidget(tree_);
 
     refresh();
+}
+
+void MeshPoolWidget::set_add_hierarchy_handler(AddHierarchyHandler handler)
+{
+    add_hierarchy_handler_ = std::move(handler);
+}
+
+std::vector<MeshPoolSelectionRef>
+MeshPoolWidget::selected_hierarchy_roots() const
+{
+    std::vector<MeshPoolSelectionRef> roots;
+    if (tree_ == nullptr) {
+        return roots;
+    }
+    const auto selected = tree_->selectedItems();
+    for (auto* item : selected) {
+        if (item == nullptr) {
+            continue;
+        }
+        bool ancestor_selected = false;
+        for (auto* parent = item->parent(); parent != nullptr;
+             parent = parent->parent())
+        {
+            if (parent->isSelected()) {
+                ancestor_selected = true;
+                break;
+            }
+        }
+        if (ancestor_selected) {
+            continue;
+        }
+        roots.push_back({
+            item->data(0, kSourcePathRole).toString().toStdString(),
+            item->data(0, kPrimPathRole).toString().toStdString(),
+            item->data(0, kMeshNameRole).toString().toStdString(),
+        });
+    }
+    return roots;
+}
+
+void MeshPoolWidget::show_context_menu(const QPoint& pos)
+{
+    if (tree_ == nullptr) {
+        return;
+    }
+    if (auto* item = tree_->itemAt(pos);
+        item != nullptr && !item->isSelected())
+    {
+        tree_->clearSelection();
+        item->setSelected(true);
+        tree_->setCurrentItem(item);
+    }
+    if (tree_->selectedItems().isEmpty()) {
+        return;
+    }
+
+    QMenu menu(this);
+    auto* add_hierarchy = menu.addAction(QStringLiteral("add hierarchy"));
+    add_hierarchy->setEnabled(static_cast<bool>(add_hierarchy_handler_));
+    if (menu.exec(tree_->viewport()->mapToGlobal(pos)) == add_hierarchy
+        && add_hierarchy_handler_)
+    {
+        add_hierarchy_handler_();
+    }
 }
 
 void MeshPoolWidget::refresh() {
@@ -201,6 +290,7 @@ void MeshPoolWidget::refresh() {
             QString::fromStdString(mesh.name),
             QString::fromStdString(mesh.name),
             QString::fromStdString(source),
+            QString::fromStdString(mesh.source_prim),
             mesh_icon(this));
     }
     revision_ = mesh_pool_.revision();

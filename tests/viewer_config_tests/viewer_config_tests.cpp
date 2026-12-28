@@ -12,6 +12,7 @@ TEST_CASE("viewer config defaults to event-driven updates",
 {
     const ORL::ViewerConfig config;
     REQUIRE(config.update_mode == ORL::ViewerUpdateMode::EventDriven);
+    REQUIRE_FALSE(config.mesh_batching);
     REQUIRE(std::string{
         ORL::ViewerConfig::update_mode_name(config.update_mode)}
         == "event_driven");
@@ -27,7 +28,8 @@ TEST_CASE("viewer config accepts vim-style set commands",
         REQUIRE(output.good());
         output << "# comments are ignored\n"
                << "set update_mode=always_hot\n"
-               << "set viewport.update_mode event-driven\n";
+               << "set viewport.update_mode event-driven\n"
+               << "set mesh_batching on\n";
     }
 
     ORL::ViewerConfig config;
@@ -35,6 +37,7 @@ TEST_CASE("viewer config accepts vim-style set commands",
     REQUIRE(config.load_file(path, &diagnostics));
     REQUIRE(diagnostics.empty());
     REQUIRE(config.update_mode == ORL::ViewerUpdateMode::EventDriven);
+    REQUIRE(config.mesh_batching);
 
     std::error_code error;
     std::filesystem::remove(path, error);

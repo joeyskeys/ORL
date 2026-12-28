@@ -18,6 +18,7 @@ enum class ViewerUpdateMode {
 class ViewerConfig final {
 public:
     ViewerUpdateMode update_mode = ViewerUpdateMode::EventDriven;
+    bool mesh_batching = false;
 
     // Load a vim-style rc file. Unknown or malformed options are reported in
     // diagnostics and do not prevent the viewer from starting.

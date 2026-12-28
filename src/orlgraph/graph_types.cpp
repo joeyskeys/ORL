@@ -328,6 +328,15 @@ bool operator==(const LogicalType& left, const LogicalType& right) {
 }
 
 bool is_assignable(const LogicalType& source, const LogicalType& destination) {
+    if (source.kind == LogicalTypeKind::Buffer
+        && destination.kind == LogicalTypeKind::Buffer
+        && source.element != nullptr
+        && destination.element != nullptr
+        && source.element->is_handle()
+        && destination.element->is_handle())
+    {
+        return is_assignable(*source.element, *destination.element);
+    }
     if (!source.is_handle() || !destination.is_handle()) {
         return source == destination;
     }
@@ -398,6 +407,18 @@ bool is_exact_handle_buffer(const LogicalType& type) {
         && type.element->kind == LogicalTypeKind::Handle
         && !type.element->open_handle
         && type.element->accepted_handles.empty()
+        && is_valid_handle_name(type.element->name);
+}
+
+bool is_handle_buffer(const LogicalType& type) {
+    if (is_exact_handle_buffer(type)) {
+        return true;
+    }
+    return type.kind == LogicalTypeKind::Buffer
+        && type.element != nullptr
+        && type.element->kind == LogicalTypeKind::Handle
+        && !type.element->open_handle
+        && !type.element->accepted_handles.empty()
         && is_valid_handle_name(type.element->name);
 }
 

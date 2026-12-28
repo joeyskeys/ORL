@@ -208,6 +208,17 @@ viewer_core::MeshPoolNode make_node(
     viewer_core::MeshPoolNode node;
     node.name = prim.GetName().GetString();
     node.prim_path = prim.GetPath().GetString();
+    if (UsdGeomXformable xform{prim}; xform) {
+        GfMatrix4d local{1.0};
+        bool resets_xform_stack = false;
+        if (xform.GetLocalTransformation(
+                &local, &resets_xform_stack, UsdTimeCode::Default()))
+        {
+            node.local_model = to_glm(local);
+        }
+        node.world_model = to_glm(
+            xform.ComputeLocalToWorldTransform(UsdTimeCode::Default()));
+    }
     if (prim.IsA<UsdGeomMesh>()
         && loaded_meshes.contains(node.prim_path))
     {

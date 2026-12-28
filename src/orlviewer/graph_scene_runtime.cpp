@@ -473,6 +473,7 @@ GraphSceneRuntime::GraphSceneRuntime(GraphSceneRuntime&& other) noexcept
     , owns_device_views_(true)
     , device_state_materialized_(other.device_state_materialized_)
     , diagnostics_(other.diagnostics_)
+    , mesh_batches_(other.mesh_batches_)
 {
     // Device views are borrowed by SceneInputCatalog. The moved-to runtime
     // keeps ownership of the segment allocations; the moved-from feature must
@@ -1300,6 +1301,11 @@ bool GraphSceneRuntime::setup(vkkk::Context& context) {
     if (weight->weights.count() == 0) {
         std::cerr << "Deformer: skipped, auto-weight did not fill weight buffers\n";
         return false;
+    }
+    if (mesh_batches_ != nullptr) {
+        // Rigging writes the original mesh buffers, so this mesh has to
+        // leave the load-time batch before deformer setup continues.
+        mesh_batches_->break_mesh(mesh_name);
     }
     if (runner_.backend() == exec::Backend::Cuda
         && !context.make_mesh_deformable(mesh_name, *mesh))

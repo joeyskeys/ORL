@@ -38,8 +38,16 @@ struct MeshPoolNode {
     std::string prim_path;
     std::string mesh_name;
     MeshPoolNodeKind kind = MeshPoolNodeKind::Prim;
+    // Local and world transforms from the source asset. Hierarchy import
+    // uses the world matrix for placement and parents children under the
+    // created locator or mesh object.
+    glm::mat4 local_model{1.0f};
+    glm::mat4 world_model{1.0f};
     std::vector<MeshPoolNode> children;
 };
+
+const MeshPoolNode* find_mesh_pool_node(
+    const MeshPoolNode& node, std::string_view prim_path);
 
 struct MeshPoolAssetTree {
     std::string name;

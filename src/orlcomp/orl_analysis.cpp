@@ -188,8 +188,10 @@ public:
                 summary_.parameters.back().resolved_type);
             if (parameter.is_buffer) {
                 buffer_variables_.insert(parameter.name);
-                if (summary_.parameters.back().resolved_type.kind
-                    == SemanticTypeKind::NominalHandle)
+                const auto handle_kind =
+                    summary_.parameters.back().resolved_type.kind;
+                if (handle_kind == SemanticTypeKind::NominalHandle
+                    || handle_kind == SemanticTypeKind::HandleUnion)
                 {
                     handle_buffer_variables_.insert(parameter.name);
                 }
@@ -213,12 +215,11 @@ public:
         for (const auto& parameter : definition_.parameters) {
             validate_type(parameter.type_name, "parameter type");
             if (parameter.is_buffer
-                && type_of(parameter.type_name).is_handle()
                 && type_of(parameter.type_name).kind
-                    != SemanticTypeKind::NominalHandle)
+                    == SemanticTypeKind::UniversalHandle)
             {
                 add_error("ORL_ANALYSIS_HANDLE_COLLECTION",
-                    "Only exact nominal handle parameters can be buffers");
+                    "Only exact nominal or union handle parameters can be buffers");
             }
         }
         visit_block(*definition_.body);

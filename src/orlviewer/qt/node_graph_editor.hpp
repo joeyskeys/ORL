@@ -91,6 +91,12 @@ public:
     bool save_project_file(bool save_as);
     // Reset the attached graph document and editor state for Ctrl+N.
     void new_project();
+    std::optional<QString> project_file_path() const {
+        return graph_file_path_;
+    }
+    void set_project_file_changed_callback(std::function<void()> callback) {
+        project_file_changed_ = std::move(callback);
+    }
     void set_stage(orlgraph::GraphStage stage);
     orlgraph::GraphStage stage() const { return stage_; }
     std::optional<NodeSelectionInfo> selected_node_info() const;
@@ -195,6 +201,7 @@ private:
     orlgraph::NodeRegistry& active_registry() { return *registry_; }
     const orlgraph::NodeRegistry& active_registry() const { return *registry_; }
     void notify_graph_changed();
+    void notify_project_file_changed();
     void capture_stage_layout();
     void apply_stage_view();
     void clear_stage_layouts();
@@ -292,6 +299,7 @@ private:
     std::size_t attached_scene_input_revision_ = 0;
     NodeColorTheme node_color_theme_ = NodeColorTheme::default_theme();
     std::optional<QString> graph_file_path_;
+    std::function<void()> project_file_changed_;
     const SceneInputCatalog* scene_input_catalog_ = nullptr;
     QVector<FindControl> find_controls_;
     QVector<FrameControl> frameControls;

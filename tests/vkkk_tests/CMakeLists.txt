@@ -5,6 +5,7 @@ endif()
 add_executable(orl_vkkk_tests
     shader_cache_tests.cpp
     mesh_residency_tests.cpp
+    mesh_batch_tests.cpp
 )
 
 target_include_directories(orl_vkkk_tests

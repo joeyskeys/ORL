@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -348,10 +349,24 @@ Status VkkkAdapter::draw_mesh_pick(std::span<const MeshPickInstance> instances) 
                 return;
             }
             const auto draw_start = std::chrono::steady_clock::now();
-            for (std::uint32_t index = 0; index < static_cast<std::uint32_t>(records.size());
-                ++index)
+            std::unordered_map<std::string, std::vector<vkkk::MeshBatchDraw>> batches;
+            std::vector<std::pair<std::string, std::uint32_t>> singles;
+            for (std::uint32_t index = 0;
+                index < static_cast<std::uint32_t>(records.size()); ++index)
             {
-                context.draw(*cmd, kMeshPickPipeline, meshes[index], 1, index);
+                if (const auto batch = context.mesh_batch_name(meshes[index])) {
+                    batches[*batch].push_back({meshes[index], 1, index});
+                }
+                else {
+                    singles.push_back({meshes[index], index});
+                }
+            }
+            for (const auto& [batch, draws] : batches) {
+                context.draw_mesh_batch(
+                    *cmd, kMeshPickPipeline, batch, image_index, draws);
+            }
+            for (const auto& [mesh, index] : singles) {
+                context.draw(*cmd, kMeshPickPipeline, mesh, 1, index);
             }
             const auto draw_end = std::chrono::steady_clock::now();
             ORL::PickTiming::instance().add(

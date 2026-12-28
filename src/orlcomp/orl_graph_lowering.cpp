@@ -527,9 +527,18 @@ LoweredGraph OrlGraphLowerer::lower(const orlgraph::GraphModule& module,
             continue;
         }
         for (const auto& port : definition->inputs) {
-            if (!port.type.is_handle()
-                || (!port.type.open_handle
-                    && port.type.accepted_handles.empty()))
+            const orlgraph::LogicalType* port_handle = nullptr;
+            if (port.type.is_handle()) {
+                port_handle = &port.type;
+            } else if (port.type.kind == orlgraph::LogicalTypeKind::Buffer
+                && port.type.element != nullptr
+                && port.type.element->is_handle())
+            {
+                port_handle = port.type.element.get();
+            }
+            if (port_handle == nullptr
+                || (!port_handle->open_handle
+                    && port_handle->accepted_handles.empty()))
             {
                 continue;
             }
@@ -538,25 +547,34 @@ LoweredGraph OrlGraphLowerer::lower(const orlgraph::GraphModule& module,
             const auto source_type = connection == nullptr
                 ? std::nullopt
                 : type_for_endpoint(connection->source);
-            if (!source_type.has_value()
-                || !source_type->is_handle()
-                || source_type->open_handle
-                || !source_type->accepted_handles.empty())
+            const orlgraph::LogicalType* source_handle = nullptr;
+            if (source_type.has_value() && source_type->is_handle()) {
+                source_handle = &*source_type;
+            } else if (source_type.has_value()
+                && source_type->kind == orlgraph::LogicalTypeKind::Buffer
+                && source_type->element != nullptr
+                && source_type->element->is_handle())
+            {
+                source_handle = source_type->element.get();
+            }
+            if (source_handle == nullptr
+                || source_handle->open_handle
+                || !source_handle->accepted_handles.empty())
             {
                 continue;
             }
             const auto found = result.handle_type_identities.find(
-                port.type.name);
+                port_handle->name);
             if (found != result.handle_type_identities.end()
-                && found->second != source_type->name)
+                && found->second != source_handle->name)
             {
                 error(result, "ORL_LOWERING_SPECIALIZATION",
                     "Generic handle input '" + port.name
                         + "' receives incompatible exact substitutions");
                 return result;
             }
-            result.handle_type_identities[port.type.name] =
-                source_type->name;
+            result.handle_type_identities[port_handle->name] =
+                source_handle->name;
         }
     }
 

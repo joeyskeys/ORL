@@ -1,8 +1,8 @@
 // Copy-scale constraint.
 //   use constraint/copy_scale;
 //
-// Copies source axis magnitudes while preserving the destination orientation
-// and translation.
+// Copies source axis magnitudes multiplied by a maintained scale offset
+// while preserving the destination orientation and translation.
 
 use constraint/common;
 use constraint/handles;
@@ -11,9 +11,12 @@ export int constraint_copy_scale [[
     string stage = "solver",
     string partial_propagation = "none"
 ]]
-    (source_xform_handle source, destination_xform_handle destination) {
+    (source_xform_handle source,
+     destination_xform_handle destination,
+     vector offset) {
     matrix result = constraint_common_copy_scale_value(
         constraint_handle_read(source),
-        constraint_handle_read(destination));
+        constraint_handle_read(destination),
+        offset);
     return constraint_handle_write(destination, result);
 }

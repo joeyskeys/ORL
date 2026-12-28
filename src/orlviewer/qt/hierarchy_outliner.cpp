@@ -446,6 +446,8 @@ HierarchyOutliner::HierarchyOutliner(
     splitter_->addWidget(tree_);
     mesh_pool_widget_ = new MeshPoolWidget(
         scene_model_.mesh_pool(), splitter_);
+    mesh_pool_widget_->set_add_hierarchy_handler(
+        [this] { add_mesh_pool_hierarchy(); });
     splitter_->addWidget(mesh_pool_widget_);
     splitter_->setStretchFactor(0, 3);
     splitter_->setStretchFactor(1, 1);
@@ -693,6 +695,17 @@ void HierarchyOutliner::rebuild(std::vector<Entry> entries)
         add_object(object.id);
     }
     tree_->expandAll();
+}
+
+bool HierarchyOutliner::mesh_pool_has_focus() const
+{
+    if (mesh_pool_widget_ == nullptr) {
+        return false;
+    }
+    auto* focused = QApplication::focusWidget();
+    return focused != nullptr
+        && (focused == mesh_pool_widget_
+            || mesh_pool_widget_->isAncestorOf(focused));
 }
 
 void HierarchyOutliner::refresh()
@@ -1229,6 +1242,325 @@ bool HierarchyOutliner::add_mesh_object_instance(
         SelectionRef::scene_object(object->name),
         SelectionChangeReason::Pick);
     return true;
+}
+
+bool HierarchyOutliner::authoring_enabled() const
+{
+    return !runtime_config.evaluate_orl
+        && runtime_config.evaluation_phase
+            == OrlEvaluationPhase::Disabled;
+}
+
+std::string HierarchyOutliner::unique_hierarchy_name(
+    std::string_view base) const
+{
+    std::string name = base.empty() ? "node" : std::string{base};
+    if (!components_.contains(name)
+        && scene_model_.find_object(name) == nullptr)
+    {
+        return name;
+    }
+    for (int index = 1;; ++index) {
+        const auto candidate = std::string{base.empty() ? "node" : base}
+            + "_" + std::to_string(index);
+        if (!components_.contains(candidate)
+            && scene_model_.find_object(candidate) == nullptr)
+        {
+            return candidate;
+        }
+    }
+}
+
+void HierarchyOutliner::add_mesh_pool_hierarchy()
+{
+    if (mesh_pool_widget_ == nullptr) {
+        return;
+    }
+    if (!authoring_enabled()) {
+        report_drop_error(
+            QStringLiteral("Disable evaluation before authoring hierarchy."));
+        return;
+    }
+
+    const auto roots = mesh_pool_widget_->selected_hierarchy_roots();
+    if (roots.empty()) {
+        return;
+    }
+
+    struct ResolvedRoot {
+        viewer_core::MeshPoolNode node;
+    };
+    std::vector<ResolvedRoot> resolved;
+    resolved.reserve(roots.size());
+    std::vector<std::string> mesh_names;
+    const auto collect_meshes = [&](auto&& self,
+        const viewer_core::MeshPoolNode& node) -> void {
+        if (node.kind == viewer_core::MeshPoolNodeKind::Mesh
+            && !node.mesh_name.empty())
+        {
+            mesh_names.push_back(node.mesh_name);
+        }
+        for (const auto& child : node.children) {
+            self(self, child);
+        }
+    };
+
+    for (const auto& root : roots) {
+        viewer_core::MeshPoolNode node;
+        bool found = false;
+        if (!root.source_path.empty()) {
+            for (const auto& asset : scene_model_.mesh_asset_trees()) {
+                if (asset.source_path.generic_string() != root.source_path
+                    && asset.source_path.string() != root.source_path)
+                {
+                    continue;
+                }
+                if (root.prim_path.empty()) {
+                    node = asset.root;
+                    found = true;
+                    break;
+                }
+                if (const auto* match = viewer_core::find_mesh_pool_node(
+                        asset.root, root.prim_path);
+                    match != nullptr)
+                {
+                    node = *match;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found && !root.mesh_name.empty()) {
+            const auto* mesh = scene_model_.find_mesh(root.mesh_name);
+            if (mesh == nullptr) {
+                report_drop_error(
+                    QStringLiteral("Mesh pool item is unavailable."));
+                return;
+            }
+            node.name = mesh->name;
+            node.mesh_name = mesh->name;
+            node.prim_path = mesh->source_prim;
+            node.kind = viewer_core::MeshPoolNodeKind::Mesh;
+            node.local_model = mesh->model;
+            node.world_model = mesh->model;
+            found = true;
+        }
+        if (!found) {
+            report_drop_error(
+                QStringLiteral("Mesh pool hierarchy item is unavailable."));
+            return;
+        }
+        collect_meshes(collect_meshes, node);
+        resolved.push_back({std::move(node)});
+    }
+
+    std::vector<std::string> unique_meshes;
+    std::unordered_set<std::string> seen_meshes;
+    for (const auto& mesh_name : mesh_names) {
+        if (seen_meshes.insert(mesh_name).second) {
+            unique_meshes.push_back(mesh_name);
+        }
+    }
+    if (!unique_meshes.empty()
+        && mesh_geometry_prepare_handler_
+        && !mesh_geometry_prepare_handler_(unique_meshes))
+    {
+        report_drop_error(
+            QStringLiteral("Unable to upload the hierarchy mesh geometry."));
+        return;
+    }
+    if (!mesh_object_create_handler_ && !unique_meshes.empty()) {
+        report_drop_error(
+            QStringLiteral("Mesh hierarchy authoring is unavailable."));
+        return;
+    }
+
+    struct CreatedParent {
+        ComponentId locator;
+        viewer_core::SceneObjectId object = 0;
+        glm::mat4 world{1.0f};
+    };
+    std::vector<ComponentId> created_locators;
+    std::vector<viewer_core::SceneObjectId> created_objects;
+
+    const auto rollback = [&] {
+        for (auto it = created_objects.rbegin();
+             it != created_objects.rend(); ++it)
+        {
+            scene_model_.remove_object(*it);
+        }
+        for (auto it = created_locators.rbegin();
+             it != created_locators.rend(); ++it)
+        {
+            components_.destroy(*it);
+        }
+    };
+
+    const auto parent_locator = [&](ComponentId child, const CreatedParent* parent)
+        -> bool {
+        if (parent == nullptr || !parent->locator) {
+            return true;
+        }
+        std::string error;
+        if (!components_.bind_transform_parent(
+                child, parent->locator, true, true, true, true, &error))
+        {
+            report_drop_error(
+                error.empty()
+                    ? QStringLiteral("Unable to parent hierarchy locator.")
+                    : QString::fromStdString(error));
+            return false;
+        }
+        return true;
+    };
+
+    const auto parent_object = [&](viewer_core::SceneObjectId child,
+        const CreatedParent* parent) -> bool {
+        if (parent == nullptr) {
+            return true;
+        }
+        viewer_core::SceneObjectParentRelation relation;
+        relation.child = child;
+        relation.local_offset = glm::mat4{1.0f};
+        relation.inherit_translation = true;
+        relation.inherit_rotation = true;
+        relation.inherit_scale = true;
+        glm::mat4 parent_world = parent->world;
+        if (parent->object != 0) {
+            relation.parent_kind =
+                viewer_core::SceneObjectParentKind::SceneObject;
+            relation.parent_id = parent->object;
+            if (const auto* object = scene_model_.find_object(parent->object);
+                object != nullptr)
+            {
+                parent_world = object->evaluated_model;
+            }
+        } else if (parent->locator) {
+            relation.parent_kind =
+                viewer_core::SceneObjectParentKind::Locator;
+            relation.parent_id = parent->locator.value;
+            if (const auto* locator = components_.locator(parent->locator);
+                locator != nullptr)
+            {
+                parent_world = locator->xform;
+            }
+        } else {
+            return true;
+        }
+        std::string error;
+        if (!scene_model_.set_object_parent(
+                child, relation, parent_world, true, &error))
+        {
+            report_drop_error(
+                error.empty()
+                    ? QStringLiteral("Unable to parent hierarchy mesh.")
+                    : QString::fromStdString(error));
+            return false;
+        }
+        return true;
+    };
+
+    const auto create_locator_node = [&](std::string_view base_name,
+        const glm::mat4& world, const CreatedParent* parent,
+        CreatedParent& created) -> bool {
+        orlrig::Locator locator;
+        locator.xform = world;
+        const auto id = components_.create_locator_without_default_controller(
+            unique_hierarchy_name(base_name), locator);
+        if (!id) {
+            report_drop_error(
+                QStringLiteral("Unable to create hierarchy locator."));
+            return false;
+        }
+        created_locators.push_back(id);
+        if (!parent_locator(id, parent)) {
+            return false;
+        }
+        created.locator = id;
+        created.world = world;
+        return true;
+    };
+
+    const auto create_mesh_node = [&](const viewer_core::MeshPoolNode& node,
+        const CreatedParent* parent) -> bool {
+        if (node.mesh_name.empty()
+            || scene_model_.find_mesh(node.mesh_name) == nullptr)
+        {
+            report_drop_error(QStringLiteral("Mesh pool item is unavailable."));
+            return false;
+        }
+        const auto object_name = unique_hierarchy_name(
+            node.name.empty() ? node.mesh_name : node.name);
+        const auto object_id = scene_model_.add_object(
+            object_name, node.mesh_name, node.world_model);
+        if (object_id == 0) {
+            report_drop_error(
+                QStringLiteral("Unable to create mesh-transform node."));
+            return false;
+        }
+        created_objects.push_back(object_id);
+        if (!parent_object(object_id, parent)) {
+            return false;
+        }
+        const auto* object = scene_model_.find_object(object_id);
+        if (object == nullptr
+            || !mesh_object_create_handler_(
+                object->name, object->mesh_name, object->evaluated_model))
+        {
+            report_drop_error(
+                QStringLiteral("Unable to create the viewport mesh instance."));
+            return false;
+        }
+        return true;
+    };
+
+    const std::function<bool(const viewer_core::MeshPoolNode&,
+        const CreatedParent*)> instantiate =
+        [&](const viewer_core::MeshPoolNode& node,
+            const CreatedParent* parent) -> bool {
+            if (node.kind == viewer_core::MeshPoolNodeKind::Mesh) {
+                if (node.children.empty()) {
+                    return create_mesh_node(node, parent);
+                }
+                CreatedParent wrap;
+                if (!create_locator_node(
+                        node.name, node.world_model, parent, wrap))
+                {
+                    return false;
+                }
+                if (!create_mesh_node(node, &wrap)) {
+                    return false;
+                }
+                for (const auto& child : node.children) {
+                    if (!instantiate(child, &wrap)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            CreatedParent created;
+            if (!create_locator_node(
+                    node.name, node.world_model, parent, created))
+            {
+                return false;
+            }
+            for (const auto& child : node.children) {
+                if (!instantiate(child, &created)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+    for (const auto& root : resolved) {
+        if (!instantiate(root.node, nullptr)) {
+            rollback();
+            refresh();
+            return;
+        }
+    }
+    refresh();
 }
 
 void HierarchyOutliner::finish_mesh_pool_drop(

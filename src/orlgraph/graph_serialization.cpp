@@ -980,12 +980,12 @@ bool parse_type(const Json& value, LogicalType* type,
     }
     if (contains_handle(*type)
         && !type->is_handle()
-        && !is_exact_handle_buffer(*type))
+        && !is_handle_buffer(*type))
     {
         diagnostics->push_back({
             DiagnosticSeverity::Error,
             "ORLGRAPH_INVALID_HANDLE_TYPE",
-            "Only buffers of exact nominal handles may contain handles",
+            "Only buffers of exact nominal or union handles may contain handles",
             {}, {}, {},
         });
         return false;

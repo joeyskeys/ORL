@@ -1,18 +1,49 @@
 // Copy-translation constraint.
 //   use constraint/copy_translation;
 //
-// Copies only the source translation and preserves destination rotation/scale.
+// Copies source translation plus a maintained offset and preserves
+// destination rotation/scale. source_count > 1 blends sources[].
 
 use constraint/common;
 use constraint/handles;
 
 export int constraint_copy_translation [[
     string stage = "solver",
-    string partial_propagation = "none"
+    string partial_propagation = "none",
+    string port_shape_sources = "source_count",
+    string port_shape_weights = "source_count"
 ]]
-    (source_xform_handle source, destination_xform_handle destination) {
+    (source_xform_handle source,
+     source_xform_handle sources[],
+     float weights[],
+     int source_count,
+     destination_xform_handle destination,
+     vector offset) {
+    matrix blended = constraint_handle_read(source);
+    if (source_count > 1) {
+        blended = constraint_handle_read(sources[0]);
+        float total = weights[0];
+        vector translation = constraint_common_matrix_translation(blended);
+        translation = translation * total;
+        int index = 1;
+        while (index < source_count) {
+            float weight = weights[index];
+            vector next = constraint_common_matrix_translation(
+                constraint_handle_read(sources[index]));
+            translation = translation + next * weight;
+            total = total + weight;
+            index = index + 1;
+        }
+        if (total > 0.000001) {
+            translation = translation / total;
+        }
+        blended[3] = translation.x;
+        blended[7] = translation.y;
+        blended[11] = translation.z;
+    }
     matrix result = constraint_common_copy_translation_value(
-        constraint_handle_read(source),
-        constraint_handle_read(destination));
+        blended,
+        constraint_handle_read(destination),
+        offset);
     return constraint_handle_write(destination, result);
 }

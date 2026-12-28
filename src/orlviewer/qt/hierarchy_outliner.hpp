@@ -61,6 +61,7 @@ public:
     }
 
     void refresh();
+    bool mesh_pool_has_focus() const;
 
 private:
     struct Entry {
@@ -97,11 +98,14 @@ private:
     void finish_hierarchy_drag(bool canceled);
     void finish_mesh_pool_drop(
         const QPoint& viewport_pos, const QStringList& mesh_names);
+    void add_mesh_pool_hierarchy();
     void apply_hierarchy_drop();
     void clear_drop_visuals();
     DropProposal propose_drop(const QPoint& viewport_pos) const;
     bool add_mesh_object_instance(
         std::string_view mesh_name, const DropProposal& proposal);
+    bool authoring_enabled() const;
+    std::string unique_hierarchy_name(std::string_view base) const;
     ComponentId parent_of(ComponentId id) const;
     viewer_core::SceneObjectId scene_object_parent_of(
         viewer_core::SceneObjectId id) const;

@@ -160,8 +160,9 @@ public:
     void refresh_scene_inputs();
     void refresh_scene_inputs_preserving(
         const std::vector<ComponentId>& preserve_locators);
-    // Compatibility name for value-only synchronization. Clean semantic
-    // revisions are a no-op; this never rebuilds the scene-input catalog.
+    // Revision-gated scene-input sync. Clean semantic revisions are a
+    // no-op. Pose edits update packed values. Structural scene updates
+    // rebuild the catalog.
     void synchronize_scene_inputs();
     void synchronize_scene_inputs_preserving(
         const std::vector<ComponentId>& preserve_locators);

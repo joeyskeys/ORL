@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -46,6 +47,18 @@ struct EmbeddedViewportCapture {
     std::vector<std::uint8_t> pixels;
 };
 
+struct EmbeddedMeshBatchCallbacks {
+    using BreakMesh = std::function<bool(
+        std::string_view mesh_name, std::string* error)>;
+    using AllowMesh = std::function<bool(
+        std::string_view mesh_name, std::string* error)>;
+    using Rebuild = std::function<bool(std::string* error)>;
+
+    BreakMesh break_mesh;
+    AllowMesh allow_mesh;
+    Rebuild rebuild;
+};
+
 struct EmbeddedViewportCaptureCallbacks {
     using Capture = std::function<bool(
         EmbeddedViewportCapture& capture,
@@ -85,6 +98,8 @@ public:
         EmbeddedLiveControlCallbacks callbacks);
     void set_viewport_capture_callbacks(
         EmbeddedViewportCaptureCallbacks callbacks);
+    void set_mesh_batch_callbacks(
+        EmbeddedMeshBatchCallbacks callbacks);
     void shutdown();
 
     bool initialized() const { return initialized_; }
@@ -96,6 +111,7 @@ private:
     std::thread::id owner_thread_;
     EmbeddedLiveControlCallbacks live_control_callbacks_;
     EmbeddedViewportCaptureCallbacks viewport_capture_callbacks_;
+    EmbeddedMeshBatchCallbacks mesh_batch_callbacks_;
     bool initialized_ = false;
 };
 

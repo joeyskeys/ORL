@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "../headless/headless_session.hpp"
 
@@ -49,6 +50,15 @@ public:
 
     void set_wake_callback(Callback callback);
     void set_changed_callback(Callback callback);
+
+    struct MeshBatchCallbacks {
+        std::function<bool(std::string_view mesh_name, std::string* error)>
+            break_mesh;
+        std::function<bool(std::string_view mesh_name, std::string* error)>
+            allow_mesh;
+        std::function<bool(std::string* error)> rebuild;
+    };
+    void set_mesh_batch_callbacks(MeshBatchCallbacks callbacks);
 
     // Execute all requests that have arrived since the previous frame.
     // This must be called by the thread that owns the session and renderer.

@@ -134,6 +134,35 @@ bool ViewerConfig::apply_option(
         return false;
     }
 
+    if (normalized_key == "mesh_batching"
+        || normalized_key == "mesh_batches"
+        || normalized_key == "batch_meshes")
+    {
+        if (normalized_value == "on"
+            || normalized_value == "true"
+            || normalized_value == "1"
+            || normalized_value == "enabled"
+            || normalized_value == "yes")
+        {
+            mesh_batching = true;
+            return true;
+        }
+        if (normalized_value == "off"
+            || normalized_value == "false"
+            || normalized_value == "0"
+            || normalized_value == "disabled"
+            || normalized_value == "no")
+        {
+            mesh_batching = false;
+            return true;
+        }
+        if (diagnostic != nullptr) {
+            *diagnostic = "invalid mesh_batching value '" + std::string{value}
+                + "'; expected on or off";
+        }
+        return false;
+    }
+
     if (diagnostic != nullptr) {
         *diagnostic = "unknown viewer option '" + std::string{key} + "'";
     }
