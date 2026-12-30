@@ -1290,11 +1290,58 @@ bool restore_matrix_buffer(exec::OrlBuffer& destination,
     return true;
 }
 
+bool remap_scene_object_parents(
+    viewer_core::SceneModel& scene,
+    const ComponentManager& components,
+    const std::unordered_map<std::uint64_t, ComponentId>& id_map,
+    std::vector<std::string>& errors)
+{
+    const auto relations = scene.object_parents();
+    for (auto relation : relations) {
+        if (relation.parent_kind == viewer_core::SceneObjectParentKind::Joint
+            || relation.parent_kind
+                == viewer_core::SceneObjectParentKind::Locator)
+        {
+            const auto mapped = id_map.find(relation.parent_id);
+            if (mapped == id_map.end()) {
+                errors.emplace_back(
+                    "Unable to restore mesh-object parent relation");
+                return false;
+            }
+            const auto* parent = components.find(mapped->second);
+            const auto expected_kind =
+                relation.parent_kind
+                        == viewer_core::SceneObjectParentKind::Joint
+                    ? ComponentKind::Joint
+                    : ComponentKind::Locator;
+            if (parent == nullptr || parent->kind != expected_kind) {
+                errors.emplace_back(
+                    "Unable to restore mesh-object parent relation");
+                return false;
+            }
+            relation.parent_id = mapped->second.value;
+        }
+        std::string relation_error;
+        if (!scene.set_object_parent(
+                relation.child, relation, glm::mat4{1.0f}, false,
+                &relation_error))
+        {
+            errors.emplace_back(
+                relation_error.empty()
+                    ? "Unable to restore mesh-object parent relation"
+                    : relation_error);
+            return false;
+        }
+    }
+    return true;
+}
+
 bool apply_components(const SavedComponents& saved,
     ComponentManager& components, ComponentId weight_id,
-    ComponentId deformer_id, std::vector<std::string>& errors)
+    ComponentId deformer_id, std::vector<std::string>& errors,
+    std::unordered_map<std::uint64_t, ComponentId>& id_map)
 {
-    std::unordered_map<std::uint64_t, ComponentId> id_map;
+    id_map.clear();
     std::unordered_map<std::uint64_t, std::int64_t> joint_packed;
     for (std::size_t index = 0; index < saved.joints.size(); ++index) {
         joint_packed.emplace(
@@ -2200,8 +2247,17 @@ ProjectIoResult load_project_json(
     components.destroy_kind(ComponentKind::Joint);
     components.destroy_kind(ComponentKind::Curve);
 
+    std::unordered_map<std::uint64_t, ComponentId> id_map;
     if (!apply_components(
-            saved, components, weight_id, deformer_id, result.errors))
+            saved, components, weight_id, deformer_id, result.errors,
+            id_map))
+    {
+        return result;
+    }
+    if (scene_loader
+        && !remap_scene_object_parents(
+            components.document().scene(), components, id_map,
+            result.errors))
     {
         return result;
     }

@@ -737,8 +737,11 @@ struct OrlExecution::Impl {
 
     void release_handle_arena_devices() {
         if (handle_arenas_alias_packed) {
+            // Joint, locator, and mesh views all borrow packed_device.handle.
+            // Drop every alias without freeing that persistent allocation.
             handle_joint_device = 0;
             handle_locator_device = 0;
+            handle_mesh_device = 0;
             handle_joint_external = false;
             handle_locator_external = false;
             handle_mesh_external = false;
@@ -769,15 +772,16 @@ struct OrlExecution::Impl {
             return;
         }
         if (gpu != nullptr) {
-            if (handle_joint_device != 0) {
-                gpu->FreeBuffer(handle_joint_device);
-            }
-            if (handle_locator_device != 0) {
-                gpu->FreeBuffer(handle_locator_device);
-            }
-            if (handle_mesh_device != 0) {
-                gpu->FreeBuffer(handle_mesh_device);
-            }
+            const auto free_owned_arena =
+                [&](orlcomp::OrlGpuBuffer handle) {
+                if (handle == 0 || handle == packed_device.handle) {
+                    return;
+                }
+                gpu->FreeBuffer(handle);
+            };
+            free_owned_arena(handle_joint_device);
+            free_owned_arena(handle_locator_device);
+            free_owned_arena(handle_mesh_device);
         }
         handle_joint_device = 0;
         handle_locator_device = 0;

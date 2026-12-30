@@ -25,6 +25,7 @@
 #include "ops/toggle_controller_attachment_op.hpp"
 #include "orlrig/abi.hpp"
 #include "orlrig/graph_resources.hpp"
+#include "orlrig/locator.hpp"
 #include "project_serialization.hpp"
 #include "runtime_config.hpp"
 #include "scene_graph_context.hpp"
@@ -2581,6 +2582,157 @@ TEST_CASE("project load quiesces runtime even when frame is unchanged",
         loaded_weight, loaded_deformer);
     REQUIRE(loaded.ok);
     REQUIRE(prepared);
+
+    std::error_code remove_error;
+    std::filesystem::remove(path, remove_error);
+    REQUIRE_FALSE(remove_error);
+}
+
+TEST_CASE("project load remaps mesh-object parents onto new component ids",
+    "[scene-graph][project][mesh-transform-node]")
+{
+    const auto path = std::filesystem::temp_directory_path()
+        / "orl_scene_graph_mesh_object_parent_remap_test.json";
+
+    vkkk::Scene source_scene;
+    ORL::ComponentManager source_components;
+    const auto source_weight = source_components.create_weight("weights");
+    const auto source_deformer =
+        source_components.create_deformer("deformer");
+    const auto discarded_joint = source_components.create_joint(
+        "discarded_joint");
+    const auto discarded_locator =
+        source_components.create_locator_without_default_controller(
+            "discarded_locator",
+            orlrig::make_locator(glm::vec3{0.0f}));
+    const auto drive = source_components.create_joint("drive");
+    const auto group =
+        source_components.create_locator_without_default_controller(
+            "group", orlrig::make_locator(glm::vec3{0.0f}));
+    REQUIRE(discarded_joint);
+    REQUIRE(discarded_locator);
+    REQUIRE(drive);
+    REQUIRE(group);
+    REQUIRE(source_components.destroy(discarded_joint));
+    REQUIRE(source_components.destroy(discarded_locator));
+
+    auto& source_model = source_components.document().scene();
+    REQUIRE(source_model.add_mesh({"body", std::filesystem::path{"body.obj"}}));
+    const auto joint_child = source_model.add_object("joint_child", "body");
+    const auto locator_child =
+        source_model.add_object("locator_child", "body");
+    REQUIRE(joint_child != 0);
+    REQUIRE(locator_child != 0);
+
+    ORL::viewer_core::SceneObjectParentRelation joint_relation;
+    joint_relation.child = joint_child;
+    joint_relation.parent_kind =
+        ORL::viewer_core::SceneObjectParentKind::Joint;
+    joint_relation.parent_id = drive.value;
+    joint_relation.local_offset = glm::translate(
+        glm::mat4{1.0f}, glm::vec3{0.5f, 0.0f, 0.0f});
+    ORL::viewer_core::SceneObjectParentRelation locator_relation;
+    locator_relation.child = locator_child;
+    locator_relation.parent_kind =
+        ORL::viewer_core::SceneObjectParentKind::Locator;
+    locator_relation.parent_id = group.value;
+    locator_relation.local_offset = glm::translate(
+        glm::mat4{1.0f}, glm::vec3{0.0f, 0.25f, 0.0f});
+    REQUIRE(source_model.set_object_parent(
+        joint_child, joint_relation, glm::mat4{1.0f}, false));
+    REQUIRE(source_model.set_object_parent(
+        locator_child, locator_relation, glm::mat4{1.0f}, false));
+
+    ORL::SceneGraphContext source_context(
+        source_scene, source_components, ORL::frame_gl);
+    source_context.set_stage_graphs(
+        orlgraph::GraphModule{}, orlgraph::GraphModule{},
+        orlgraph::NodeRegistry{});
+
+    ORL::ProjectSceneData source_scene_data;
+    source_scene_data.objects_present = true;
+    source_scene_data.meshes.push_back(
+        {"body", std::filesystem::path{"body.obj"}});
+    for (const auto& object : source_model.objects()) {
+        source_scene_data.objects.push_back({
+            object.id, object.name, object.mesh_name,
+            object.solver_participates, object.model,
+            object.evaluated_model});
+    }
+    source_scene_data.object_parents = source_model.object_parents();
+
+    const auto saved = ORL::save_project_json(
+        path.string(), source_context, source_components,
+        source_weight, source_deformer, nullptr, &source_scene_data);
+    REQUIRE(saved.ok);
+
+    vkkk::Scene loaded_scene;
+    ORL::ComponentManager loaded_components;
+    const auto loaded_weight = loaded_components.create_weight("weights");
+    const auto loaded_deformer =
+        loaded_components.create_deformer("deformer");
+    ORL::SceneGraphContext loaded_context(
+        loaded_scene, loaded_components, ORL::frame_gl);
+    const auto loaded = ORL::load_project_json(
+        path.string(), loaded_context, loaded_components,
+        loaded_weight, loaded_deformer,
+        [&loaded_components](
+            const ORL::ProjectSceneData& data,
+            std::vector<std::string>& errors,
+            std::vector<std::string>&) {
+            auto& scene = loaded_components.document().scene();
+            scene.clear();
+            for (const auto& mesh : data.meshes) {
+                ORL::viewer_core::MeshReference reference;
+                reference.name = mesh.name;
+                reference.source_path = mesh.path;
+                if (!scene.add_mesh(std::move(reference))) {
+                    errors.emplace_back("Unable to restore mesh");
+                    return false;
+                }
+            }
+            for (const auto& object : data.objects) {
+                if (scene.add_object(
+                        object.name, object.mesh_name, object.model,
+                        object.id)
+                    == 0)
+                {
+                    errors.emplace_back("Unable to restore scene object");
+                    return false;
+                }
+            }
+            for (const auto& relation : data.object_parents) {
+                if (!scene.set_object_parent(
+                        relation.child, relation, glm::mat4{1.0f}, false))
+                {
+                    errors.emplace_back(
+                        "Unable to restore mesh-object parent relation");
+                    return false;
+                }
+            }
+            return true;
+        });
+    REQUIRE(loaded.ok);
+
+    const auto* restored_drive = loaded_components.find("drive");
+    const auto* restored_group = loaded_components.find("group");
+    REQUIRE(restored_drive != nullptr);
+    REQUIRE(restored_group != nullptr);
+    REQUIRE(restored_drive->id != drive);
+    REQUIRE(restored_group->id != group);
+
+    const auto* restored_joint_parent =
+        loaded_components.document().scene().object_parent(joint_child);
+    const auto* restored_locator_parent =
+        loaded_components.document().scene().object_parent(locator_child);
+    REQUIRE(restored_joint_parent != nullptr);
+    REQUIRE(restored_locator_parent != nullptr);
+    REQUIRE(restored_joint_parent->parent_id == restored_drive->id.value);
+    REQUIRE(restored_locator_parent->parent_id == restored_group->id.value);
+    REQUIRE(restored_joint_parent->local_offset[3].x
+        == Catch::Approx(0.5f));
+    REQUIRE(restored_locator_parent->local_offset[3].y
+        == Catch::Approx(0.25f));
 
     std::error_code remove_error;
     std::filesystem::remove(path, remove_error);

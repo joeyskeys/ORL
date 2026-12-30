@@ -1893,6 +1893,27 @@ CoreProjectIoResult load_project_json(
         relation.inherit_rotation = saved_relation.inherit_rotation;
         relation.inherit_scale = saved_relation.inherit_scale;
         relation.enabled = saved_relation.enabled;
+        if (relation.parent_kind == SceneObjectParentKind::Joint
+            || relation.parent_kind == SceneObjectParentKind::Locator)
+        {
+            const auto mapped = id_map.find(relation.parent_id);
+            if (mapped == id_map.end()) {
+                return failure(
+                    "Unable to restore parent relation for scene object "
+                    + std::to_string(relation.child));
+            }
+            const auto* parent = document.components().find(mapped->second);
+            const auto expected_kind =
+                relation.parent_kind == SceneObjectParentKind::Joint
+                    ? orlrig::ComponentKind::Joint
+                    : orlrig::ComponentKind::Locator;
+            if (parent == nullptr || parent->kind != expected_kind) {
+                return failure(
+                    "Unable to restore parent relation for scene object "
+                    + std::to_string(relation.child));
+            }
+            relation.parent_id = mapped->second.value;
+        }
         if (!document.scene().set_object_parent(
                 relation.child, relation, glm::mat4{1.0f}, false))
         {

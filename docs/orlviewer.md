@@ -945,7 +945,8 @@ The project uses distinct IDs:
 
 Joint parents are saved as component IDs and converted back to packed indices
 on load. Weight `joint` values remain packed indices. File IDs are remapped to
-new runtime IDs.
+new runtime IDs. Mesh-object parents that target a joint or locator are
+remapped through the same file-to-runtime ID map.
 
 ### Components
 

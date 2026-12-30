@@ -1200,6 +1200,100 @@ TEST_CASE("orlexec keeps a persistent packed arena after locator host edit",
     REQUIRE(edited_target[3] == Catch::Approx(1.25));
 }
 
+TEST_CASE("orlexec keeps packed CUDA handle arenas across clear_bindings",
+    "[orl][exec][solver_context][handle][cuda][device-state]")
+{
+    const auto program = OrlProgram::Compile(R"(
+        use rig/handles;
+        use joint;
+        int mixed(joint_handle value) {
+            Joint typed = Joint(value);
+            vec4 translation = typed.translation;
+            translation = vec4(
+                translation.x + 2.0,
+                translation.y, translation.z, translation.w);
+            typed.translation = translation;
+            Joint direct = solver_context.joints[0];
+            return direct.translation.x > 2.0;
+        }
+    )", {.entry_function = "mixed", .source_name = "packed_rebind"});
+    REQUIRE(program.valid());
+
+    auto execution = OrlExecution::Create(program, Backend::Cuda);
+    if (!execution.valid()) {
+        WARN((execution.errors().empty()
+            ? "CUDA execution runtime unavailable in this environment"
+            : execution.errors().back()));
+        return;
+    }
+
+    constexpr std::size_t joints_offset = sizeof(orlrig::SolverContext);
+    constexpr std::size_t locators_offset =
+        joints_offset + orlrig::kJointStride;
+    constexpr std::size_t meshes_offset =
+        locators_offset + orlrig::kLocatorStride;
+    OrlBuffer storage(orlrig::kSolverContextOrlType, 1);
+    REQUIRE(storage.resize(meshes_offset + orlrig::kMeshTransformStride));
+
+    auto joint = orlrig::make_identity_joint();
+    joint.translation[0] = 1.0;
+    std::memcpy(
+        static_cast<std::byte*>(storage.data()) + joints_offset,
+        &joint, sizeof(joint));
+    const orlrig::SolverContext context{
+        1, 0, 1, 1,
+        static_cast<std::int64_t>(joints_offset),
+        static_cast<std::int64_t>(locators_offset),
+        static_cast<std::int64_t>(locators_offset),
+        static_cast<std::int64_t>(meshes_offset)};
+    std::memcpy(storage.data(), &context, sizeof(context));
+
+    const auto handle_type =
+        orlcomp::HandleTypeIdFor("orlrig::joint_handle");
+    auto* storage_data = storage.data();
+    auto* joint_bytes =
+        static_cast<std::byte*>(storage_data) + joints_offset;
+    auto* locator_bytes =
+        static_cast<std::byte*>(storage_data) + locators_offset;
+    auto* mesh_bytes =
+        static_cast<std::byte*>(storage_data) + meshes_offset;
+    orlrig::HandleViewContext handle_context{
+        {joint_bytes, 1, orlrig::kJointStride, true},
+        {locator_bytes, 1, orlrig::kLocatorStride, true},
+        {mesh_bytes, 1, orlrig::kMeshTransformStride, true},
+        1,
+        storage.version(),
+        storage.version(),
+        storage.version(),
+    };
+    const auto bind = [&]() {
+        REQUIRE(execution.bind_persistent_packed_arena(PackedBufferView{
+            storage_data, storage.byte_size(), 0,
+            storage.byte_size(), storage.version()}));
+        REQUIRE(execution.bind_solver_context(PackedBufferView{
+            storage_data, storage.byte_size(), 0,
+            storage.byte_size(), storage.version()}));
+        REQUIRE(execution.set_solver_context(context));
+        REQUIRE(execution.bind_handle_view_context(handle_context));
+        REQUIRE(execution.bind_handle("value", {handle_type, 0}));
+    };
+
+    bind();
+    REQUIRE(execution.evaluate_device());
+    const auto first_view = execution.persistent_packed_device_view();
+    REQUIRE(first_view.has_value());
+
+    // Viewer eval-mode posing rebinds every dirty frame. The packed arena
+    // must survive that clear, including the aliased mesh handle view.
+    execution.clear_bindings();
+    bind();
+    REQUIRE(execution.evaluate_device());
+    const auto rebound_view = execution.persistent_packed_device_view();
+    REQUIRE(rebound_view.has_value());
+    REQUIRE(rebound_view->device_ptr == first_view->device_ptr);
+    REQUIRE(rebound_view->bytes == first_view->bytes);
+}
+
 TEST_CASE("orlexec executes CUDA buffers when CUDA is available", "[orl][exec][cuda]") {
     OrlProgram program = RequireProgram();
     auto execution = OrlExecution::Create(program, Backend::Cuda);

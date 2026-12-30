@@ -731,6 +731,88 @@ TEST_CASE("shared core project state round-trips without a GUI",
         restored_controller) != nullptr);
 }
 
+TEST_CASE("project load remaps mesh-object parents onto new component ids",
+    "[headless][project][mesh-transform-node]")
+{
+    Session source;
+    const auto discarded_joint = source.create_joint(
+        "discarded_joint", glm::vec3{0.0f, 0.0f, 0.0f});
+    const auto discarded_locator = source.create_locator(
+        "discarded_locator", glm::vec3{0.0f, 0.0f, 0.0f});
+    const auto drive = source.create_joint(
+        "drive", glm::vec3{1.0f, 2.0f, 3.0f});
+    const auto group = source.create_locator(
+        "group", glm::vec3{4.0f, 5.0f, 6.0f});
+    REQUIRE(discarded_joint);
+    REQUIRE(discarded_locator);
+    REQUIRE(drive);
+    REQUIRE(group);
+    REQUIRE(source.document().destroy(discarded_joint));
+    REQUIRE(source.document().destroy(discarded_locator));
+
+    REQUIRE(source.document().scene().add_mesh(
+        {"body", std::filesystem::path{"assets/body.obj"}}));
+    const auto joint_child = source.document().scene().add_object(
+        "joint_child", "body");
+    const auto locator_child = source.document().scene().add_object(
+        "locator_child", "body");
+    REQUIRE(joint_child != 0);
+    REQUIRE(locator_child != 0);
+
+    ORL::viewer_core::SceneObjectParentRelation joint_relation;
+    joint_relation.parent_kind =
+        ORL::viewer_core::SceneObjectParentKind::Joint;
+    joint_relation.parent_id = drive.value;
+    joint_relation.local_offset = glm::translate(
+        glm::mat4{1.0f}, glm::vec3{0.5f, 0.0f, 0.0f});
+    ORL::viewer_core::SceneObjectParentRelation locator_relation;
+    locator_relation.parent_kind =
+        ORL::viewer_core::SceneObjectParentKind::Locator;
+    locator_relation.parent_id = group.value;
+    locator_relation.local_offset = glm::translate(
+        glm::mat4{1.0f}, glm::vec3{0.0f, 0.25f, 0.0f});
+    std::string error;
+    REQUIRE(source.set_scene_object_parent(
+        joint_child, joint_relation, false, &error));
+    REQUIRE(source.set_scene_object_parent(
+        locator_child, locator_relation, false, &error));
+
+    const auto path = std::filesystem::temp_directory_path()
+        / "orl_mesh_object_parent_remap_test.json";
+    std::filesystem::remove(path);
+    REQUIRE(source.save(path, &error));
+
+    Session restored;
+    REQUIRE(restored.load(path, &error));
+    std::filesystem::remove(path);
+
+    const auto* restored_drive =
+        restored.document().components().find("drive");
+    const auto* restored_group =
+        restored.document().components().find("group");
+    REQUIRE(restored_drive != nullptr);
+    REQUIRE(restored_group != nullptr);
+    REQUIRE(restored_drive->id != drive);
+    REQUIRE(restored_group->id != group);
+
+    const auto* restored_joint_parent =
+        restored.document().scene().object_parent(joint_child);
+    const auto* restored_locator_parent =
+        restored.document().scene().object_parent(locator_child);
+    REQUIRE(restored_joint_parent != nullptr);
+    REQUIRE(restored_locator_parent != nullptr);
+    REQUIRE(restored_joint_parent->parent_kind
+        == ORL::viewer_core::SceneObjectParentKind::Joint);
+    REQUIRE(restored_locator_parent->parent_kind
+        == ORL::viewer_core::SceneObjectParentKind::Locator);
+    REQUIRE(restored_joint_parent->parent_id == restored_drive->id.value);
+    REQUIRE(restored_locator_parent->parent_id == restored_group->id.value);
+    REQUIRE(restored_joint_parent->local_offset[3].x
+        == Catch::Approx(0.5f));
+    REQUIRE(restored_locator_parent->local_offset[3].y
+        == Catch::Approx(0.25f));
+}
+
 TEST_CASE("core destruction and renaming preserve relationship invariants",
     "[headless][core][invariants]")
 {
