@@ -697,18 +697,24 @@ lowering.
 4. calculates graph fingerprint and scene/graph revision;
 5. partitions scheduled nodes;
 6. prepares scene graph inputs/runtime expressions;
-7. builds `OrlGraphProgram` for each ORL segment;
+7. builds `OrlGraphProgram` for each ORL segment, compiling independent
+   segments on worker threads;
 8. creates backend-specific `OrlGraphExecution`s;
 9. binds graph inputs, solver context, hierarchy context/data, and handle
    view context.
 
-The compiled segment cache is invalidated by graph revision, scene input
-revision, graph fingerprint, scene revision, and backend selection.
+The execution plan is rebuilt when graph revision, scene input revision,
+graph fingerprint, scene revision, or backend selection changes. Tab enables
+evaluation with an incremental compile: unchanged ORL segments reuse their
+previous program and execution artifacts, and only added or modified segments
+are compiled. Ctrl+Tab requests a full rebuild of every segment.
 
 ### Segment partitioning
 
-Consecutive lowerable ORL-function nodes are grouped into one generated ORL
-segment. Runtime nodes remain separate steps.
+Consecutive lowerable ORL-function nodes are grouped into generated ORL
+segments. Solver-stage flushes then split disconnected dataflow groups into
+separate segments so those independent modules can compile in parallel.
+Runtime nodes remain separate steps.
 
 Cross-boundary data must be represented through graph inputs/outputs or a
 runtime output expression. A data dependency that cannot be reconstructed

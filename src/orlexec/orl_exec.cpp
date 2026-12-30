@@ -7,6 +7,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -279,6 +280,8 @@ std::string fmt_ms(double ms) {
 void print_jit(const std::string& entry, Backend backend, const std::string& source_name,
     double parse_ms, double codegen_ms, double compile_ms, double load_ms, bool ok)
 {
+    static std::mutex print_mutex;
+    std::lock_guard<std::mutex> lock(print_mutex);
     std::cout << "ORL JIT '" << entry << "' " << backend_label(backend)
         << " (" << source_name << "): parse " << fmt_ms(parse_ms) << "ms  codegen "
         << fmt_ms(codegen_ms) << "ms  ";
@@ -1795,9 +1798,13 @@ struct OrlExecution::Impl {
             return false;
         }
 
-        std::cout << "ORL binary cache hit '"
-            << program->options.entry_function
-            << "' CPU (" << program->options.source_name << ")\n";
+        {
+            static std::mutex cache_hit_mutex;
+            std::lock_guard<std::mutex> cache_hit_lock(cache_hit_mutex);
+            std::cout << "ORL binary cache hit '"
+                << program->options.entry_function
+                << "' CPU (" << program->options.source_name << ")\n";
+        }
         initialized = true;
         return true;
     }
@@ -1832,6 +1839,8 @@ struct OrlExecution::Impl {
                     reinterpret_cast<const char*>(binary.data()),
                     binary.size()));
             }
+            static std::mutex cuda_load_mutex;
+            std::lock_guard<std::mutex> cuda_lock(cuda_load_mutex);
             if (gpu->LoadToDriver()) {
                 if (!gpu->DeviceBinary().empty()) {
                     cache.save(
@@ -1841,9 +1850,13 @@ struct OrlExecution::Impl {
                             gpu->DeviceBinary().data(),
                             gpu->DeviceBinary().size()));
                 }
-                std::cout << "ORL binary cache hit '"
-                    << program->options.entry_function
-                    << "' CUDA (" << program->options.source_name << ")\n";
+                {
+                    static std::mutex cache_hit_mutex;
+                    std::lock_guard<std::mutex> cache_hit_lock(cache_hit_mutex);
+                    std::cout << "ORL binary cache hit '"
+                        << program->options.entry_function
+                        << "' CUDA (" << program->options.source_name << ")\n";
+                }
                 initialized = true;
                 return true;
             }
@@ -1905,6 +1918,8 @@ struct OrlExecution::Impl {
 
         gpu = std::make_unique<orlcomp::OrlGpuEngine>(orlcomp::OrlGpuBackend::Cuda);
         gpu->SetCudaEntryFunction(program->options.entry_function);
+        static std::mutex cuda_compile_mutex;
+        std::unique_lock<std::mutex> cuda_lock(cuda_compile_mutex);
         if (!gpu->CompileModuleWithOptimization(codegen.ReleaseModule(), codegen.ReleaseContext())) {
             append_errors(errors, gpu->Errors());
             print_jit(program->options.entry_function, backend, program->options.source_name,
@@ -1918,6 +1933,7 @@ struct OrlExecution::Impl {
                 elapsed_ms(t0, t1), elapsed_ms(t1, t2), elapsed_ms(t2, t3), elapsed_ms(t3), false);
             return false;
         }
+        cuda_lock.unlock();
         if (!gpu->DeviceBinary().empty() && !cache_key.empty()) {
             orlcomp::OrlBinaryCache cache(cache_options);
             cache.save(

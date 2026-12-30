@@ -232,6 +232,16 @@
       }
     },
     {
+      "op": "rebuild_orl_evaluation",
+      "scope": "window",
+      "input": {
+        "type": "key",
+        "key": "tab",
+        "action": "press",
+        "mods": ["ctrl"]
+      }
+    },
+    {
       "op": "create_joint",
       "scope": "panel",
       "panel": "viewport",

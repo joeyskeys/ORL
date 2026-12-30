@@ -509,6 +509,167 @@ TEST_CASE("solver graph copies transforms between mesh object handles",
     REQUIRE(result->model[3].x == Catch::Approx(4.0f));
 }
 
+TEST_CASE("independent solver chains compile as separate segments",
+    "[scene-graph][runtime][solver][compile]")
+{
+    const auto previous_device = ORL::runtime_config.device;
+    const auto previous_evaluation = ORL::runtime_config.evaluate_orl;
+    ORL::runtime_config.device = ORL::ComputeDevice::Cpu;
+    ORL::runtime_config.evaluate_orl = true;
+    struct EvaluationRestore {
+        bool& value;
+        bool previous;
+        ~EvaluationRestore() { value = previous; }
+    } evaluation_restore{
+        ORL::runtime_config.evaluate_orl, previous_evaluation};
+
+    vkkk::Scene scene;
+    ORL::ComponentManager components;
+    auto& document = components.document();
+    REQUIRE(document.scene().add_mesh({"shared", {}}));
+    const auto source_a = document.scene().add_object(
+        "source_a", "shared",
+        glm::translate(glm::mat4{1.0f}, glm::vec3{4.0f, 2.0f, 0.0f}));
+    const auto destination_a = document.scene().add_object(
+        "destination_a", "shared",
+        glm::translate(glm::mat4{1.0f}, glm::vec3{-3.0f, 0.0f, 0.0f}));
+    const auto source_b = document.scene().add_object(
+        "source_b", "shared",
+        glm::translate(glm::mat4{1.0f}, glm::vec3{1.0f, 5.0f, 0.0f}));
+    const auto destination_b = document.scene().add_object(
+        "destination_b", "shared",
+        glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, -2.0f, 0.0f}));
+    REQUIRE(source_a != 0);
+    REQUIRE(destination_a != 0);
+    REQUIRE(source_b != 0);
+    REQUIRE(destination_b != 0);
+
+    orlgraph::GraphModule graph;
+    graph.module_id = "scene.independent_mesh_copy_solver";
+    const auto add_find = [&graph](std::string id, std::string name) {
+        graph.add_node(orlgraph::NodeInstance{
+            orlgraph::StableId{id},
+            orlgraph::StableId{"orlrig.input.find_mesh_handle"},
+            id,
+            {{"name", orlgraph::ConstantValue{
+                orlgraph::LogicalType::string(), std::move(name)}}},
+            {}, orlgraph::InlinePolicy::Default});
+    };
+    const auto add_copy = [&graph](std::string id) {
+        graph.add_node(orlgraph::NodeInstance{
+            orlgraph::StableId{id},
+            orlgraph::StableId{"orlrig.constraint.copy_xform"},
+            id, {}, {}, orlgraph::InlinePolicy::Default});
+    };
+    const auto connect_handle = [&graph](
+        std::string source, std::string copy, std::string destination) {
+        graph.add_connection(orlgraph::Connection{
+            orlgraph::Endpoint::node_port(
+                orlgraph::StableId{std::move(source)},
+                orlgraph::StableId{"handle"}),
+            orlgraph::Endpoint::node_port(
+                orlgraph::StableId{std::move(copy)},
+                orlgraph::StableId{std::move(destination)})});
+    };
+    add_find("source_a", "source_a");
+    add_find("destination_a", "destination_a");
+    add_copy("copy_a");
+    connect_handle("source_a", "copy_a", "source");
+    connect_handle("destination_a", "copy_a", "destination");
+    add_find("source_b", "source_b");
+    add_find("destination_b", "destination_b");
+    add_copy("copy_b");
+    connect_handle("source_b", "copy_b", "source");
+    connect_handle("destination_b", "copy_b", "destination");
+
+    ORL::SceneGraphContext context(scene, components);
+    orlgraph::NodeRegistry registry;
+    std::string registry_error;
+    REQUIRE(orlrig::register_rig_node_definitions(
+        registry, &registry_error));
+    orlgraph::GraphModule deformer;
+    deformer.module_id = "scene.empty_deformer";
+    context.set_stage_graphs(
+        std::move(graph), std::move(deformer), std::move(registry));
+
+    ORL::Selection selection(components, scene);
+    ORL::GraphSceneRuntime runtime(
+        context, selection, {}, {}, orlgraph::GraphStage::Solver);
+    vkkk::Context backend(false);
+    runtime.on_update(backend);
+
+    REQUIRE(runtime.diagnostics().segment_count == 2);
+    const auto* result_a = document.scene().find_object(destination_a);
+    const auto* result_b = document.scene().find_object(destination_b);
+    REQUIRE(result_a != nullptr);
+    REQUIRE(result_b != nullptr);
+    REQUIRE(result_a->evaluated_model[3].x == Catch::Approx(4.0f));
+    REQUIRE(result_a->evaluated_model[3].y == Catch::Approx(2.0f));
+    REQUIRE(result_b->evaluated_model[3].x == Catch::Approx(1.0f));
+    REQUIRE(result_b->evaluated_model[3].y == Catch::Approx(5.0f));
+    REQUIRE(runtime.diagnostics().compiled_segment_count == 2);
+    REQUIRE(runtime.diagnostics().reused_segment_count == 0);
+
+    const auto source_c = document.scene().add_object(
+        "source_c", "shared",
+        glm::translate(glm::mat4{1.0f}, glm::vec3{7.0f, 3.0f, 0.0f}));
+    const auto destination_c = document.scene().add_object(
+        "destination_c", "shared",
+        glm::translate(glm::mat4{1.0f}, glm::vec3{-1.0f, -4.0f, 0.0f}));
+    REQUIRE(source_c != 0);
+    REQUIRE(destination_c != 0);
+    context.refresh_scene_inputs();
+
+    auto& solver_graph = context.stage_graph(orlgraph::GraphStage::Solver);
+    const auto add_find_c = [&solver_graph](std::string id, std::string name) {
+        REQUIRE(solver_graph.add_node(orlgraph::NodeInstance{
+            orlgraph::StableId{id},
+            orlgraph::StableId{"orlrig.input.find_mesh_handle"},
+            id,
+            {{"name", orlgraph::ConstantValue{
+                orlgraph::LogicalType::string(), std::move(name)}}},
+            {}, orlgraph::InlinePolicy::Default}));
+    };
+    add_find_c("source_c", "source_c");
+    add_find_c("destination_c", "destination_c");
+    REQUIRE(solver_graph.add_node(orlgraph::NodeInstance{
+        orlgraph::StableId{"copy_c"},
+        orlgraph::StableId{"orlrig.constraint.copy_xform"},
+        "copy_c", {}, {}, orlgraph::InlinePolicy::Default}));
+    REQUIRE(solver_graph.add_connection(orlgraph::Connection{
+        orlgraph::Endpoint::node_port(
+            orlgraph::StableId{"source_c"},
+            orlgraph::StableId{"handle"}),
+        orlgraph::Endpoint::node_port(
+            orlgraph::StableId{"copy_c"},
+            orlgraph::StableId{"source"})}));
+    REQUIRE(solver_graph.add_connection(orlgraph::Connection{
+        orlgraph::Endpoint::node_port(
+            orlgraph::StableId{"destination_c"},
+            orlgraph::StableId{"handle"}),
+        orlgraph::Endpoint::node_port(
+            orlgraph::StableId{"copy_c"},
+            orlgraph::StableId{"destination"})}));
+    context.touch_graph();
+    runtime.on_update(backend);
+
+    REQUIRE(runtime.diagnostics().segment_count == 3);
+    REQUIRE(runtime.diagnostics().reused_segment_count == 2);
+    REQUIRE(runtime.diagnostics().compiled_segment_count == 1);
+    const auto* result_c = document.scene().find_object(destination_c);
+    REQUIRE(result_c != nullptr);
+    REQUIRE(result_c->evaluated_model[3].x == Catch::Approx(7.0f));
+    REQUIRE(result_c->evaluated_model[3].y == Catch::Approx(3.0f));
+
+    runtime.request_full_rebuild();
+    context.request_evaluation();
+    runtime.on_update(backend);
+    REQUIRE(runtime.diagnostics().segment_count == 3);
+    REQUIRE(runtime.diagnostics().reused_segment_count == 0);
+    REQUIRE(runtime.diagnostics().compiled_segment_count == 3);
+    ORL::runtime_config.device = previous_device;
+}
+
 TEST_CASE("control map selects the first matching operation overload",
     "[controls][polymorphism]")
 {
@@ -1086,6 +1247,11 @@ TEST_CASE("control map preserves contextual attachment and curve controls",
     REQUIRE(tab != controls.bindings().end());
     REQUIRE(std::find(tab->ops.begin(), tab->ops.end(),
         "toggle_orl_evaluation") != tab->ops.end());
+
+    const auto ctrl_tab = find_key(vkkk::Key::Tab, vkkk::input_mod::ctrl);
+    REQUIRE(ctrl_tab != controls.bindings().end());
+    REQUIRE(std::find(ctrl_tab->ops.begin(), ctrl_tab->ops.end(),
+        "rebuild_orl_evaluation") != ctrl_tab->ops.end());
 
     const auto delete_key = find_key(vkkk::Key::Delete, 0);
     REQUIRE(delete_key != controls.bindings().end());

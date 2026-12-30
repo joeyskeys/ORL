@@ -1,6 +1,7 @@
 #include "orl_cache.h"
 
 #include <array>
+#include <atomic>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -161,7 +162,9 @@ bool OrlBinaryCache::save(OrlBinaryKind kind, std::string_view key,
         return false;
     }
 
-    const auto temporary = destination.string() + ".tmp";
+    static std::atomic<std::uint64_t> temporary_serial{0};
+    const auto temporary = destination.string() + "."
+        + std::to_string(temporary_serial.fetch_add(1)) + ".tmp";
     {
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
         if (!output) {

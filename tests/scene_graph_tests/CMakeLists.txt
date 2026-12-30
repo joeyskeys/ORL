@@ -14,6 +14,7 @@ add_executable(orl_scene_graph_tests
     ${CMAKE_SOURCE_DIR}/src/orlviewer/scene_graph_context.cpp
     ${CMAKE_SOURCE_DIR}/src/orlviewer/graph_scene_runtime.cpp
     ${CMAKE_SOURCE_DIR}/src/orlviewer/project_serialization.cpp
+    ${CMAKE_SOURCE_DIR}/src/orlviewer/scene_mesh_batches.cpp
 )
 
 target_include_directories(orl_scene_graph_tests

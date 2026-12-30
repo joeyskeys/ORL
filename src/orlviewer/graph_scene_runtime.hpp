@@ -12,6 +12,7 @@
 #include "scene_graph_context.hpp"
 #include "selection.hpp"
 #include "../orlexec/orlrig/deformer_execution_plan.hpp"
+#include "../orlexec/orl_exec.hpp"
 #include "../orlexec/orl_graph_exec.hpp"
 #include "../orlexec/orlrig/runners.hpp"
 #include "scene_mesh_batches.hpp"
@@ -48,6 +49,9 @@ public:
     void set_component_ids(ComponentId deformer_id, ComponentId weight_id);
     void request_bind();
     void unbind();
+    // Discard cached segment artifacts on the next plan rebuild. Tab and
+    // ordinary graph edits keep unchanged compiled segments.
+    void request_full_rebuild();
     // Quiesce backend work before the scene graph changes coordinate basis.
     // The caller owns the surrounding viewer transaction and will convert
     // authoritative host data after this returns.
@@ -66,6 +70,8 @@ public:
         std::size_t dirty_locator_count = 0;
         std::size_t dirty_mesh_object_count = 0;
         std::size_t segment_count = 0;
+        std::size_t compiled_segment_count = 0;
+        std::size_t reused_segment_count = 0;
         std::size_t evaluated_segments = 0;
         std::size_t skipped_segments = 0;
         std::size_t dispatch_region_count = 0;
@@ -98,8 +104,13 @@ private:
         std::map<orlgraph::StableId, orlgraph::Endpoint> output_sources;
         std::vector<orlgraph::StableId> node_ids;
         std::vector<orlgraph::StableId> region_nodes;
+        std::map<std::string, std::string> runtime_output_expressions;
+        orlcomp::GraphLoweringOptions lowering_options;
         bool fused_solver = false;
         bool device_dispatch = false;
+        bool compile_requested = false;
+        exec::Backend compiled_backend = exec::Backend::Cpu;
+        std::string compile_key;
     };
 
     struct ExecutionStep {
@@ -133,6 +144,13 @@ private:
         const std::vector<orlgraph::StableId>& evaluation_region_order,
         bool fused_solver,
         std::string* error);
+    bool compile_orl_segment(
+        OrlSegment& segment,
+        std::size_t segment_index,
+        std::string* error);
+    bool compile_prepared_orl_segments(std::string* error);
+    std::string segment_compile_key(const OrlSegment& segment) const;
+    void reuse_compiled_orl_segments(std::vector<OrlSegment>& previous);
     bool execute_orl_segment(
         vkkk::Context& context, std::size_t segment_index);
     bool materialize_device_state(
@@ -244,6 +262,7 @@ private:
     std::size_t observed_graph_edit_revision_ = 0;
     std::size_t observed_evaluation_revision_ = 0;
     bool execution_plan_ready_ = false;
+    bool force_full_rebuild_ = false;
     bool graph_active_ = false;
     std::shared_ptr<const orlrig::EvaluationPlan> evaluation_plan_;
     std::optional<orlrig::DeformerExecutionPlan> deformer_execution_plan_;

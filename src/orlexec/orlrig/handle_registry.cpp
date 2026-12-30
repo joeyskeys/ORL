@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 namespace orlrig
@@ -112,6 +113,8 @@ ScopedHandleViewContext::~ScopedHandleViewContext() {
 bool register_rig_handle_views(
     orlcomp::HandleViewRegistry& registry, std::string* error)
 {
+    static std::mutex register_mutex;
+    std::lock_guard<std::mutex> lock(register_mutex);
     const auto ensure = [&registry, error](
         orlcomp::HandleViewDescriptor descriptor) {
         if (registry.find(

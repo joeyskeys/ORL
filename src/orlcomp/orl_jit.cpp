@@ -26,6 +26,7 @@
 #endif
 
 #include <array>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <utility>
@@ -113,19 +114,25 @@ struct OrlJitEngine::Impl {
         , cache_options_(std::move(cache_options))
     {
         if (target_kind_ == OrlJitTarget::Native) {
-            llvm::InitializeNativeTarget();
-            llvm::InitializeNativeTargetAsmPrinter();
-            llvm::InitializeNativeTargetAsmParser();
+            static std::once_flag llvm_native_targets_initialized;
+            std::call_once(llvm_native_targets_initialized, []() {
+                llvm::InitializeNativeTarget();
+                llvm::InitializeNativeTargetAsmPrinter();
+                llvm::InitializeNativeTargetAsmParser();
+            });
             return;
         }
 
         // CUDA/ROCm selection is explicit. Runtime execution is still host-only
         // because this engine uses LLJIT.
-        llvm::InitializeAllTargetInfos();
-        llvm::InitializeAllTargets();
-        llvm::InitializeAllTargetMCs();
-        llvm::InitializeAllAsmPrinters();
-        llvm::InitializeAllAsmParsers();
+        static std::once_flag llvm_all_targets_initialized;
+        std::call_once(llvm_all_targets_initialized, []() {
+            llvm::InitializeAllTargetInfos();
+            llvm::InitializeAllTargets();
+            llvm::InitializeAllTargetMCs();
+            llvm::InitializeAllAsmPrinters();
+            llvm::InitializeAllAsmParsers();
+        });
     }
 
     bool CreateHostJit(bool enable_object_cache) {

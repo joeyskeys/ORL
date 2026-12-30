@@ -1,7 +1,9 @@
 #include "graph_scene_runtime.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -9,8 +11,11 @@
 #include <iterator>
 #include <iostream>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -19,6 +24,8 @@
 #include "concepts/mesh.h"
 #include "orlgraph/graph_schedule.hpp"
 #include "orlrig/graph_resources.hpp"
+#include "orlrig/handle_registry.hpp"
+#include "orl_handle_views.hpp"
 #include "runtime_config.hpp"
 #include "vk_ins/context.hpp"
 
@@ -69,6 +76,60 @@ struct FusionAssessment {
     std::vector<orlgraph::StableId> region_order;
     std::string diagnostic;
 };
+
+std::vector<std::vector<orlgraph::StableId>> split_dataflow_groups(
+    const orlgraph::GraphModule& graph,
+    const std::vector<orlgraph::StableId>& node_ids)
+{
+    std::map<orlgraph::StableId, orlgraph::StableId> parent;
+    for (const auto& id : node_ids) {
+        parent.emplace(id, id);
+    }
+    const auto find_root = [&](auto&& self, const orlgraph::StableId& id)
+        -> orlgraph::StableId {
+        auto found = parent.find(id);
+        if (found == parent.end() || found->second == id) {
+            return id;
+        }
+        found->second = self(self, found->second);
+        return found->second;
+    };
+    const auto unite = [&](const orlgraph::StableId& left,
+        const orlgraph::StableId& right) {
+        const auto left_root = find_root(find_root, left);
+        const auto right_root = find_root(find_root, right);
+        if (left_root != right_root) {
+            parent[right_root] = left_root;
+        }
+    };
+    for (const auto& connection : graph.connections()) {
+        if (connection.source.kind != orlgraph::EndpointKind::NodePort
+            || connection.destination.kind
+                != orlgraph::EndpointKind::NodePort)
+        {
+            continue;
+        }
+        if (parent.contains(connection.source.owner)
+            && parent.contains(connection.destination.owner))
+        {
+            unite(connection.source.owner, connection.destination.owner);
+        }
+    }
+
+    std::vector<std::vector<orlgraph::StableId>> groups;
+    std::map<orlgraph::StableId, std::size_t> group_index;
+    for (const auto& id : node_ids) {
+        const auto root = find_root(find_root, id);
+        const auto found = group_index.find(root);
+        if (found == group_index.end()) {
+            group_index.emplace(root, groups.size());
+            groups.push_back({id});
+        } else {
+            groups[found->second].push_back(id);
+        }
+    }
+    return groups;
+}
 
 FusionAssessment assess_solver_fusion(
     const orlgraph::GraphModule& graph,
@@ -457,6 +518,7 @@ GraphSceneRuntime::GraphSceneRuntime(GraphSceneRuntime&& other) noexcept
     , observed_graph_edit_revision_(other.observed_graph_edit_revision_)
     , observed_evaluation_revision_(other.observed_evaluation_revision_)
     , execution_plan_ready_(other.execution_plan_ready_)
+    , force_full_rebuild_(other.force_full_rebuild_)
     , graph_active_(other.graph_active_)
     , evaluation_plan_(std::move(other.evaluation_plan_))
     , deformer_execution_plan_(std::move(other.deformer_execution_plan_))
@@ -823,6 +885,12 @@ void GraphSceneRuntime::request_bind()
     graph_context_.request_operation(std::string{kBindOperation});
 }
 
+void GraphSceneRuntime::request_full_rebuild()
+{
+    force_full_rebuild_ = true;
+    execution_plan_ready_ = false;
+}
+
 void GraphSceneRuntime::unbind() {
     if (stage_.has_value()
         && *stage_ == orlgraph::GraphStage::Solver)
@@ -1011,7 +1079,6 @@ void GraphSceneRuntime::on_update(vkkk::Context& context) {
         if (solver_stage) {
             graph_context_.clear_computed_device_state();
         }
-        orl_segments_.clear();
         graph_active_ = true;
     }
 
@@ -2504,8 +2571,53 @@ bool GraphSceneRuntime::build_orl_segment(
             }
         }
     }
+    segment.runtime_output_expressions = std::move(expressions);
+    segment.lowering_options = std::move(options);
+    segment.compile_requested = true;
+    segment.fused_solver =
+        fused_solver
+        && stage_.has_value()
+        && *stage_ == orlgraph::GraphStage::Solver
+        && !evaluation_region_order.empty();
+    segment.device_dispatch = device_dispatch;
+    if (segment.device_dispatch) {
+        segment.dispatch_selection.emplace(
+            orlrig::kSolverDispatchDataOrlType,
+            orlrig::kSolverDispatchDataStride);
+    }
+    segment.compile_key = segment_compile_key(segment);
+    orl_segments_.push_back(std::move(segment));
+    return true;
+}
+
+bool GraphSceneRuntime::compile_orl_segment(
+    OrlSegment& segment,
+    std::size_t segment_index,
+    std::string* error)
+{
+    if (!segment.compile_requested || segment.execution.has_value()) {
+        return true;
+    }
+
+    std::ostringstream segment_label;
+    segment_label << "ORL segment " << segment_index << " (";
+    for (std::size_t index = 0; index < segment.node_ids.size(); ++index) {
+        if (index != 0) {
+            segment_label << ", ";
+        }
+        segment_label << segment.node_ids[index].value;
+    }
+    segment_label << ")";
+    const auto set_segment_error = [&](std::string detail) {
+        if (error != nullptr) {
+            *error = segment_label.str() + ": " + std::move(detail);
+        }
+        return false;
+    };
+
+    auto options = segment.lowering_options;
     options.runtime_output_expression =
-        [expressions = std::move(expressions), this](
+        [this, expressions = segment.runtime_output_expressions](
             const orlgraph::NodeInstance& node,
             const orlgraph::NodeDefinition&,
             const orlgraph::Port& output)
@@ -2533,19 +2645,206 @@ bool GraphSceneRuntime::build_orl_segment(
     }
     segment.program = std::move(program);
     segment.execution = std::move(execution);
-    segment.fused_solver =
-        fused_solver
-        && stage_.has_value()
-        && *stage_ == orlgraph::GraphStage::Solver
-        && !evaluation_region_order.empty();
-    segment.device_dispatch = device_dispatch;
-    if (segment.device_dispatch) {
-        segment.dispatch_selection.emplace(
-            orlrig::kSolverDispatchDataOrlType,
-            orlrig::kSolverDispatchDataStride);
-    }
-    orl_segments_.push_back(std::move(segment));
+    segment.compiled_backend = runner_.backend();
     return true;
+}
+
+bool GraphSceneRuntime::compile_prepared_orl_segments(std::string* error)
+{
+    if (orl_segments_.empty()) {
+        return true;
+    }
+
+    std::string view_error;
+    if (!orlrig::register_rig_handle_views(
+            orlcomp::global_handle_view_registry(), &view_error))
+    {
+        if (error != nullptr) {
+            *error = "ORL handle view registration failed: " + view_error;
+        }
+        return false;
+    }
+
+    std::size_t pending_count = 0;
+    std::size_t reused_count = 0;
+    for (const auto& segment : orl_segments_) {
+        if (segment.execution.has_value()) {
+            ++reused_count;
+        } else if (segment.compile_requested) {
+            ++pending_count;
+        }
+    }
+    diagnostics_.reused_segment_count = reused_count;
+    diagnostics_.compiled_segment_count = pending_count;
+
+    const auto started = std::chrono::steady_clock::now();
+    unsigned worker_count = std::thread::hardware_concurrency();
+    if (worker_count == 0) {
+        worker_count = 1;
+    }
+    if (pending_count == 0) {
+        worker_count = 0;
+    } else {
+        worker_count = std::min(
+            worker_count, static_cast<unsigned>(pending_count));
+    }
+
+    std::vector<std::string> errors(orl_segments_.size());
+    std::atomic<bool> failed{false};
+    const auto compile_one = [&](std::size_t index) {
+        if (failed.load()) {
+            return;
+        }
+        std::string segment_error;
+        if (!compile_orl_segment(
+                orl_segments_[index], index, &segment_error))
+        {
+            errors[index] = std::move(segment_error);
+            failed.store(true);
+        }
+    };
+
+    if (pending_count == 0) {
+        // Every prepared segment reused a previous artifact.
+    } else if (worker_count <= 1 || pending_count == 1) {
+        for (std::size_t index = 0; index < orl_segments_.size(); ++index) {
+            compile_one(index);
+            if (failed.load()) {
+                break;
+            }
+        }
+    } else {
+        std::atomic<std::size_t> next_index{0};
+        std::vector<std::thread> workers;
+        workers.reserve(worker_count);
+        for (unsigned worker = 0; worker < worker_count; ++worker) {
+            workers.emplace_back([&]() {
+                while (!failed.load()) {
+                    const std::size_t index = next_index.fetch_add(1);
+                    if (index >= orl_segments_.size()) {
+                        break;
+                    }
+                    compile_one(index);
+                }
+            });
+        }
+        for (auto& worker : workers) {
+            worker.join();
+        }
+    }
+
+    if (failed.load()) {
+        if (error != nullptr) {
+            for (const auto& segment_error : errors) {
+                if (!segment_error.empty()) {
+                    *error = segment_error;
+                    break;
+                }
+            }
+            if (error->empty()) {
+                *error = "ORL graph segment compilation failed";
+            }
+        }
+        return false;
+    }
+
+    const auto elapsed = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - started).count();
+    std::cout << "ORL compiled " << pending_count << " of "
+        << orl_segments_.size() << " graph segment(s) on "
+        << worker_count << " thread(s) in " << elapsed
+        << " ms";
+    if (reused_count != 0) {
+        std::cout << " (reused " << reused_count << ")";
+    }
+    std::cout << '\n';
+    return true;
+}
+
+std::string GraphSceneRuntime::segment_compile_key(
+    const OrlSegment& segment) const
+{
+    std::ostringstream stream;
+    stream << "backend:" << static_cast<int>(runner_.backend())
+           << "|fused:" << (segment.fused_solver ? 1 : 0)
+           << "|dispatch:" << (segment.device_dispatch ? 1 : 0)
+           << "|entry-order";
+    for (const auto& node_id : segment.lowering_options.execution_order) {
+        stream << ':' << node_id.value;
+    }
+    stream << "|dispatch-param:"
+           << segment.lowering_options.dispatch_parameter;
+    for (const auto& [node_id, index] :
+         segment.lowering_options.dispatch_indices)
+    {
+        stream << "|dispatch-index:" << node_id.value << '=' << index;
+    }
+    for (const auto& [id, node] : segment.graph.nodes()) {
+        stream << "|node:" << id.value << ':' << node.definition.value
+               << ':' << node.name;
+        if (node.execution_order.has_value()) {
+            stream << ":execution_order=" << *node.execution_order;
+        }
+        for (const auto& [name, value] : node.parameter_values) {
+            stream << "|param:" << name << '=' << constant_fingerprint(value);
+        }
+    }
+    for (const auto& connection : segment.graph.connections()) {
+        stream << "|connection:" << static_cast<int>(connection.source.kind)
+               << ':' << connection.source.owner.value << ':'
+               << connection.source.port.value << "->"
+               << static_cast<int>(connection.destination.kind) << ':'
+               << connection.destination.owner.value << ':'
+               << connection.destination.port.value << ':'
+               << connection.conversion << ':'
+               << (connection.feedback ? 1 : 0) << ':'
+               << (connection.sequence ? 1 : 0);
+    }
+    for (const auto& [id, input] : segment.graph.inputs()) {
+        stream << "|input:" << id.value << ':' << input.name << ':'
+               << input.type.canonical_name() << ':' << input.binding
+               << ':' << input.semantic << ':' << input.coordinate_space;
+    }
+    for (const auto& [id, output] : segment.graph.outputs()) {
+        stream << "|output:" << id.value << ':' << output.name << ':'
+               << output.type.canonical_name() << ':' << output.binding
+               << ':' << output.semantic << ':' << output.coordinate_space;
+    }
+    for (const auto& [key, expression] :
+         segment.runtime_output_expressions)
+    {
+        stream << "|expr:" << key << '=' << expression;
+    }
+    return stream.str();
+}
+
+void GraphSceneRuntime::reuse_compiled_orl_segments(
+    std::vector<OrlSegment>& previous)
+{
+    if (force_full_rebuild_ || previous.empty()) {
+        return;
+    }
+    std::vector<bool> used(previous.size(), false);
+    for (auto& segment : orl_segments_) {
+        if (segment.execution.has_value() || segment.compile_key.empty()) {
+            continue;
+        }
+        for (std::size_t index = 0; index < previous.size(); ++index) {
+            auto& candidate = previous[index];
+            if (used[index]
+                || !candidate.execution.has_value()
+                || candidate.compiled_backend != runner_.backend()
+                || candidate.compile_key != segment.compile_key)
+            {
+                continue;
+            }
+            segment.program = std::move(candidate.program);
+            segment.execution = std::move(candidate.execution);
+            segment.compiled_backend = candidate.compiled_backend;
+            used[index] = true;
+            break;
+        }
+    }
 }
 
 bool GraphSceneRuntime::ensure_execution_plan(
@@ -2561,7 +2860,8 @@ bool GraphSceneRuntime::ensure_execution_plan(
         ? std::uint64_t{0}
         : evaluation_plan_->dependency_revision
             ^ evaluation_plan_->topology_revision;
-    if (execution_plan_ready_
+    if (!force_full_rebuild_
+        && execution_plan_ready_
         && planned_graph_revision_ == current_graph_revision
         && planned_scene_revision_ == current_scene_revision
         && planned_graph_fingerprint_ == current_fingerprint
@@ -2611,7 +2911,12 @@ bool GraphSceneRuntime::ensure_execution_plan(
         deformer_values_.clear();
         deformer_runners_.clear();
     }
-    orl_segments_.clear();
+    std::vector<OrlSegment> previous_segments;
+    if (force_full_rebuild_) {
+        orl_segments_.clear();
+    } else {
+        previous_segments = std::move(orl_segments_);
+    }
     fusion_diagnostic_.clear();
     logged_fused_execution = false;
 
@@ -2656,14 +2961,26 @@ bool GraphSceneRuntime::ensure_execution_plan(
                     segment_index,
                     {},
                 });
-                planned_graph_revision_ = current_graph_revision;
-                planned_scene_revision_ = current_scene_revision;
-                planned_graph_fingerprint_ = current_fingerprint;
-                planned_evaluation_dependency_revision_ =
-                    current_evaluation_dependency_revision;
-                planned_backend_ = runner_.backend();
-                execution_plan_ready_ = true;
-                return true;
+                reuse_compiled_orl_segments(previous_segments);
+                if (!compile_prepared_orl_segments(&fused_error)) {
+                    fusion_diagnostic_ =
+                        "fused artifact construction failed: " + fused_error;
+                    std::cerr << "Solver: fused CUDA path unavailable; using "
+                                 "segmented fallback: "
+                              << fusion_diagnostic_ << '\n';
+                    orl_segments_.clear();
+                    execution_plan_.clear();
+                } else {
+                    planned_graph_revision_ = current_graph_revision;
+                    planned_scene_revision_ = current_scene_revision;
+                    planned_graph_fingerprint_ = current_fingerprint;
+                    planned_evaluation_dependency_revision_ =
+                        current_evaluation_dependency_revision;
+                    planned_backend_ = runner_.backend();
+                    force_full_rebuild_ = false;
+                    execution_plan_ready_ = true;
+                    return true;
+                }
             }
         }
         if (!assessment.eligible) {
@@ -2708,30 +3025,35 @@ bool GraphSceneRuntime::ensure_execution_plan(
             segment_nodes.clear();
             return true;
         }
-        const std::size_t segment_index = orl_segments_.size();
-        const auto fallback_order =
-            evaluation_order_for_nodes(segment_nodes);
-        if (!build_orl_segment(
-                segment_nodes, segment_index, fallback_order,
-                false, error))
-        {
-            return false;
-        }
-        if (stage_.has_value()
-            && *stage_ == orlgraph::GraphStage::Solver
-            && evaluation_plan_ != nullptr)
-        {
-            for (const auto& node_id : segment_nodes) {
-                if (evaluation_plan_->region(node_id) != nullptr) {
-                    orl_segments_.back().region_nodes.push_back(node_id);
+        const auto groups =
+            stage_.has_value()
+                && *stage_ == orlgraph::GraphStage::Solver
+            ? split_dataflow_groups(active_graph(), segment_nodes)
+            : std::vector<std::vector<orlgraph::StableId>>{segment_nodes};
+        for (const auto& group : groups) {
+            const std::size_t segment_index = orl_segments_.size();
+            const auto fallback_order = evaluation_order_for_nodes(group);
+            if (!build_orl_segment(
+                    group, segment_index, fallback_order, false, error))
+            {
+                return false;
+            }
+            if (stage_.has_value()
+                && *stage_ == orlgraph::GraphStage::Solver
+                && evaluation_plan_ != nullptr)
+            {
+                for (const auto& node_id : group) {
+                    if (evaluation_plan_->region(node_id) != nullptr) {
+                        orl_segments_.back().region_nodes.push_back(node_id);
+                    }
                 }
             }
+            execution_plan_.push_back(ExecutionStep{
+                ExecutionStep::Kind::OrlSegment,
+                segment_index,
+                {},
+            });
         }
-        execution_plan_.push_back(ExecutionStep{
-            ExecutionStep::Kind::OrlSegment,
-            segment_index,
-            {},
-        });
         segment_nodes.clear();
         segment_has_orl = false;
         return true;
@@ -3156,12 +3478,18 @@ bool GraphSceneRuntime::ensure_execution_plan(
             });
     }
 
+    reuse_compiled_orl_segments(previous_segments);
+    if (!compile_prepared_orl_segments(error)) {
+        return false;
+    }
+
     planned_graph_revision_ = current_graph_revision;
     planned_scene_revision_ = current_scene_revision;
     planned_graph_fingerprint_ = current_fingerprint;
     planned_evaluation_dependency_revision_ =
         current_evaluation_dependency_revision;
     planned_backend_ = runner_.backend();
+    force_full_rebuild_ = false;
     execution_plan_ready_ = true;
     return true;
 }

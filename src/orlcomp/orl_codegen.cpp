@@ -31,6 +31,7 @@
 
 #include <memory>
 #include <map>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -1167,8 +1168,11 @@ struct LlvmIrCodegen::Impl {
     }
 
     bool ApplyNativeDataLayout() {
-        llvm::InitializeNativeTarget();
-        llvm::InitializeNativeTargetAsmPrinter();
+        static std::once_flag llvm_native_target_initialized;
+        std::call_once(llvm_native_target_initialized, []() {
+            llvm::InitializeNativeTarget();
+            llvm::InitializeNativeTargetAsmPrinter();
+        });
         const std::string triple = llvm::sys::getDefaultTargetTriple();
         std::string error;
         const llvm::Target *target = llvm::TargetRegistry::lookupTarget(triple, error);

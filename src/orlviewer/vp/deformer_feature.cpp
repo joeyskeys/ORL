@@ -40,6 +40,10 @@ void DeformerFeature::unbind() {
     runtime.unbind();
 }
 
+void DeformerFeature::request_full_rebuild() {
+    runtime.request_full_rebuild();
+}
+
 bool DeformerFeature::prepare_coordinate_frame_switch(
     vkkk::Context& context, std::string* error)
 {

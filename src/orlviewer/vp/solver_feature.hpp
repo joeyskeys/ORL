@@ -23,6 +23,7 @@ public:
 
     bool prepare_coordinate_frame_switch(
         vkkk::Context& context, std::string* error = nullptr);
+    void request_full_rebuild();
     void on_update(vkkk::Context&, const vkkk::Context::Frame&);
     const Diagnostics& diagnostics() const noexcept { return diagnostics_; }
 

@@ -1635,7 +1635,9 @@ int main(int argc, char** argv) {
             scene_graph.request_evaluation();
         }
         std::cout << "ORL evaluation: "
-                  << (ORL::runtime_config.evaluate_orl ? "enabled" : "disabled")
+                  << (ORL::runtime_config.evaluate_orl
+                        ? "enabled (incremental compile)"
+                        : "disabled")
                   << '\n';
 #if ORL_USE_QT6
         sync_graph_editor_evaluation_state();
@@ -1655,6 +1657,36 @@ int main(int argc, char** argv) {
             && node_graph_editor != nullptr)
         {
             node_graph_editor->repaint();
+        }
+#endif
+    });
+    controls.bind_op("rebuild_orl_evaluation", [&](const ORL::InputEvent&) {
+        if (auto* solver = viewport.find_feature(solver_handle)) {
+            solver->request_full_rebuild();
+        }
+        if (auto* deformer = viewport.find_feature(deformer_handle)) {
+            deformer->request_full_rebuild();
+        }
+        const bool enabling = !ORL::runtime_config.evaluate_orl;
+        ORL::runtime_config.evaluate_orl = true;
+        ORL::runtime_config.evaluation_phase =
+            ORL::OrlEvaluationPhase::Compiling;
+        selection.set_controller_input_mode(true);
+        scene_graph.refresh_scene_inputs();
+        scene_graph.request_evaluation();
+        std::cout << "ORL evaluation: full rebuild requested"
+                  << (enabling ? " and enabled" : "") << '\n';
+#if ORL_USE_QT6
+        sync_graph_editor_evaluation_state();
+        if (node_graph_editor != nullptr) {
+            node_graph_editor->refresh_scene_inputs();
+            node_graph_editor->repaint();
+        }
+        if (hierarchy_outliner != nullptr) {
+            hierarchy_outliner->refresh();
+        }
+        if (property_editor != nullptr) {
+            property_editor->refresh();
         }
 #endif
     });

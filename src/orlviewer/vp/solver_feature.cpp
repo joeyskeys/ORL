@@ -46,6 +46,11 @@ bool SolverFeature::prepare_coordinate_frame_switch(
     return graph_runtime.prepare_coordinate_frame_switch(context, error);
 }
 
+void SolverFeature::request_full_rebuild()
+{
+    graph_runtime.request_full_rebuild();
+}
+
 void SolverFeature::on_update(
     vkkk::Context& context, const vkkk::Context::Frame&)
 {
